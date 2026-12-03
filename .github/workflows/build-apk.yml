@@ -1,4 +1,4 @@
-name: Build Elfarouk Egypt APK
+name: Build Elfarouk Egypt APK (v2.1 Fast & Offline)
 on:
   push:
     branches: [ main, master ]
@@ -16,22 +16,45 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-      - name: Install Dependencies & Add Android
+
+      - name: Install Dependencies, Compile Static Tailwind CSS & Bundle Offline Vendors
         run: |
           npm install
+          npm run build:css
+          mkdir -p www/vendor
+          cp node_modules/lucide/dist/umd/lucide.min.js www/vendor/lucide.min.js
+          cp node_modules/xlsx/dist/xlsx.full.min.js www/vendor/xlsx.full.min.js
+
+      - name: Add & Sync Android Platform
+        run: |
           npx cap add android
           npx cap sync android
-      - name: Configure Android Permissions
+
+      - name: Apply Elfarouk Egypt App Icon & Permissions
         run: |
+          # Copy custom launcher icons generated from Elfarouk Egypt logo
+          for dir in mipmap-mdpi mipmap-hdpi mipmap-xhdpi mipmap-xxhdpi mipmap-xxxhdpi; do
+            cp -f android-icons/$dir/*.png android/app/src/main/res/$dir/
+          done
+          # Ensure adaptive icon background is clean white
+          cat << 'XML' > android/app/src/main/res/values/ic_launcher_background.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="ic_launcher_background">#FFFFFF</color>
+          </resources>
+          XML
+          # Add Android Camera, Audio, Media & External Documents permissions
           MANIFEST="android/app/src/main/AndroidManifest.xml"
-          sed -i 's/<application/<uses-permission android:name="android.permission.CAMERA" \/>\n    <uses-permission android:name="android.permission.RECORD_AUDIO" \/>\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" \/>\n    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" \/>\n    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" \/>\n    <application/' "$MANIFEST"
+          sed -i 's/<application/<uses-permission android:name="android.permission.CAMERA" \/>\n    <uses-permission android:name="android.permission.RECORD_AUDIO" \/>\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" \/>\n    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" \/>\n    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" \/>\n    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" \/>\n    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" \/>\n    <application/' "$MANIFEST"
+
       - name: Build Debug APK
         run: |
           cd android
           chmod +x gradlew
           ./gradlew assembleDebug
-      - name: Upload APK
+
+      - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ElfaroukEgypt-APK
+          name: ElfaroukEgypt-v2.1-APK
           path: android/app/build/outputs/apk/debug/app-debug.apk

@@ -1,0 +1,8 @@
+{
+  "appId": "com.elfaroukegypt.app",
+  "appName": "Elfarouk Egypt",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https"
+  }
+}

@@ -1,76 +1,646 @@
-// Elfarouk Egypt — Media, IndexedDB Video Blobs, Modern Video Player & Lightbox
+// Elfarouk Egypt — Unified Media Engine (Camera Photo/Video, Zero-RAM Streaming, Thumbnails, Lightbox & Share)
 let lbSourceType = 'node';
-let lbProductId = null;
+let lbTargetId = null;
 let lbIndex = 0;
 let lbTouchX = 0;
+let _activeLbRevokeUrl = null;
+let _mediaListenerReady = false;
 
-/* ==================== LIGHTWEIGHT INDEXEDDB BLOB STORE (FREEZE-FREE VIDEOS) ==================== */
-const MEDIA_DB_NAME = 'elfarouk_media_blobs_v1';
-let _mediaDbPromise = null;
-let _activeBlobUrl = null;
-
-function openMediaDB() { return openCoreDB(); }
-
-async function saveBlobToIDB(key, blob) {
-  try {
-    const db = await openMediaDB();
-    return new Promise((res, rej) => {
-      const tx = db.transaction('blobs', 'readwrite');
-      tx.objectStore('blobs').put(blob, key);
-      tx.oncomplete = () => res(true);
-      tx.onerror = () => rej(tx.error);
-    });
-  } catch (e) { return false; }
+/* ==================== MEDIA PROGRESS OVERLAY ==================== */
+function initMediaProgressListener() {
+  if (_mediaListenerReady) return;
+  _mediaListenerReady = true;
+  const native = getNativePlugin();
+  if (native && native.addListener) {
+    try {
+      native.addListener('mediaProgress', (info) => {
+        if (!info) return;
+        const pct = Number(info.percent) || 0;
+        if (pct >= 100) {
+          showMediaProgress(100, info.label || 'اكتمل');
+          setTimeout(hideMediaProgress, 350);
+        } else {
+          showMediaProgress(pct, info.label || 'جاري المعالجة...');
+        }
+      });
+    } catch (e) {}
+  }
 }
 
-async function getBlobFromIDB(key) {
-  try {
-    const db = await openMediaDB();
-    return new Promise((res, rej) => {
-      const tx = db.transaction('blobs', 'readonly');
-      const req = tx.objectStore('blobs').get(key);
-      req.onsuccess = () => res(req.result || null);
-      req.onerror = () => rej(req.error);
-    });
-  } catch (e) { return null; }
+function showMediaProgress(percent, label) {
+  const box = document.getElementById('mediaProgressOverlay');
+  const bar = document.getElementById('mediaProgressBar');
+  const txt = document.getElementById('mediaProgressLabel');
+  if (!box) return;
+  box.classList.remove('hidden');
+  if (bar) bar.style.width = `${Math.max(4, Math.min(100, Number(percent) || 0))}%`;
+  if (txt) txt.textContent = label || 'جاري معالجة الملفات...';
 }
 
+function hideMediaProgress() {
+  const box = document.getElementById('mediaProgressOverlay');
+  if (box) box.classList.add('hidden');
+}
+
+/* ==================== SORTING & HERO HELPERS ==================== */
+function getSortedMedia(entity) {
+  return (entity && Array.isArray(entity.media) ? entity.media : [])
+    .map((m, idx) => ({ ...m, _origIdx: idx }))
+    .sort((a, b) => (Number(!!b.starred) - Number(!!a.starred)));
+}
+
+function getHeroMediaInfo(entity) {
+  const sorted = getSortedMedia(entity);
+  if (!sorted.length) return { item: null, sortedIndex: -1 };
+  const imgIdx = sorted.findIndex(m => m.kind === 'image');
+  if (imgIdx >= 0) return { item: sorted[imgIdx], sortedIndex: imgIdx };
+  return { item: sorted[0], sortedIndex: 0 };
+}
+
+/* ==================== ASYNC THUMBNAIL HYDRATION ==================== */
+async function hydrateMediaThumb(imgEl, mediaItem) {
+  if (!imgEl || !mediaItem) return;
+  try {
+    const res = await resolveMediaPlayableUrl(mediaItem, true);
+    if (res && res.url && imgEl.isConnected) {
+      imgEl.src = res.url;
+      imgEl.classList.remove('opacity-0');
+    }
+  } catch (e) {}
+}
+
+function hydrateAllVisibleThumbs(rootEl) {
+  if (!rootEl) return;
+  rootEl.querySelectorAll('img[data-media-json]').forEach(img => {
+    if (img.dataset.hydrated) return;
+    img.dataset.hydrated = '1';
+    try {
+      const m = JSON.parse(decodeURIComponent(img.dataset.mediaJson));
+      hydrateMediaThumb(img, m);
+    } catch (e) {}
+  });
+}
+
+function renderMediaGridHtml(entity, sourceType, targetId, emptyHtml) {
+  const sorted = getSortedMedia(entity);
+  if (!sorted.length) return emptyHtml || '';
+
+  return sorted.map((m, sortedPos) => {
+    const isVid = m.kind === 'video';
+    const hasInlineThumb = !!(m.thumbUrl || (m.kind === 'image' && m.dataUrl));
+    const initialSrc = hasInlineThumb ? escAttr(m.thumbUrl || m.dataUrl) : '';
+    const encodedMeta = (!hasInlineThumb && (m.thumbPath || m.thumbBlobKey || m.filePath || m.blobKey))
+      ? encodeURIComponent(JSON.stringify({
+          kind: m.kind, filePath: m.filePath || '', thumbPath: m.thumbPath || '',
+          blobKey: m.blobKey || '', thumbBlobKey: m.thumbBlobKey || ''
+        }))
+      : '';
+    const durLbl = isVid ? fmtDuration(m.durationMs) : '';
+    const sizeLbl = m.size ? fmtBytes(m.size) : '';
+
+    return `
+      <div onclick="openLightbox('${escAttr(targetId)}', ${sortedPos}, '${escAttr(sourceType)}')"
+        class="relative aspect-square rounded-xl overflow-hidden border ${m.starred ? 'border-amber-400 ring-2 ring-amber-400/50' : 'border-zinc-200 dark:border-zinc-700'} bg-zinc-900 cursor-pointer group">
+        ${isVid ? `
+          ${(initialSrc || encodedMeta) ? `
+            <img ${initialSrc ? `src="${initialSrc}"` : ''} ${encodedMeta ? `data-media-json="${encodedMeta}"` : ''}
+              loading="lazy" decoding="async"
+              class="w-full h-full object-cover ${initialSrc ? '' : 'opacity-0'} transition-opacity duration-200" />
+            <div class="absolute inset-0 bg-black/35 group-hover:bg-black/25 transition"></div>
+          ` : `<div class="w-full h-full bg-zinc-900"></div>`}
+          <div class="absolute inset-0 flex items-center justify-center pointer-events-none">
+            <div class="w-10 h-10 rounded-full bg-red-600/90 text-white flex items-center justify-center shadow-lg">
+              <i data-lucide="play" class="w-5 h-5 fill-white"></i>
+            </div>
+          </div>
+          <div class="absolute inset-x-0 bottom-0 px-1.5 py-1 bg-gradient-to-t from-black/85 to-transparent flex items-center justify-between text-[10px] text-white font-bold pointer-events-none">
+            <span>${durLbl || 'فيديو'}</span>
+            ${sizeLbl ? `<span class="text-zinc-300 font-normal">${sizeLbl}</span>` : ''}
+          </div>
+        ` : `
+          <img ${initialSrc ? `src="${initialSrc}"` : ''} ${encodedMeta ? `data-media-json="${encodedMeta}"` : ''}
+            loading="lazy" decoding="async"
+            class="w-full h-full object-cover group-hover:scale-105 transition duration-300 ${initialSrc ? '' : 'opacity-0'}" />
+        `}
+
+        <button onclick="event.stopPropagation(); toggleEntityMediaStar('${escAttr(sourceType)}', '${escAttr(targetId)}', ${m._origIdx})"
+          title="تثبيت في الأعلى"
+          class="absolute top-1.5 right-1.5 p-1 rounded-full bg-black/65 hover:bg-black/90 text-white">
+          <i data-lucide="star" class="w-3 h-3 ${m.starred ? 'fill-amber-400 text-amber-400' : 'text-white/85'}"></i>
+        </button>
+
+        <button onclick="event.stopPropagation(); deleteEntityMedia('${escAttr(sourceType)}', '${escAttr(targetId)}', ${m._origIdx})"
+          title="حذف الملف"
+          class="absolute top-1.5 left-1.5 p-1 rounded-full bg-black/65 hover:bg-red-600 text-white/90">
+          <i data-lucide="trash-2" class="w-3 h-3"></i>
+        </button>
+      </div>`;
+  }).join('');
+}
+
+function findMediaEntity(sourceType, targetId) {
+  if (!appData) return null;
+  if (sourceType === 'node') return appData.nodes.find(n => n.id === targetId) || null;
+  if (sourceType === 'material') {
+    for (const g of appData.materialGroups) {
+      const it = g.items.find(i => i.id === targetId);
+      if (it) return it;
+    }
+    return null;
+  }
+  if (sourceType === 'portfolio') return appData.portfolio.find(w => w.id === targetId) || null;
+  if (sourceType === 'client') return appData.clients.find(c => c.id === targetId) || null;
+  return null;
+}
+
+function rerenderMediaOwner(sourceType, targetId) {
+  if (sourceType === 'node') openProductDetail(targetId);
+  else if (sourceType === 'material') openMaterialDetail(targetId);
+  else if (sourceType === 'portfolio') openPortfolioDetail(targetId);
+  else if (sourceType === 'client') renderClientDetail(targetId);
+}
+
+function toggleEntityMediaStar(sourceType, targetId, origIdx) {
+  const ent = findMediaEntity(sourceType, targetId);
+  if (!ent || !ent.media || !ent.media[origIdx]) return;
+  ent.media[origIdx].starred = !ent.media[origIdx].starred;
+  saveData();
+  rerenderMediaOwner(sourceType, targetId);
+  showToast(ent.media[origIdx].starred ? 'تم تثبيت الملف في الأعلى' : 'تم إلغاء التثبيت');
+}
+
+function deleteEntityMedia(sourceType, targetId, origIdx) {
+  confirmAction('حذف صورة / فيديو', 'هل أنت متأكد من حذف هذا الملف؟', async () => {
+    if (sourceType === 'client') {
+      const c = appData.clients.find(x => x.id === targetId);
+      if (!c) return;
+      const mediaLogs = getSortedClientMediaLogs(c);
+      const targetLog = mediaLogs[origIdx];
+      if (targetLog) {
+        if (targetLog.media) await deleteMediaBinaryFiles(targetLog.media);
+        targetLog.media = null;
+        saveData();
+        renderClientDetail(targetId);
+      }
+      showToast('تم حذف المرفق');
+      return;
+    }
+    const ent = findMediaEntity(sourceType, targetId);
+    if (!ent || !Array.isArray(ent.media) || !ent.media[origIdx]) return;
+    const removed = ent.media.splice(origIdx, 1)[0];
+    await deleteMediaBinaryFiles(removed);
+    saveData();
+    rerenderMediaOwner(sourceType, targetId);
+    showToast('تم حذف الملف');
+  });
+}
+
+/* ==================== UNIFIED CAMERA & GALLERY MEDIA CAPTURE ==================== */
+function openMediaCaptureModal(sourceType, targetId, onlyKind = 'all') {
+  const titleMap = {
+    node: 'إضافة صور أو فيديو للمنتج',
+    material: 'إضافة صور أو فيديو للخامة',
+    portfolio: 'إضافة صور أو فيديو لسابقة الأعمال',
+    client: onlyKind === 'video' ? 'إضافة فيديو لمتابعة العميل' : (onlyKind === 'image' ? 'إضافة صورة لمتابعة العميل' : 'إضافة صور أو فيديو للعميل')
+  };
+  document.getElementById('modalTitle').textContent = titleMap[sourceType] || 'إضافة صور أو فيديو';
+
+  const showPhoto = onlyKind === 'all' || onlyKind === 'image';
+  const showVideo = onlyKind === 'all' || onlyKind === 'video';
+
+  document.getElementById('modalBody').innerHTML = `
+    <div class="grid grid-cols-1 gap-2.5 text-xs">
+      ${showPhoto ? `
+        <button onclick="closeModal(); handleMediaPickOrCapture('${escAttr(sourceType)}', '${escAttr(targetId)}', 'camera_photo')"
+          class="w-full py-3.5 px-4 rounded-2xl bg-red-600 hover:bg-red-700 text-white font-extrabold flex items-center justify-center gap-2 shadow-sm">
+          <i data-lucide="camera" class="w-5 h-5"></i>
+          <span>التقاط صورة الآن بالكاميرا</span>
+        </button>` : ''}
+      ${showVideo ? `
+        <button onclick="closeModal(); handleMediaPickOrCapture('${escAttr(sourceType)}', '${escAttr(targetId)}', 'camera_video')"
+          class="w-full py-3.5 px-4 rounded-2xl bg-zinc-900 dark:bg-zinc-800 hover:opacity-90 text-white font-extrabold flex items-center justify-center gap-2 shadow-sm">
+          <i data-lucide="video" class="w-5 h-5 text-red-400"></i>
+          <span>تصوير فيديو الآن بالكاميرا</span>
+        </button>` : ''}
+      <button onclick="closeModal(); handleMediaPickOrCapture('${escAttr(sourceType)}', '${escAttr(targetId)}', 'gallery', '${escAttr(onlyKind)}')"
+        class="w-full py-3.5 px-4 rounded-2xl bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 border border-zinc-200 dark:border-zinc-700 font-bold flex items-center justify-center gap-2">
+        <i data-lucide="images" class="w-5 h-5 text-red-600"></i>
+        <span>${onlyKind === 'video' ? 'اختيار فيديو من المعرض / الملفات' : (onlyKind === 'image' ? 'اختيار صورة من المعرض' : 'اختيار صور أو فيديوهات من المعرض')}</span>
+      </button>
+    </div>`;
+  document.getElementById('modal').classList.remove('hidden');
+  renderLucide(document.getElementById('modalBody'));
+}
+
+async function handleMediaPickOrCapture(sourceType, targetId, action, kind = 'all') {
+  const native = getNativePlugin();
+  initMediaProgressListener();
+
+  if (native) {
+    try {
+      if (action === 'camera_photo') {
+        showMediaProgress(25, 'جاري فتح الكاميرا...');
+        const item = await native.capturePhoto();
+        hideMediaProgress();
+        if (!item || item.cancelled) return;
+        await appendCapturedItemsToEntity(sourceType, targetId, [item]);
+        return;
+      }
+      if (action === 'camera_video') {
+        const item = await native.recordVideo();
+        hideMediaProgress();
+        if (!item || item.cancelled) return;
+        await appendCapturedItemsToEntity(sourceType, targetId, [item]);
+        return;
+      }
+      if (action === 'gallery') {
+        const res = await native.pickMedia({ kind, multiple: sourceType !== 'client' });
+        hideMediaProgress();
+        if (!res || res.cancelled || !Array.isArray(res.items) || !res.items.length) return;
+        await appendCapturedItemsToEntity(sourceType, targetId, res.items);
+        return;
+      }
+    } catch (err) {
+      hideMediaProgress();
+      showToast((err && err.message) ? err.message : 'تعذر تنفيذ العملية');
+      return;
+    }
+  }
+
+  // Web / Desktop Browser Fallback
+  const isMobileBrowser = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
+  if ((action === 'camera_photo' || action === 'camera_video') && !isMobileBrowser && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+    openWebCameraModal(sourceType, targetId, action === 'camera_video' ? 'video' : 'image');
+    return;
+  }
+
+  const input = document.createElement('input');
+  input.type = 'file';
+  if (action === 'camera_photo') {
+    input.accept = 'image/*';
+    input.setAttribute('capture', 'environment');
+  } else if (action === 'camera_video') {
+    input.accept = 'video/*';
+    input.setAttribute('capture', 'environment');
+  } else {
+    input.accept = kind === 'video' ? 'video/*' : (kind === 'image' ? 'image/*' : 'image/*,video/*');
+    input.multiple = sourceType !== 'client';
+  }
+  input.onchange = async (ev) => {
+    const files = Array.from(ev.target.files || []);
+    if (!files.length) return;
+    await processWebMediaFiles(sourceType, targetId, files);
+  };
+  input.click();
+}
+
+async function appendCapturedItemsToEntity(sourceType, targetId, items) {
+  const formatted = items.map(it => {
+    if (it.streamUrl && it.filePath) _streamUrlCache.set(it.filePath, it.streamUrl);
+    if (it.thumbStreamUrl && it.thumbPath) _streamUrlCache.set(it.thumbPath, it.thumbStreamUrl);
+    return {
+      id: uid(it.kind === 'video' ? 'mvid' : 'mimg'),
+      kind: it.kind === 'video' ? 'video' : 'image',
+      name: it.name || '',
+      filePath: it.filePath || '',
+      thumbPath: it.thumbPath || '',
+      size: Number(it.size) || 0,
+      durationMs: Number(it.durationMs) || 0,
+      mimeType: it.mimeType || (it.kind === 'video' ? 'video/mp4' : 'image/jpeg'),
+      blobKey: it.blobKey || '',
+      thumbBlobKey: it.thumbBlobKey || '',
+      dataUrl: '',
+      thumbUrl: '',
+      starred: false,
+      createdAt: Date.now()
+    };
+  });
+
+  if (sourceType === 'client') {
+    const c = appData.clients.find(x => x.id === targetId);
+    if (!c) return;
+    const noteEl = document.getElementById('logText');
+    const noteTxtBase = noteEl ? noteEl.value.trim() : '';
+    formatted.forEach((mObj, i) => {
+      c.logs.push({
+        id: uid('l'),
+        date: new Date().toISOString().slice(0, 10),
+        createdAt: Date.now() + i,
+        starred: false,
+        type: mObj.kind,
+        text: noteTxtBase || (mObj.kind === 'video' ? 'فيديو متابعة/معاينة' : 'صورة متابعة/معاينة'),
+        file: null,
+        audio: null,
+        media: mObj
+      });
+    });
+    if (noteEl) noteEl.value = '';
+    c.updatedAt = Date.now();
+    saveData();
+    renderClientDetail(targetId);
+    showToast(formatted.length > 1 ? `تم حفظ ${formatted.length} ملفات` : (formatted[0].kind === 'video' ? 'تم حفظ الفيديو' : 'تم حفظ الصورة'));
+    return;
+  }
+
+  const ent = findMediaEntity(sourceType, targetId);
+  if (!ent) return;
+  ent.media = ent.media || [];
+  ent.media.push(...formatted);
+  saveData();
+  rerenderMediaOwner(sourceType, targetId);
+  showToast(`تم حفظ ${formatted.length} ملف بنجاح`);
+}
+
+/* ==================== WEB IMAGE COMPRESSION + VIDEO THUMBNAIL EXTRACTOR (NO BASE64 VIDEO) ==================== */
+function compressImageBlob(file, maxEdge, quality) {
+  return new Promise((resolve) => {
+    const imgUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      const longest = Math.max(img.width, img.height) || 1;
+      const scale = Math.min(1, maxEdge / longest);
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(img.width * scale));
+      canvas.height = Math.max(1, Math.round(img.height * scale));
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      URL.revokeObjectURL(imgUrl);
+      canvas.toBlob((blob) => resolve(blob || file), 'image/jpeg', quality);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(imgUrl);
+      resolve(file);
+    };
+    img.src = imgUrl;
+  });
+}
+
+function extractWebVideoThumbnail(file) {
+  return new Promise((resolve) => {
+    const video = document.createElement('video');
+    video.preload = 'metadata';
+    video.muted = true;
+    video.playsInline = true;
+    const objUrl = URL.createObjectURL(file);
+    let done = false;
+    const finish = (thumbBlob, durationMs) => {
+      if (done) return;
+      done = true;
+      URL.revokeObjectURL(objUrl);
+      video.removeAttribute('src');
+      video.load();
+      resolve({ thumbBlob, durationMs });
+    };
+
+    const timeout = setTimeout(() => finish(null, 0), 4000);
+
+    video.onloadeddata = () => {
+      const durMs = isFinite(video.duration) ? Math.round(video.duration * 1000) : 0;
+      const seekTo = video.duration > 1 ? 0.8 : 0;
+      if (seekTo > 0) {
+        video.currentTime = seekTo;
+      } else {
+        captureFrame(durMs);
+      }
+    };
+
+    video.onseeked = () => {
+      const durMs = isFinite(video.duration) ? Math.round(video.duration * 1000) : 0;
+      captureFrame(durMs);
+    };
+
+    function captureFrame(durMs) {
+      clearTimeout(timeout);
+      try {
+        const w = video.videoWidth || 360;
+        const h = video.videoHeight || 360;
+        const scale = Math.min(1, 360 / Math.max(w, h));
+        const c = document.createElement('canvas');
+        c.width = Math.max(1, Math.round(w * scale));
+        c.height = Math.max(1, Math.round(h * scale));
+        c.getContext('2d').drawImage(video, 0, 0, c.width, c.height);
+        c.toBlob((blob) => finish(blob, durMs), 'image/jpeg', 0.72);
+      } catch (e) {
+        finish(null, durMs);
+      }
+    }
+
+    video.onerror = () => { clearTimeout(timeout); finish(null, 0); };
+    video.src = objUrl;
+  });
+}
+
+async function processWebMediaFiles(sourceType, targetId, files) {
+  const results = [];
+  for (let i = 0; i < files.length; i++) {
+    const file = files[i];
+    const pct = Math.round(((i + 0.5) / files.length) * 100);
+    showMediaProgress(pct, `جاري حفظ (${i + 1}/${files.length})...`);
+    const isVid = (file.type && file.type.startsWith('video')) || /\.(mp4|mov|m4v|webm|mkv|3gp|avi)$/i.test(file.name || '');
+
+    if (isVid) {
+      const key = uid('vid');
+      const ext = ((file.name || '').split('.').pop() || 'mp4').toLowerCase();
+      const saved = await saveMediaBinary(key, file, ext, 'media');
+      const meta = await extractWebVideoThumbnail(file);
+      let thumbSaved = { filePath: '', blobKey: '' };
+      if (meta.thumbBlob) {
+        thumbSaved = await saveMediaBinary(`${key}_thumb`, meta.thumbBlob, 'jpg', 'media/thumbs');
+      }
+      results.push({
+        kind: 'video',
+        name: file.name || `${key}.${ext}`,
+        filePath: saved.filePath,
+        thumbPath: thumbSaved.filePath,
+        blobKey: saved.blobKey,
+        thumbBlobKey: thumbSaved.blobKey,
+        size: file.size || 0,
+        durationMs: meta.durationMs || 0,
+        mimeType: file.type || 'video/mp4'
+      });
+    } else {
+      const key = uid('img');
+      const fullBlob = await compressImageBlob(file, 1600, 0.84);
+      const thumbBlob = await compressImageBlob(file, 360, 0.72);
+      const saved = await saveMediaBinary(key, fullBlob, 'jpg', 'media');
+      const thumbSaved = await saveMediaBinary(`${key}_thumb`, thumbBlob, 'jpg', 'media/thumbs');
+      results.push({
+        kind: 'image',
+        name: file.name || `${key}.jpg`,
+        filePath: saved.filePath,
+        thumbPath: thumbSaved.filePath,
+        blobKey: saved.blobKey,
+        thumbBlobKey: thumbSaved.blobKey,
+        size: fullBlob.size || 0,
+        mimeType: 'image/jpeg'
+      });
+    }
+  }
+  hideMediaProgress();
+  await appendCapturedItemsToEntity(sourceType, targetId, results);
+}
+
+/* ==================== DESKTOP / WEB IN-APP WEBCAM PHOTO & VIDEO RECORDER ==================== */
+let _webCamStream = null;
+let _webCamRecorder = null;
+let _webCamChunks = [];
+let _webCamTimer = null;
+let _webCamSec = 0;
+
+function stopWebCameraStream() {
+  clearInterval(_webCamTimer);
+  if (_webCamRecorder && _webCamRecorder.state === 'recording') {
+    try { _webCamRecorder.stop(); } catch (e) {}
+  }
+  if (_webCamStream) {
+    _webCamStream.getTracks().forEach(t => t.stop());
+    _webCamStream = null;
+  }
+}
+
+async function openWebCameraModal(sourceType, targetId, mode = 'video') {
+  try {
+    _webCamStream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'environment' },
+      audio: mode === 'video'
+    });
+  } catch (e) {
+    showToast('تعذر الوصول للكاميرا — جرب اختيار ملف من الجهاز');
+    return;
+  }
+
+  document.getElementById('modalTitle').textContent = mode === 'video' ? 'تصوير فيديو بالكاميرا' : 'التقاط صورة بالكاميرا';
+  document.getElementById('modalBody').innerHTML = `
+    <div class="space-y-3 text-xs">
+      <div class="relative rounded-2xl overflow-hidden bg-black aspect-video border border-zinc-700">
+        <video id="webCamPreview" autoplay muted playsinline class="w-full h-full object-cover"></video>
+        <div id="webCamRecBadge" class="hidden absolute top-2.5 right-2.5 px-2.5 py-1 rounded-full bg-red-600 text-white font-bold text-[11px] flex items-center gap-1.5">
+          <span class="w-2 h-2 rounded-full bg-white animate-pulse"></span>
+          <span id="webCamTimerTxt">0:00</span>
+        </div>
+      </div>
+      <div class="flex items-center gap-2">
+        ${mode === 'image' ? `
+          <button onclick="captureWebCamPhoto('${escAttr(sourceType)}', '${escAttr(targetId)}')" class="flex-1 bg-red-600 hover:bg-red-700 text-white py-2.5 rounded-xl font-bold">التقاط وحفظ الصورة</button>
+        ` : `
+          <button id="webCamRecBtn" onclick="toggleWebCamVideoRec('${escAttr(sourceType)}', '${escAttr(targetId)}')" class="flex-1 bg-red-600 hover:bg-red-700 text-white py-2.5 rounded-xl font-bold">بدء تسجيل الفيديو</button>
+        `}
+        <button onclick="stopWebCameraStream(); closeModal();" class="px-4 py-2.5 rounded-xl bg-zinc-200 dark:bg-zinc-800 font-bold">إلغاء</button>
+      </div>
+    </div>`;
+  document.getElementById('modal').classList.remove('hidden');
+  const prev = document.getElementById('webCamPreview');
+  if (prev) prev.srcObject = _webCamStream;
+}
+
+function captureWebCamPhoto(sourceType, targetId) {
+  const prev = document.getElementById('webCamPreview');
+  if (!prev) return;
+  const c = document.createElement('canvas');
+  c.width = prev.videoWidth || 1280;
+  c.height = prev.videoHeight || 720;
+  c.getContext('2d').drawImage(prev, 0, 0, c.width, c.height);
+  c.toBlob(async (blob) => {
+    stopWebCameraStream();
+    closeModal();
+    if (!blob) return;
+    const f = new File([blob], `camera_${Date.now()}.jpg`, { type: 'image/jpeg' });
+    await processWebMediaFiles(sourceType, targetId, [f]);
+  }, 'image/jpeg', 0.88);
+}
+
+function toggleWebCamVideoRec(sourceType, targetId) {
+  if (_webCamRecorder && _webCamRecorder.state === 'recording') {
+    _webCamRecorder.stop();
+    clearInterval(_webCamTimer);
+    return;
+  }
+  if (!_webCamStream) return;
+  _webCamChunks = [];
+  const mimeType = ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4']
+    .find(t => window.MediaRecorder && MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(t)) || '';
+
+  _webCamRecorder = mimeType ? new MediaRecorder(_webCamStream, { mimeType }) : new MediaRecorder(_webCamStream);
+  _webCamRecorder.ondataavailable = (e) => { if (e.data && e.data.size > 0) _webCamChunks.push(e.data); };
+  _webCamRecorder.onstop = async () => {
+    const usedMime = (_webCamRecorder && _webCamRecorder.mimeType) || mimeType || 'video/webm';
+    const ext = usedMime.includes('mp4') ? 'mp4' : 'webm';
+    const blob = new Blob(_webCamChunks, { type: usedMime });
+    stopWebCameraStream();
+    closeModal();
+    if (blob.size > 0) {
+      const f = new File([blob], `camera_video_${Date.now()}.${ext}`, { type: usedMime });
+      await processWebMediaFiles(sourceType, targetId, [f]);
+    }
+  };
+
+  _webCamSec = 0;
+  _webCamRecorder.start(400);
+  const badge = document.getElementById('webCamRecBadge');
+  const btn = document.getElementById('webCamRecBtn');
+  if (badge) badge.classList.remove('hidden');
+  if (btn) { btn.textContent = 'إيقاف وحفظ الفيديو'; btn.classList.replace('bg-red-600', 'bg-zinc-900'); }
+  _webCamTimer = setInterval(() => {
+    _webCamSec++;
+    const txt = document.getElementById('webCamTimerTxt');
+    if (txt) txt.textContent = formatVidTime(_webCamSec);
+  }, 1000);
+}
+
+/* ==================== MODERN VIDEO PLAYER & LIGHTBOX ==================== */
 function formatVidTime(sec) {
   if (!isFinite(sec) || sec < 0) return '0:00';
-  const m = Math.floor(sec / 60);
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
   const ss = Math.floor(sec % 60);
+  if (h > 0) return `${h}:${m < 10 ? '0' : ''}${m}:${ss < 10 ? '0' : ''}${ss}`;
   return `${m}:${ss < 10 ? '0' : ''}${ss}`;
 }
 
-function buildModernVideoPlayerHtml(srcUrl) {
+function buildModernVideoPlayerHtml(srcUrl, mediaItem) {
+  const hasNativeFile = !!(getNativePlugin() && mediaItem && mediaItem.filePath);
   return `
-    <div class="w-full max-w-xl mx-auto flex flex-col items-center justify-center relative">
+    <div class="w-full max-w-2xl mx-auto flex flex-col items-center justify-center relative">
       <div class="relative w-full rounded-2xl overflow-hidden bg-black shadow-2xl border border-white/10">
-        <video id="modernVid" playsinline preload="metadata" onclick="toggleModernVidPlay()" class="w-full max-h-[68vh] object-contain bg-black cursor-pointer">
-          <source src="${srcUrl}">
-        </video>
-        <button id="modernVidCenterPlay" onclick="toggleModernVidPlay()" class="absolute inset-0 m-auto w-16 h-16 rounded-full bg-red-600/90 hover:bg-red-600 text-white flex items-center justify-center shadow-2xl transition">
+        <video id="modernVid" src="${escAttr(srcUrl)}" playsinline preload="metadata" onclick="toggleModernVidPlay()"
+          class="w-full max-h-[65vh] object-contain bg-black cursor-pointer"></video>
+        <div id="modernVidLoading" class="absolute inset-0 flex items-center justify-center bg-black/40 pointer-events-none">
+          <div class="w-10 h-10 rounded-full border-4 border-white/30 border-t-red-500 animate-spin"></div>
+        </div>
+        <button id="modernVidCenterPlay" onclick="toggleModernVidPlay()" class="hidden absolute inset-0 m-auto w-16 h-16 rounded-full bg-red-600/90 hover:bg-red-600 text-white flex items-center justify-center shadow-2xl transition">
           <i data-lucide="play" class="w-7 h-7 fill-white"></i>
         </button>
+        <div id="modernVidErr" class="hidden absolute inset-0 bg-black/85 flex flex-col items-center justify-center gap-3 p-4 text-center text-white text-xs">
+          <div>تعذر تشغيل صيغة الفيديو داخل التطبيق</div>
+          ${hasNativeFile ? `<button onclick="openCurrentLightboxExternal()" class="bg-red-600 px-4 py-2 rounded-xl font-bold">فتح بمشغل الهاتف</button>` : ''}
+        </div>
       </div>
-      <!-- Sleek Progress Bar & Controls -->
+
       <div class="w-full mt-3 bg-zinc-900/95 backdrop-blur-md border border-white/10 rounded-2xl p-3 space-y-2 text-white">
-        <div class="flex items-center gap-2.5">
-          <span id="mvCurTime" class="text-[11px] font-bold text-zinc-300 w-9 text-center">0:00</span>
+        <div class="flex items-center gap-2">
+          <span id="mvCurTime" class="text-[11px] font-bold text-zinc-300 w-10 text-center">0:00</span>
           <input id="mvSeek" type="range" min="0" max="100" value="0" step="0.1" oninput="seekModernVid(this.value)"
             class="flex-1 h-1.5 accent-red-600 cursor-pointer rounded-lg" />
-          <span id="mvDurTime" class="text-[11px] font-bold text-zinc-400 w-9 text-center">0:00</span>
+          <span id="mvDurTime" class="text-[11px] font-bold text-zinc-400 w-10 text-center">0:00</span>
         </div>
-        <div class="flex items-center justify-between text-xs pt-0.5">
-          <div class="flex items-center gap-2">
+        <div class="flex items-center justify-between gap-1 text-xs pt-0.5 flex-wrap">
+          <div class="flex items-center gap-1.5">
             <button onclick="toggleModernVidPlay()" class="px-3 py-1.5 rounded-xl bg-red-600 hover:bg-red-700 font-bold flex items-center gap-1">
               <i id="mvPlayIcon" data-lucide="play" class="w-3.5 h-3.5"></i> <span id="mvPlayTxt">تشغيل</span>
             </button>
+            <button onclick="skipModernVid(-10)" title="رجوع 10 ثواني" class="px-2 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 font-bold text-[11px]">-10ث</button>
+            <button onclick="skipModernVid(10)" title="تقديم 10 ثواني" class="px-2 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 font-bold text-[11px]">+10ث</button>
             <button onclick="toggleModernVidMute()" class="p-1.5 rounded-xl bg-white/10 hover:bg-white/20">
               <i id="mvMuteIcon" data-lucide="volume-2" class="w-4 h-4"></i>
             </button>
           </div>
-          <button id="mvSpeedBtn" onclick="cycleModernVidSpeed()" class="px-2.5 py-1 rounded-xl bg-white/10 hover:bg-white/20 font-bold text-[11px]">1x</button>
+          <div class="flex items-center gap-1.5">
+            <button id="mvSpeedBtn" onclick="cycleModernVidSpeed()" class="px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 font-bold text-[11px]">1x</button>
+            <button onclick="fullscreenModernVid()" title="ملء الشاشة" class="p-1.5 rounded-xl bg-white/10 hover:bg-white/20">
+              <i data-lucide="maximize" class="w-4 h-4"></i>
+            </button>
+            ${hasNativeFile ? `<button onclick="openCurrentLightboxExternal()" title="فتح بمشغل خارجي" class="px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 font-bold text-[11px]">مشغل الهاتف</button>` : ''}
+          </div>
         </div>
       </div>
     </div>`;
@@ -79,10 +649,20 @@ function buildModernVideoPlayerHtml(srcUrl) {
 function initModernVidEvents() {
   const v = document.getElementById('modernVid');
   if (!v) return;
+  const loader = document.getElementById('modernVidLoading');
+  const centerPlay = document.getElementById('modernVidCenterPlay');
+  const errBox = document.getElementById('modernVidErr');
+
   v.onloadedmetadata = () => {
     const d = document.getElementById('mvDurTime');
     if (d) d.textContent = formatVidTime(v.duration);
   };
+  v.oncanplay = () => {
+    if (loader) loader.classList.add('hidden');
+    if (centerPlay && v.paused) centerPlay.classList.remove('hidden');
+  };
+  v.onwaiting = () => { if (loader) loader.classList.remove('hidden'); };
+  v.onplaying = () => { if (loader) loader.classList.add('hidden'); };
   v.ontimeupdate = () => {
     const c = document.getElementById('mvCurTime');
     const sk = document.getElementById('mvSeek');
@@ -90,20 +670,23 @@ function initModernVidEvents() {
     if (sk && v.duration) sk.value = (v.currentTime / v.duration) * 100;
   };
   v.onplay = () => {
-    const cp = document.getElementById('modernVidCenterPlay');
+    if (centerPlay) centerPlay.classList.add('hidden');
     const txt = document.getElementById('mvPlayTxt');
     const ic = document.getElementById('mvPlayIcon');
-    if (cp) cp.classList.add('hidden');
     if (txt) txt.textContent = 'إيقاف';
-    if (ic) { ic.setAttribute('data-lucide', 'pause'); lucide.createIcons(); }
+    if (ic) { ic.setAttribute('data-lucide', 'pause'); renderLucide(ic.parentElement); }
   };
   v.onpause = () => {
-    const cp = document.getElementById('modernVidCenterPlay');
+    if (centerPlay) centerPlay.classList.remove('hidden');
     const txt = document.getElementById('mvPlayTxt');
     const ic = document.getElementById('mvPlayIcon');
-    if (cp) cp.classList.remove('hidden');
     if (txt) txt.textContent = 'تشغيل';
-    if (ic) { ic.setAttribute('data-lucide', 'play'); lucide.createIcons(); }
+    if (ic) { ic.setAttribute('data-lucide', 'play'); renderLucide(ic.parentElement); }
+  };
+  v.onerror = () => {
+    if (loader) loader.classList.add('hidden');
+    if (centerPlay) centerPlay.classList.add('hidden');
+    if (errBox) errBox.classList.remove('hidden');
   };
 }
 
@@ -113,9 +696,16 @@ function toggleModernVidPlay() {
   if (v.paused) v.play().catch(() => {}); else v.pause();
 }
 
+function skipModernVid(deltaSec) {
+  const v = document.getElementById('modernVid');
+  if (!v) return;
+  const maxDur = isFinite(v.duration) ? v.duration : (v.currentTime + Math.abs(deltaSec));
+  v.currentTime = Math.max(0, Math.min(maxDur, v.currentTime + deltaSec));
+}
+
 function seekModernVid(pct) {
   const v = document.getElementById('modernVid');
-  if (v && v.duration) v.currentTime = (Number(pct) / 100) * v.duration;
+  if (v && isFinite(v.duration) && v.duration > 0) v.currentTime = (Number(pct) / 100) * v.duration;
 }
 
 function toggleModernVidMute() {
@@ -123,102 +713,81 @@ function toggleModernVidMute() {
   if (!v) return;
   v.muted = !v.muted;
   const ic = document.getElementById('mvMuteIcon');
-  if (ic) { ic.setAttribute('data-lucide', v.muted ? 'volume-x' : 'volume-2'); lucide.createIcons(); }
+  if (ic) { ic.setAttribute('data-lucide', v.muted ? 'volume-x' : 'volume-2'); renderLucide(ic.parentElement); }
 }
 
 function cycleModernVidSpeed() {
   const v = document.getElementById('modernVid');
   const btn = document.getElementById('mvSpeedBtn');
   if (!v || !btn) return;
-  const speeds = [1, 1.5, 2];
+  const speeds = [1, 1.25, 1.5, 2];
   const next = speeds[(speeds.indexOf(v.playbackRate) + 1) % speeds.length];
   v.playbackRate = next;
   btn.textContent = next + 'x';
 }
 
-function compressImageFile(file, maxWidth, quality) {
-  return new Promise((resolve) => {
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      const img = new Image();
-      img.onload = () => {
-        const scale = Math.min(1, maxWidth / img.width);
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.round(img.width * scale);
-        canvas.height = Math.round(img.height * scale);
-        const ctx = canvas.getContext('2d');
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        resolve(canvas.toDataURL('image/jpeg', quality));
-      };
-      img.onerror = () => resolve(e.target.result);
-      img.src = e.target.result;
-    };
-    reader.readAsDataURL(file);
-  });
-}
-
-async function attachProductMedia(id, ev) {
-  const files = Array.from(ev.target.files || []);
-  if (!files.length) return;
-  const p = appData.nodes.find(n => n.id === id);
-  p.media = p.media || [];
-  for (const file of files) {
-    if (file.type.startsWith('video')) {
-      const blobKey = 'vid_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
-      await saveBlobToIDB(blobKey, file);
-      p.media.push({ kind: 'video', name: file.name, blobKey, dataUrl: '', thumbUrl: '' });
-    } else {
-      const thumbUrl = await compressImageFile(file, 320, 0.65);
-      const fullUrl = await compressImageFile(file, 1280, 0.80);
-      const blobKey = 'img_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
-      await saveBlobToIDB(blobKey, await (await fetch(fullUrl)).blob());
-      p.media.push({ kind: 'image', name: file.name, thumbUrl, blobKey, dataUrl: '' });
-    }
-  }
-  saveData(); openProductDetail(id); showToast('تم ضغط وحفظ الملفات');
-}
-
-function openLightbox(pid, idx, sourceType = 'node') {
-  lbSourceType = sourceType;
-  lbProductId = pid;
-  lbIndex = idx;
-  renderLightbox();
-  document.getElementById('lightbox').classList.remove('hidden');
-}
-
-function closeLightbox() {
+function fullscreenModernVid() {
   const v = document.getElementById('modernVid');
-  if (v) v.pause();
-  if (_activeBlobUrl) { URL.revokeObjectURL(_activeBlobUrl); _activeBlobUrl = null; }
-  document.getElementById('lightbox').classList.add('hidden');
-  document.getElementById('lbContent').innerHTML = '';
+  if (!v) return;
+  if (v.requestFullscreen) v.requestFullscreen().catch(() => {});
+  else if (v.webkitEnterFullscreen) v.webkitEnterFullscreen();
+}
+
+function getSortedClientMediaLogs(c) {
+  if (!c) return [];
+  const sortedLogs = [...(c.logs || [])].sort((a, b) => {
+    if (!!a.starred !== !!b.starred) return a.starred ? -1 : 1;
+    return (b.createdAt || 0) - (a.createdAt || 0);
+  });
+  return sortedLogs.filter(l => !!l.media);
 }
 
 function getLbTarget() {
   if (lbSourceType === 'material') {
-    for (const g of appData.materialGroups) {
-      const it = g.items.find(i => i.id === lbProductId);
-      if (it) return it;
-    }
-    return null;
+    const it = findMediaEntity('material', lbTargetId);
+    return it ? { name: it.name, list: getSortedMedia(it) } : null;
   }
   if (lbSourceType === 'client') {
-    const c = appData.clients.find(x => x.id === lbProductId);
+    const c = appData.clients.find(x => x.id === lbTargetId);
     if (!c) return null;
-    const media = c.logs.filter(l => l.media).map(l => l.media);
-    return { name: c.name, media };
+    const logsWithMedia = getSortedClientMediaLogs(c);
+    return { name: c.name, list: logsWithMedia.map((l, idx) => ({ ...l.media, _origIdx: idx })) };
   }
   if (lbSourceType === 'portfolio') {
-    const w = appData.portfolio.find(x => x.id === lbProductId);
+    const w = appData.portfolio.find(x => x.id === lbTargetId);
     if (!w) return null;
-    return { name: `${w.title} (${w.client || w.area})`, media: w.media || [] };
+    return { name: `${w.title} (${w.client || w.area})`, list: getSortedMedia(w) };
   }
-  return appData.nodes.find(n => n.id === lbProductId);
+  const n = appData.nodes.find(x => x.id === lbTargetId);
+  return n ? { name: n.name, list: getSortedMedia(n) } : null;
+}
+
+function openLightbox(targetId, idx, sourceType = 'node') {
+  lbSourceType = sourceType;
+  lbTargetId = targetId;
+  lbIndex = Math.max(0, Number(idx) || 0);
+  document.getElementById('lightbox').classList.remove('hidden');
+  renderLightbox();
+}
+
+function closeLightbox() {
+  const v = document.getElementById('modernVid');
+  if (v) {
+    v.pause();
+    v.removeAttribute('src');
+    v.load();
+  }
+  if (_activeLbRevokeUrl) {
+    URL.revokeObjectURL(_activeLbRevokeUrl);
+    _activeLbRevokeUrl = null;
+  }
+  document.getElementById('lightbox').classList.add('hidden');
+  document.getElementById('lbContent').innerHTML = '';
 }
 
 function lbStep(dir) {
-  const p = getLbTarget();
-  const list = p ? getSortedMedia(p) : [];
+  const t = getLbTarget();
+  const list = t ? t.list : [];
   if (!list.length) return;
   lbIndex = (lbIndex + dir + list.length) % list.length;
   renderLightbox();
@@ -227,36 +796,76 @@ function lbStep(dir) {
 function lbTouchStart(e) { lbTouchX = e.changedTouches[0].screenX; }
 function lbTouchEnd(e) {
   const diff = e.changedTouches[0].screenX - lbTouchX;
-  if (Math.abs(diff) > 40) lbStep(diff > 0 ? -1 : 1);
+  if (Math.abs(diff) > 45) lbStep(diff > 0 ? -1 : 1);
 }
 
 async function renderLightbox() {
-  const p = getLbTarget();
-  const list = p ? getSortedMedia(p) : [];
-  if (!list[lbIndex]) return;
+  const t = getLbTarget();
+  const list = t ? t.list : [];
+  if (!list.length) { closeLightbox(); return; }
+  if (lbIndex >= list.length) lbIndex = list.length - 1;
+  if (lbIndex < 0) lbIndex = 0;
+
   const m = list[lbIndex];
-  if (_activeBlobUrl) { URL.revokeObjectURL(_activeBlobUrl); _activeBlobUrl = null; }
+  const prevVid = document.getElementById('modernVid');
+  if (prevVid) { prevVid.pause(); prevVid.removeAttribute('src'); prevVid.load(); }
+  if (_activeLbRevokeUrl) { URL.revokeObjectURL(_activeLbRevokeUrl); _activeLbRevokeUrl = null; }
 
   document.getElementById('lbCounter').textContent = `${lbIndex + 1} / ${list.length}`;
-  document.getElementById('lbCaption').textContent = `${p.name} — ${m.name || ''}`;
+  const metaParts = [t.name];
+  if (m.name) metaParts.push(m.name);
+  if (m.size) metaParts.push(fmtBytes(m.size));
+  if (m.durationMs) metaParts.push(fmtDuration(m.durationMs));
+  document.getElementById('lbCaption').textContent = metaParts.join(' — ');
 
-  const resolved = await resolveMediaPlayableUrl(m);
-  if (resolved.revoke) _activeBlobUrl = resolved.url;
+  const lbContent = document.getElementById('lbContent');
+  lbContent.innerHTML = '<div class="text-white/80 text-xs font-bold">جاري التحميل...</div>';
+
+  const resolved = await resolveMediaPlayableUrl(m, false);
+  if (resolved.revoke) _activeLbRevokeUrl = resolved.url;
 
   if (m.kind === 'video') {
     if (!resolved.url) {
-      document.getElementById('lbContent').innerHTML = '<div class="text-white text-xs">تعذر تحميل الفيديو</div>';
+      lbContent.innerHTML = '<div class="text-white text-xs">تعذر تحميل الفيديو — تأكد من وجود الملف في المجلد المستقل</div>';
       return;
     }
-    document.getElementById('lbContent').innerHTML = buildModernVideoPlayerHtml(resolved.url);
-    lucide.createIcons();
+    lbContent.innerHTML = buildModernVideoPlayerHtml(resolved.url, m);
+    renderLucide(lbContent);
     initModernVidEvents();
   } else {
-    document.getElementById('lbContent').innerHTML = `<img src="${resolved.url}" class="max-w-full max-h-[82vh] object-contain rounded-lg" />`;
-    lucide.createIcons();
+    if (!resolved.url) {
+      lbContent.innerHTML = '<div class="text-white text-xs">تعذر تحميل الصورة</div>';
+      return;
+    }
+    lbContent.innerHTML = `<img src="${escAttr(resolved.url)}" class="max-w-full max-h-[80vh] object-contain rounded-xl shadow-2xl" />`;
+    renderLucide(lbContent);
   }
 }
 
+async function openCurrentLightboxExternal() {
+  const native = getNativePlugin();
+  const t = getLbTarget();
+  const m = t && t.list[lbIndex];
+  if (!native || !m || !m.filePath) return;
+  try {
+    await native.openExternalFile({ relPath: m.filePath, mimeType: m.mimeType || '' });
+  } catch (e) {
+    showToast('لا يوجد تطبيق مناسب لفتح الملف');
+  }
+}
+
+function deleteCurrentLightboxMedia() {
+  const t = getLbTarget();
+  const m = t && t.list[lbIndex];
+  if (!m) return;
+  const origIdx = m._origIdx;
+  const sType = lbSourceType;
+  const tId = lbTargetId;
+  closeLightbox();
+  deleteEntityMedia(sType, tId, origIdx);
+}
+
+/* ==================== UNIFIED CLIENT-SAFE SHARING (TEXT + PHOTO/VIDEO) ==================== */
 function buildClientShareText(p) {
   const linkedMats = (p.materialIds || []).map(mid => getMaterialById(mid)).filter(Boolean);
   let text = `*الفاروق إيجيبت (Elfarouk Egypt)*\n`;
@@ -274,71 +883,102 @@ function buildClientShareText(p) {
 async function dataUrlToFile(dataUrl, filename) {
   const res = await fetch(dataUrl);
   const blob = await res.blob();
-  return new File([blob], filename || 'product.jpg', { type: blob.type || 'image/jpeg' });
-}
-
-async function shareProductToClient(pid, mediaIdx) {
-  const p = appData.nodes.find(n => n.id === pid);
-  if (!p) return;
-  const text = buildClientShareText(p);
-  const sorted = getSortedMedia(p); const mediaItem = sorted[mediaIdx] || null;
-
-  if (navigator.share) {
-    try {
-      const sharePayload = { title: p.name, text };
-      if (mediaItem) {
-        const file = await getMediaFileForShare(mediaItem); if (file) {
-        if (navigator.canShare && navigator.canShare({ files: [file] })) {
-          sharePayload.files = [file];
-        }
-      } }
-      await navigator.share(sharePayload);
-      return;
-    } catch (e) {
-      if (e.name === 'AbortError') return;
-    }
-  }
-
-  // Fallback: copy text + open WhatsApp link
-  try {
-    await navigator.clipboard.writeText(text);
-  } catch (e) {
-    const ta = document.createElement('textarea');
-    ta.value = text; document.body.appendChild(ta); ta.select();
-    document.execCommand('copy'); document.body.removeChild(ta);
-  }
-  showToast('تم نسخ وصف العميل (بدون أسعار) — جاري فتح واتساب');
-  window.open('https://wa.me/?text=' + encodeURIComponent(text), '_blank');
+  return new File([blob], filename || 'media.jpg', { type: blob.type || 'image/jpeg' });
 }
 
 async function getMediaFileForShare(m) {
   if (!m) return null;
+  if (m.filePath) {
+    const url = await resolveExternalPathUrl(m.filePath);
+    if (url) {
+      try {
+        const res = await fetch(url);
+        const blob = await res.blob();
+        return new File([blob], m.name || (m.kind === 'video' ? 'video.mp4' : 'image.jpg'), {
+          type: m.mimeType || blob.type || (m.kind === 'video' ? 'video/mp4' : 'image/jpeg')
+        });
+      } catch (e) {}
+    }
+  }
   if (m.blobKey) {
     const blob = await getBlobFromIDB(m.blobKey);
-    if (blob) return new File([blob], m.name || 'video.mp4', { type: blob.type || 'video/mp4' });
+    if (blob) {
+      return new File([blob], m.name || (m.kind === 'video' ? 'video.mp4' : 'image.jpg'), {
+        type: m.mimeType || blob.type || (m.kind === 'video' ? 'video/mp4' : 'image/jpeg')
+      });
+    }
   }
-  if (m.dataUrl) return await dataUrlToFile(m.dataUrl, m.name || (m.kind === 'video' ? 'video.mp4' : 'image.jpg'));
+  if (m.dataUrl) {
+    return await dataUrlToFile(m.dataUrl, m.name || (m.kind === 'video' ? 'video.mp4' : 'image.jpg'));
+  }
   return null;
 }
 
+async function shareTextAndMedia(title, text, mediaItem) {
+  const native = getNativePlugin();
+  if (native && mediaItem && mediaItem.filePath) {
+    try {
+      await native.shareExternalFile({
+        relPath: mediaItem.filePath,
+        text: text || '',
+        title: title || 'الفاروق إيجيبت',
+        mimeType: mediaItem.mimeType || ''
+      });
+      return;
+    } catch (e) {}
+  }
+
+  if (navigator.share) {
+    try {
+      const payload = { title: title || 'الفاروق إيجيبت', text: text || '' };
+      if (mediaItem) {
+        const file = await getMediaFileForShare(mediaItem);
+        if (file && navigator.canShare && navigator.canShare({ files: [file] })) {
+          payload.files = [file];
+        }
+      }
+      await navigator.share(payload);
+      return;
+    } catch (e) {
+      if (e && e.name === 'AbortError') return;
+    }
+  }
+
+  if (native && text) {
+    try {
+      await native.shareExternalFile({ relPath: '', text, title: title || 'الفاروق إيجيبت' });
+      return;
+    } catch (e) {}
+  }
+
+  if (text) {
+    try { await navigator.clipboard.writeText(text); } catch (e) {
+      const ta = document.createElement('textarea');
+      ta.value = text; document.body.appendChild(ta); ta.select();
+      document.execCommand('copy'); document.body.removeChild(ta);
+    }
+    showToast('تم نسخ التفاصيل للعميل (بدون أسعار) — جاري فتح واتساب');
+    window.open('https://wa.me/?text=' + encodeURIComponent(text), '_blank');
+  }
+}
+
+async function shareProductToClient(pid, mediaIdx = 0) {
+  const p = appData.nodes.find(n => n.id === pid);
+  if (!p) return;
+  const text = buildClientShareText(p);
+  const sorted = getSortedMedia(p);
+  const mediaItem = sorted[mediaIdx] || null;
+  await shareTextAndMedia(p.name, text, mediaItem);
+}
+
 async function shareCurrentLightboxMedia() {
-  if (!lbProductId) return;
-  if (lbSourceType === 'material') return shareMaterialToClient(lbProductId, lbIndex);
-  if (lbSourceType === 'node') return shareProductToClient(lbProductId, lbIndex);
-  if (lbSourceType === 'portfolio') return sharePortfolioToClient(lbProductId, lbIndex);
-  // Client log media share (photo/video)
-  const target = getLbTarget();
-  const list = target ? getSortedMedia(target) : [];
-  const m = list[lbIndex];
+  if (!lbTargetId) return;
+  if (lbSourceType === 'material') return shareMaterialToClient(lbTargetId, lbIndex);
+  if (lbSourceType === 'node') return shareProductToClient(lbTargetId, lbIndex);
+  if (lbSourceType === 'portfolio') return sharePortfolioToClient(lbTargetId, lbIndex);
+
+  const t = getLbTarget();
+  const m = t && t.list[lbIndex];
   if (!m) return;
-  const file = await getMediaFileForShare(m);
-  if (file && navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
-    try { await navigator.share({ title: target.name, files: [file] }); return; } catch (e) { if (e.name === 'AbortError') return; }
-  }
-  if (file) {
-    const url = URL.createObjectURL(file);
-    const a = document.createElement('a'); a.href = url; a.download = file.name; a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 4000);
-    showToast('تم تجهيز الملف للمشاركة على واتساب');
-  }
+  await shareTextAndMedia(t.name, '', m);
 }

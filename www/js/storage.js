@@ -1,24 +1,42 @@
-// Elfarouk Egypt v3 — Production Row-Level Storage Engine
-// • 6 separate IndexedDB tables (one row per record — NEVER rewrites whole DB on 1-row edit!)
-// • Dirty-row hash tracking: only modified/deleted rows are written to IndexedDB & Android Documents/ElfaroukEgypt/records/<table>/<id>.json
-// • Full-res photos & videos saved as real binary files in Documents/ElfaroukEgypt/media/ (survives Uninstall, zero OOM crash!)
+// Elfarouk Egypt v4 — Independent Uninstall-Safe Storage Engine
+// • Primary store on Android: external Documents/ElfaroukEgypt/ (or user-selected SAF folder) via ElfaroukNative
+// • Strict Non-Overwrite on Startup/Reinstall: reads existing external data as-is without overwriting or resurrecting demo rows
+// • Zero-RAM media streaming via LocalMediaServer + lazy Excel payload loading + serialized row-level commits
 
-const CURRENT_SCHEMA_VERSION = 3;
+const CURRENT_SCHEMA_VERSION = 4;
 const THEME_KEY = 'elfarouk_theme';
 const EXT_ROOT = 'ElfaroukEgypt';
-const APP_DB_NAME = 'elfarouk_prod_db_v3';
+const APP_DB_NAME = 'elfarouk_prod_db_v4';
+const LEGACY_DB_NAME = 'elfarouk_prod_db_v3';
 const TABLES = ['nodes', 'materialGroups', 'pricingNodes', 'clientStatuses', 'clients', 'portfolio'];
 
 let appData = null;
 let _coreDbPromise = null;
 let _saveTimer = null;
-const _rowHashes = {}; // { table: Map<id, jsonString> }
+let _flushQueue = Promise.resolve();
+let _storageStatus = {
+  isNative: false,
+  activeMode: 'web',
+  externalPath: 'IndexedDB محلي',
+  hasAllFilesAccess: false,
+  hasSafTree: false,
+  hasExternalData: false,
+  permissionPending: false,
+  readOnlyConflictHandled: true
+};
+
+const _rowHashes = {};
 TABLES.forEach(t => { _rowHashes[t] = new Map(); });
 
-function getCapPlugin(name) {
-  return (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins[name]) ? window.Capacitor.Plugins[name] : null;
+const _streamUrlCache = new Map();
+const _objectUrlCache = new Map();
+let _webDirHandle = null;
+
+function getNativePlugin() {
+  return getCapPlugin('ElfaroukNative');
 }
 
+/* ==================== INDEXEDDB CORE (WEB FALLBACK + FAST MIRROR CACHE) ==================== */
 function openCoreDB() {
   if (_coreDbPromise) return _coreDbPromise;
   _coreDbPromise = new Promise((resolve, reject) => {
@@ -73,32 +91,263 @@ async function idbDeleteRow(table, id) {
   } catch (e) { return false; }
 }
 
-async function writeRecordToExternal(table, row) {
-  const fs = getCapPlugin('Filesystem');
-  if (!fs || !row || !row.id) return;
+async function idbClearTable(table) {
   try {
-    await fs.writeFile({
-      path: `${EXT_ROOT}/records/${table}/${row.id}.json`,
-      data: JSON.stringify(row),
-      directory: 'DOCUMENTS',
-      encoding: 'utf8',
-      recursive: true
+    const db = await openCoreDB();
+    return await new Promise((res) => {
+      const tx = db.transaction(table, 'readwrite');
+      tx.objectStore(table).clear();
+      tx.oncomplete = () => res(true);
+      tx.onerror = () => res(false);
+    });
+  } catch (e) { return false; }
+}
+
+async function idbGetMeta(key) {
+  try {
+    const db = await openCoreDB();
+    return await new Promise((res) => {
+      const tx = db.transaction('meta', 'readonly');
+      const req = tx.objectStore('meta').get(key);
+      req.onsuccess = () => res(req.result ? req.result.value : null);
+      req.onerror = () => res(null);
+    });
+  } catch (e) { return null; }
+}
+
+async function idbSetMeta(key, value) {
+  try {
+    const db = await openCoreDB();
+    return await new Promise((res) => {
+      const tx = db.transaction('meta', 'readwrite');
+      tx.objectStore('meta').put({ key, value });
+      tx.oncomplete = () => res(true);
+      tx.onerror = () => res(false);
+    });
+  } catch (e) { return false; }
+}
+
+async function saveBlobToIDB(key, blob) {
+  try {
+    const db = await openCoreDB();
+    return await new Promise((res) => {
+      const tx = db.transaction('blobs', 'readwrite');
+      tx.objectStore('blobs').put(blob, key);
+      tx.oncomplete = () => res(true);
+      tx.onerror = () => res(false);
+    });
+  } catch (e) { return false; }
+}
+
+async function getBlobFromIDB(key) {
+  try {
+    const db = await openCoreDB();
+    return await new Promise((res) => {
+      const tx = db.transaction('blobs', 'readonly');
+      const req = tx.objectStore('blobs').get(key);
+      req.onsuccess = () => res(req.result || null);
+      req.onerror = () => res(null);
+    });
+  } catch (e) { return null; }
+}
+
+async function deleteBlobFromIDB(key) {
+  if (!key) return;
+  try {
+    const db = await openCoreDB();
+    await new Promise((res) => {
+      const tx = db.transaction('blobs', 'readwrite');
+      tx.objectStore('blobs').delete(key);
+      tx.oncomplete = () => res(true);
+      tx.onerror = () => res(false);
     });
   } catch (e) {}
+}
+
+async function readLegacyV3IDBIfAny() {
+  try {
+    if (indexedDB.databases) {
+      const list = await indexedDB.databases();
+      if (!list.some(d => d.name === LEGACY_DB_NAME)) return null;
+    } else {
+      return null;
+    }
+    const db = await new Promise((res, rej) => {
+      const req = indexedDB.open(LEGACY_DB_NAME);
+      req.onupgradeneeded = (e) => {
+        if (e.oldVersion === 0) { try { e.target.transaction.abort(); } catch (err) {} }
+      };
+      req.onsuccess = () => res(req.result);
+      req.onerror = () => rej(req.error);
+    });
+    const out = {};
+    let hasAny = false;
+    for (const t of TABLES) {
+      if (!db.objectStoreNames.contains(t)) { out[t] = []; continue; }
+      const rows = await new Promise((res) => {
+        const tx = db.transaction(t, 'readonly');
+        const req = tx.objectStore(t).getAll();
+        req.onsuccess = () => res(req.result || []);
+        req.onerror = () => res([]);
+      });
+      out[t] = rows;
+      if (rows.length > 0) hasAny = true;
+    }
+    db.close();
+    return hasAny ? out : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+/* ==================== WEB FILE SYSTEM ACCESS API (DESKTOP INDEPENDENT FOLDER) ==================== */
+async function ensureWebDirPermission(handle, writable = false) {
+  if (!handle) return false;
+  try {
+    const opts = { mode: writable ? 'readwrite' : 'read' };
+    if ((await handle.queryPermission(opts)) === 'granted') return true;
+    if ((await handle.requestPermission(opts)) === 'granted') return true;
+  } catch (e) {}
+  return false;
+}
+
+async function getWebSubDir(rootHandle, parts, create = false) {
+  let cur = rootHandle;
+  for (const part of parts) {
+    if (!part) continue;
+    cur = await cur.getDirectoryHandle(part, { create });
+  }
+  return cur;
+}
+
+async function webFsReadText(rootHandle, relPath) {
+  try {
+    const parts = relPath.split('/').filter(Boolean);
+    const fileName = parts.pop();
+    const dir = await getWebSubDir(rootHandle, parts, false);
+    const fh = await dir.getFileHandle(fileName, { create: false });
+    const file = await fh.getFile();
+    return await file.text();
+  } catch (e) { return null; }
+}
+
+async function webFsWriteText(rootHandle, relPath, text) {
+  try {
+    const parts = relPath.split('/').filter(Boolean);
+    const fileName = parts.pop();
+    const dir = await getWebSubDir(rootHandle, parts, true);
+    const fh = await dir.getFileHandle(fileName, { create: true });
+    const wr = await fh.createWritable();
+    await wr.write(text);
+    await wr.close();
+    return true;
+  } catch (e) { return false; }
+}
+
+async function webFsWriteBlob(rootHandle, relPath, blob) {
+  try {
+    const parts = relPath.split('/').filter(Boolean);
+    const fileName = parts.pop();
+    const dir = await getWebSubDir(rootHandle, parts, true);
+    const fh = await dir.getFileHandle(fileName, { create: true });
+    const wr = await fh.createWritable();
+    await wr.write(blob);
+    await wr.close();
+    return true;
+  } catch (e) { return false; }
+}
+
+async function webFsDeleteFile(rootHandle, relPath) {
+  try {
+    const parts = relPath.split('/').filter(Boolean);
+    const fileName = parts.pop();
+    const dir = await getWebSubDir(rootHandle, parts, false);
+    await dir.removeEntry(fileName);
+    return true;
+  } catch (e) { return false; }
+}
+
+async function webFsScanAll(rootHandle) {
+  const out = { foundAny: false, metaJson: '', legacyDbJson: '', tables: {} };
+  TABLES.forEach(t => { out.tables[t] = []; });
+  try {
+    const metaStr = await webFsReadText(rootHandle, 'meta.json');
+    if (metaStr) { out.metaJson = metaStr; out.foundAny = true; }
+
+    for (const t of TABLES) {
+      try {
+        const tDir = await getWebSubDir(rootHandle, ['records', t], false);
+        for await (const [name, handle] of tDir.entries()) {
+          if (handle.kind === 'file' && name.endsWith('.json')) {
+            try {
+              const file = await handle.getFile();
+              const txt = await file.text();
+              if (txt && txt.trim()) {
+                out.tables[t].push(JSON.parse(txt));
+                out.foundAny = true;
+              }
+            } catch (e) {}
+          }
+        }
+      } catch (e) {}
+    }
+
+    if (!out.foundAny) {
+      const leg = await webFsReadText(rootHandle, 'db.json');
+      if (leg) { out.legacyDbJson = leg; out.foundAny = true; }
+    }
+  } catch (e) {}
+  return out;
+}
+
+/* ==================== EXTERNAL RECORD & META I/O ABSTRACTION ==================== */
+async function writeRecordToExternal(table, row) {
+  if (!row || !row.id) return false;
+  const relPath = `records/${table}/${row.id}.json`;
+  const payload = JSON.stringify(row);
+  const native = getNativePlugin();
+  if (native && _storageStatus.activeMode !== 'none') {
+    try {
+      const res = await native.writeExternalText({ relPath, data: payload });
+      return !!(res && res.ok);
+    } catch (e) { return false; }
+  }
+  if (_webDirHandle) {
+    return await webFsWriteText(_webDirHandle, relPath, payload);
+  }
+  return false;
 }
 
 async function deleteRecordFromExternal(table, id) {
-  const fs = getCapPlugin('Filesystem');
-  if (!fs || !id) return;
-  try {
-    await fs.deleteFile({
-      path: `${EXT_ROOT}/records/${table}/${id}.json`,
-      directory: 'DOCUMENTS'
-    });
-  } catch (e) {}
+  if (!id) return false;
+  const relPath = `records/${table}/${id}.json`;
+  const native = getNativePlugin();
+  if (native && _storageStatus.activeMode !== 'none') {
+    try { await native.deleteExternalFile({ relPath }); return true; } catch (e) { return false; }
+  }
+  if (_webDirHandle) {
+    return await webFsDeleteFile(_webDirHandle, relPath);
+  }
+  return false;
 }
 
-// Snapshot current row hashes so subsequent saves ONLY touch changed/added/deleted rows!
+async function writeExternalMetaMarker() {
+  const meta = {
+    schemaVersion: CURRENT_SCHEMA_VERSION,
+    appId: 'com.elfaroukegypt.app',
+    initialized: true,
+    updatedAt: Date.now()
+  };
+  const data = JSON.stringify(meta, null, 2);
+  const native = getNativePlugin();
+  if (native && _storageStatus.activeMode !== 'none') {
+    try { await native.writeExternalText({ relPath: 'meta.json', data }); } catch (e) {}
+  } else if (_webDirHandle) {
+    await webFsWriteText(_webDirHandle, 'meta.json', data);
+  }
+}
+
+/* ==================== ROW HASHING & INCREMENTAL COMMITS ==================== */
 function snapshotRowHashes() {
   TABLES.forEach(t => {
     const m = new Map();
@@ -109,9 +358,29 @@ function snapshotRowHashes() {
   });
 }
 
-// Row-level incremental diff & commit (ONLY writes changed rows — O(changed), never full DB rewrite!)
-async function flushDirtyRows() {
+async function mirrorAppDataToIDB() {
   if (!appData) return;
+  for (const t of TABLES) {
+    await idbClearTable(t);
+    for (const row of (appData[t] || [])) {
+      if (row && row.id) await idbPutRow(t, row);
+    }
+  }
+}
+
+function flushDirtyRows(options = {}) {
+  const task = _flushQueue.then(() => _performFlushDirtyRows(options));
+  _flushQueue = task.catch(() => {});
+  return task;
+}
+
+async function _performFlushDirtyRows(options = {}) {
+  if (!appData) return;
+  const { markUserEdited = true, skipExternal = false } = options;
+  const canWriteExternal = !skipExternal && (
+    (getNativePlugin() && _storageStatus.activeMode !== 'none') || !!_webDirHandle
+  );
+
   let changedCount = 0;
   for (const t of TABLES) {
     const prevMap = _rowHashes[t];
@@ -124,7 +393,7 @@ async function flushDirtyRows() {
       const serialized = JSON.stringify(row);
       if (prevMap.get(row.id) !== serialized) {
         await idbPutRow(t, row);
-        await writeRecordToExternal(t, row);
+        if (canWriteExternal) await writeRecordToExternal(t, row);
         prevMap.set(row.id, serialized);
         changedCount++;
       }
@@ -133,7 +402,7 @@ async function flushDirtyRows() {
     for (const oldId of Array.from(prevMap.keys())) {
       if (!currIds.has(oldId)) {
         await idbDeleteRow(t, oldId);
-        await deleteRecordFromExternal(t, oldId);
+        if (canWriteExternal) await deleteRecordFromExternal(t, oldId);
         prevMap.delete(oldId);
         changedCount++;
       }
@@ -141,23 +410,25 @@ async function flushDirtyRows() {
   }
 
   if (changedCount > 0) {
-    const fs = getCapPlugin('Filesystem');
-    const badge = document.getElementById('fsStatusBadge');
-    const info = document.getElementById('fsSyncInfo');
-    if (badge) {
-      badge.textContent = fs ? 'حفظ سطري دائم (Documents)' : 'IndexedDB سطري';
-      badge.className = 'text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300';
+    if (markUserEdited) {
+      await idbSetMeta('localUserEdited', true);
+      if (!canWriteExternal && isNativeAndroid()) {
+        await idbSetMeta('pendingExternalSync', true);
+      } else if (canWriteExternal) {
+        await idbSetMeta('pendingExternalSync', false);
+        await writeExternalMetaMarker();
+      }
     }
-    if (info) info.textContent = `تم حفظ ${changedCount} سجل معدّل فقط — ${new Date().toLocaleTimeString('ar-EG')}`;
+    updateStorageStatusUI(changedCount);
   }
 }
 
 function saveData() {
   clearTimeout(_saveTimer);
-  _saveTimer = setTimeout(() => { flushDirtyRows(); }, 180);
+  _saveTimer = setTimeout(() => { flushDirtyRows({ markUserEdited: true }); }, 160);
 }
 
-/* ==================== REAL MEDIA FILES IN Documents/ElfaroukEgypt/media/ ==================== */
+/* ==================== MEDIA & EXCEL BINARY PERSISTENCE ==================== */
 function blobToBase64(blob) {
   return new Promise((resolve, reject) => {
     const r = new FileReader();
@@ -170,145 +441,718 @@ function blobToBase64(blob) {
   });
 }
 
-async function saveMediaBinary(key, blob, ext = 'jpg') {
-  const fs = getCapPlugin('Filesystem');
-  const fileName = `${key}.${ext}`;
-  if (fs) {
+async function saveMediaBinary(key, blob, ext = 'jpg', subFolder = 'media') {
+  const cleanExt = String(ext || 'jpg').replace(/[^a-z0-9]/gi, '').toLowerCase() || 'bin';
+  const relPath = `${subFolder}/${key}.${cleanExt}`;
+  const native = getNativePlugin();
+
+  if (native) {
     try {
       const b64 = await blobToBase64(blob);
-      await fs.writeFile({
-        path: `${EXT_ROOT}/media/${fileName}`,
-        data: b64,
-        directory: 'DOCUMENTS',
-        recursive: true
-      });
-      return { filePath: `${EXT_ROOT}/media/${fileName}`, blobKey: key };
-    } catch (e) {}
-  }
-  // Browser / Canvas fallback: IndexedDB blobs store
-  await saveBlobToIDB(key, blob);
-  return { filePath: '', blobKey: key };
-}
-
-async function resolveMediaPlayableUrl(m) {
-  if (!m) return { url: '', revoke: false };
-  const fs = getCapPlugin('Filesystem');
-  // 1. Native Android real file in Documents/ElfaroukEgypt/media/ (zero RAM copy!)
-  if (fs && m.filePath && window.Capacitor && window.Capacitor.convertFileSrc) {
-    try {
-      const res = await fs.getUri({ path: m.filePath, directory: 'DOCUMENTS' });
-      if (res && res.uri) return { url: window.Capacitor.convertFileSrc(res.uri), revoke: false, nativeUri: res.uri };
-    } catch (e) {}
-  }
-  // 2. IndexedDB blob fallback
-  if (m.blobKey) {
-    const blob = await getBlobFromIDB(m.blobKey);
-    if (blob) return { url: URL.createObjectURL(blob), revoke: true };
-  }
-  // 3. Inline dataUrl / thumbUrl fallback
-  return { url: m.dataUrl || m.thumbUrl || '', revoke: false };
-}
-
-/* ==================== EXTERNAL RESTORE (SURVIVES UNINSTALL!) ==================== */
-async function restoreFromExternalFolder(manual = false) {
-  const fs = getCapPlugin('Filesystem');
-  if (!fs) {
-    if (manual) showToast('يعمل مجلد Documents/ElfaroukEgypt داخل تطبيق الأندرويد APK');
-    return false;
-  }
-  try {
-    let foundAny = false;
-    const restored = {};
-    for (const t of TABLES) {
-      restored[t] = [];
-      try {
-        const listing = await fs.readdir({ path: `${EXT_ROOT}/records/${t}`, directory: 'DOCUMENTS' });
-        const files = (listing && listing.files) ? listing.files : [];
-        for (const f of files) {
-          const fname = typeof f === 'string' ? f : f.name;
-          if (!fname || !fname.endsWith('.json')) continue;
-          try {
-            const read = await fs.readFile({ path: `${EXT_ROOT}/records/${t}/${fname}`, directory: 'DOCUMENTS', encoding: 'utf8' });
-            if (read && read.data) {
-              restored[t].push(JSON.parse(read.data));
-              foundAny = true;
-            }
-          } catch (e) {}
-        }
-      } catch (e) {}
-    }
-
-    if (foundAny) {
-      appData = migrateData(restored);
-      // Persist restored rows into local IndexedDB
-      for (const t of TABLES) {
-        for (const row of appData[t]) await idbPutRow(t, row);
+      const res = await native.saveBase64Media({ relPath, base64: b64 });
+      if (res && res.ok) {
+        if (res.streamUrl) _streamUrlCache.set(relPath, res.streamUrl);
+        return { filePath: relPath, blobKey: key, size: res.size || blob.size || 0 };
       }
-      snapshotRowHashes();
-      if (manual) { openTab('products'); showToast('تمت استعادة كل السجلات من Documents/ElfaroukEgypt'); }
-      return true;
-    }
-    if (manual) showToast('لا توجد سجلات محفوظة في Documents/ElfaroukEgypt بعد');
-  } catch (e) {
-    if (manual) showToast('تعذر قراءة المجلد الخارجي');
+    } catch (e) {}
   }
-  return false;
+
+  if (_webDirHandle) {
+    const ok = await webFsWriteBlob(_webDirHandle, relPath, blob);
+    if (ok) {
+      await saveBlobToIDB(key, blob);
+      return { filePath: relPath, blobKey: key, size: blob.size || 0 };
+    }
+  }
+
+  await saveBlobToIDB(key, blob);
+  return { filePath: '', blobKey: key, size: blob.size || 0 };
 }
 
-function migrateData(parsed) {
+async function deleteMediaBinaryFiles(m) {
+  if (!m) return;
+  const native = getNativePlugin();
+  const paths = [m.filePath, m.thumbPath, m.rawFilePath, m.excelRelPath].filter(Boolean);
+  for (const p of paths) {
+    _streamUrlCache.delete(p);
+    if (native) {
+      try { await native.deleteExternalFile({ relPath: p }); } catch (e) {}
+    } else if (_webDirHandle) {
+      await webFsDeleteFile(_webDirHandle, p);
+    }
+  }
+  const keys = [m.blobKey, m.thumbBlobKey, m.sheetsBlobKey, m.rawBlobKey].filter(Boolean);
+  for (const k of keys) {
+    if (_objectUrlCache.has(k)) {
+      try { URL.revokeObjectURL(_objectUrlCache.get(k)); } catch (e) {}
+      _objectUrlCache.delete(k);
+    }
+    await deleteBlobFromIDB(k);
+  }
+}
+
+async function resolveExternalPathUrl(relPath) {
+  if (!relPath) return '';
+  if (_streamUrlCache.has(relPath)) return _streamUrlCache.get(relPath);
+  const native = getNativePlugin();
+  if (native) {
+    try {
+      const res = await native.getMediaStreamUrl({ relPath });
+      if (res && res.url) {
+        _streamUrlCache.set(relPath, res.url);
+        return res.url;
+      }
+    } catch (e) {}
+  }
+  if (_webDirHandle) {
+    try {
+      const norm = relPath.replace(/^ElfaroukEgypt\//, '');
+      const parts = norm.split('/').filter(Boolean);
+      const fname = parts.pop();
+      const dir = await getWebSubDir(_webDirHandle, parts, false);
+      const fh = await dir.getFileHandle(fname, { create: false });
+      const file = await fh.getFile();
+      const u = URL.createObjectURL(file);
+      _streamUrlCache.set(relPath, u);
+      return u;
+    } catch (e) {}
+  }
+  return '';
+}
+
+async function resolveMediaPlayableUrl(m, preferThumb = false) {
+  if (!m) return { url: '', revoke: false };
+
+  if (preferThumb) {
+    if (m.thumbPath) {
+      const tu = await resolveExternalPathUrl(m.thumbPath);
+      if (tu) return { url: tu, revoke: false };
+    }
+    if (m.thumbBlobKey) {
+      if (_objectUrlCache.has(m.thumbBlobKey)) return { url: _objectUrlCache.get(m.thumbBlobKey), revoke: false };
+      const tb = await getBlobFromIDB(m.thumbBlobKey);
+      if (tb) {
+        const u = URL.createObjectURL(tb);
+        _objectUrlCache.set(m.thumbBlobKey, u);
+        return { url: u, revoke: false };
+      }
+    }
+    if (m.thumbUrl) return { url: m.thumbUrl, revoke: false };
+  }
+
+  // 1. Native LocalMediaServer / WebFS stream URL (zero RAM copy + 64-bit seeking!)
+  if (m.filePath) {
+    const streamUrl = await resolveExternalPathUrl(m.filePath);
+    if (streamUrl) return { url: streamUrl, revoke: false };
+  }
+
+  // 2. IndexedDB blob store (Web fallback)
+  if (m.blobKey) {
+    if (_objectUrlCache.has(m.blobKey)) {
+      return { url: _objectUrlCache.get(m.blobKey), revoke: false };
+    }
+    const blob = await getBlobFromIDB(m.blobKey);
+    if (blob) {
+      const u = URL.createObjectURL(blob);
+      _objectUrlCache.set(m.blobKey, u);
+      return { url: u, revoke: false };
+    }
+  }
+
+  // 3. Inline fallback (legacy records)
+  return { url: m.dataUrl || m.audio || m.thumbUrl || '', revoke: false };
+}
+
+/* ==================== LAZY EXCEL PAYLOAD STORAGE ==================== */
+async function saveExcelPayload(nodeId, sheets, rawUint8Array, rawFileName) {
+  const excelRelPath = `excel/${nodeId}.json`;
+  const rawRelPath = `media/${nodeId}_${(rawFileName || 'sheet.xlsx').replace(/[^\w.-]/g, '_')}`;
+  const sheetsJson = JSON.stringify(sheets || []);
+  const sheetsBlobKey = `xl_sheets_${nodeId}`;
+  const rawBlobKey = `xl_raw_${nodeId}`;
+
+  const native = getNativePlugin();
+  if (native && _storageStatus.activeMode !== 'none') {
+    await native.writeExternalText({ relPath: excelRelPath, data: sheetsJson });
+    if (rawUint8Array) {
+      const rawBlob = new Blob([rawUint8Array], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+      const b64 = await blobToBase64(rawBlob);
+      await native.saveBase64Media({ relPath: rawRelPath, base64: b64 });
+    }
+  } else if (_webDirHandle) {
+    await webFsWriteText(_webDirHandle, excelRelPath, sheetsJson);
+    if (rawUint8Array) {
+      await webFsWriteBlob(_webDirHandle, rawRelPath, new Blob([rawUint8Array]));
+    }
+  }
+
+  await saveBlobToIDB(sheetsBlobKey, new Blob([sheetsJson], { type: 'application/json' }));
+  if (rawUint8Array) {
+    await saveBlobToIDB(rawBlobKey, new Blob([rawUint8Array], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
+  }
+
+  return { excelRelPath, rawFilePath: rawUint8Array ? rawRelPath : '', sheetsBlobKey, rawBlobKey: rawUint8Array ? rawBlobKey : '' };
+}
+
+async function loadExcelPayload(node) {
+  if (!node) return [];
+  if (Array.isArray(node.sheets) && node.sheets.length) return node.sheets;
+
+  const native = getNativePlugin();
+  if (node.excelRelPath && native && _storageStatus.activeMode !== 'none') {
+    try {
+      const res = await native.readExternalText({ relPath: node.excelRelPath });
+      if (res && res.found && res.data) return JSON.parse(res.data);
+    } catch (e) {}
+  }
+  if (node.excelRelPath && _webDirHandle) {
+    const txt = await webFsReadText(_webDirHandle, node.excelRelPath);
+    if (txt) { try { return JSON.parse(txt); } catch (e) {} }
+  }
+  if (node.sheetsBlobKey) {
+    const blob = await getBlobFromIDB(node.sheetsBlobKey);
+    if (blob) {
+      try { return JSON.parse(await blob.text()); } catch (e) {}
+    }
+  }
+  return [];
+}
+
+/* ==================== MIGRATION & STRICT NON-OVERWRITE INITIALIZATION ==================== */
+function migrateData(parsed, isBrandNew = false) {
   const fresh = JSON.parse(JSON.stringify(DEFAULT_DATA));
-  if (!parsed || typeof parsed !== 'object') {
+  if (isBrandNew || !parsed || typeof parsed !== 'object') {
     fresh.schemaVersion = CURRENT_SCHEMA_VERSION;
     return fresh;
   }
-  const out = {
+  // CRITICAL: Preserve existing arrays even if empty (e.g., user deleted demo items)!
+  // Only populate missing table keys on schema upgrades.
+  return {
     schemaVersion: CURRENT_SCHEMA_VERSION,
-    nodes: (parsed.nodes && parsed.nodes.length) ? parsed.nodes : fresh.nodes,
-    materialGroups: (parsed.materialGroups && parsed.materialGroups.length) ? parsed.materialGroups : fresh.materialGroups,
-    pricingNodes: (parsed.pricingNodes && parsed.pricingNodes.length) ? parsed.pricingNodes : fresh.pricingNodes,
-    clientStatuses: (parsed.clientStatuses && parsed.clientStatuses.length) ? parsed.clientStatuses : fresh.clientStatuses,
+    nodes: Array.isArray(parsed.nodes) ? parsed.nodes : fresh.nodes,
+    materialGroups: Array.isArray(parsed.materialGroups) ? parsed.materialGroups : fresh.materialGroups,
+    pricingNodes: Array.isArray(parsed.pricingNodes) ? parsed.pricingNodes : fresh.pricingNodes,
+    clientStatuses: Array.isArray(parsed.clientStatuses) ? parsed.clientStatuses : fresh.clientStatuses,
     clients: Array.isArray(parsed.clients) ? parsed.clients : fresh.clients,
     portfolio: Array.isArray(parsed.portfolio) ? parsed.portfolio : fresh.portfolio
   };
-  return out;
+}
+
+function parseExternalScanResult(scanRes) {
+  if (!scanRes || !scanRes.foundAny) return null;
+  if (scanRes.legacyDbJson && scanRes.legacyDbJson.trim()) {
+    try {
+      const leg = JSON.parse(scanRes.legacyDbJson);
+      if (leg && typeof leg === 'object') return migrateData(leg, false);
+    } catch (e) {}
+  }
+  const t = scanRes.tables || {};
+  const hasAnyTableRows = TABLES.some(name => Array.isArray(t[name]) && t[name].length > 0);
+  if (!hasAnyTableRows && !scanRes.metaJson) return null;
+  return migrateData(t, false);
+}
+
+async function loadLocalIDBData() {
+  const loaded = {};
+  let hasAnyLocal = false;
+  for (const tbl of TABLES) {
+    const rows = await idbGetAll(tbl);
+    loaded[tbl] = rows;
+    if (rows.length > 0) hasAnyLocal = true;
+  }
+  if (!hasAnyLocal) {
+    const v3 = await readLegacyV3IDBIfAny();
+    if (v3) {
+      return { hasAnyLocal: true, data: migrateData(v3, false), fromV3: true };
+    }
+  }
+  return { hasAnyLocal, data: hasAnyLocal ? migrateData(loaded, false) : null, fromV3: false };
+}
+
+function countSummary(data) {
+  if (!data) return '';
+  return `${(data.nodes || []).length} منتج/قسم • ${(data.clients || []).length} عميل • ${(data.portfolio || []).length} مشروع`;
+}
+
+function showExternalConflictModal(extData, localData) {
+  document.getElementById('modalTitle').textContent = 'تم العثور على بيانات محفوظة مسبقاً';
+  document.getElementById('modalBody').innerHTML = `
+    <div class="space-y-3 text-xs">
+      <div class="p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-900 space-y-1">
+        <div class="font-extrabold text-emerald-800 dark:text-emerald-300">البيانات الموجودة في المجلد المستقل:</div>
+        <div class="text-emerald-700 dark:text-emerald-400 font-bold">${escHtml(countSummary(extData))}</div>
+      </div>
+      <div class="p-3 rounded-2xl bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 space-y-1">
+        <div class="font-bold">تعديلات محلية غير متزامنة على الجهاز:</div>
+        <div class="text-zinc-500">${escHtml(countSummary(localData))}</div>
+      </div>
+      <p class="text-[11px] text-zinc-500 leading-relaxed">حمايةً لبياناتك، لن يتم الكتابة فوق المجلد الخارجي تلقائياً. اختر الإجراء المناسب:</p>
+      <button onclick="resolveExternalConflict('use_external')" class="w-full py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold">
+        قراءة الداتا الموجودة كما هي (بدون الكتابة عليها)
+      </button>
+      <button onclick="resolveExternalConflict('merge')" class="w-full py-2.5 px-3 rounded-xl bg-zinc-900 dark:bg-zinc-700 text-white font-bold">
+        دمج التعديلات المحلية مع الداتا الموجودة
+      </button>
+    </div>`;
+  window._pendingConflictData = { extData, localData };
+  document.getElementById('modal').classList.remove('hidden');
+}
+
+async function resolveExternalConflict(choice) {
+  const ctx = window._pendingConflictData;
+  window._pendingConflictData = null;
+  closeModal();
+  if (!ctx) return;
+
+  if (choice === 'merge') {
+    const merged = {};
+    TABLES.forEach(t => { merged[t] = mergeById(ctx.extData[t], ctx.localData[t]); });
+    appData = migrateData(merged, false);
+    snapshotRowHashes();
+    // Mark only items missing/newer vs external as dirty
+    await idbSetMeta('pendingExternalSync', false);
+    await flushDirtyRows({ markUserEdited: true });
+    showToast('تم دمج البيانات مع الحفاظ على السجلات الموجودة');
+  } else {
+    appData = ctx.extData;
+    await mirrorAppDataToIDB();
+    await idbSetMeta('localUserEdited', false);
+    await idbSetMeta('pendingExternalSync', false);
+    snapshotRowHashes();
+    showToast('تمت قراءة البيانات الموجودة كما هي بدون أي تعديل عليها');
+  }
+  refreshAllViewsAfterStorageChange();
+}
+
+function refreshAllViewsAfterStorageChange() {
+  currentFolderId = null;
+  currentMatGroupId = null;
+  currentPriceFolderId = null;
+  activeClientId = null;
+  if (typeof openTab === 'function') openTab(activeTab || 'products');
+  updateStorageStatusUI();
 }
 
 async function initPersistentStorage() {
-  const fs = getCapPlugin('Filesystem');
-  if (fs) { try { await fs.requestPermissions(); } catch (e) {} }
+  const native = getNativePlugin();
+  const localState = await loadLocalIDBData();
+  const localUserEdited = !!(await idbGetMeta('localUserEdited'));
+  const pendingSync = !!(await idbGetMeta('pendingExternalSync'));
 
-  // 1. Load all 6 tables from Row-Level IndexedDB
-  const loaded = {};
-  let hasAnyLocal = false;
-  for (const t of TABLES) {
-    const rows = await idbGetAll(t);
-    loaded[t] = rows;
-    if (rows.length > 0) hasAnyLocal = true;
-  }
+  if (native) {
+    try {
+      const st = await native.getStorageStatus();
+      _storageStatus = {
+        ...st,
+        permissionPending: st.activeMode === 'none'
+      };
+    } catch (e) {
+      _storageStatus = { isNative: true, activeMode: 'none', permissionPending: true, externalPath: 'Documents/ElfaroukEgypt' };
+    }
 
-  // 2. If fresh install / empty local DB, auto-restore from external Documents/ElfaroukEgypt/records/!
-  if (!hasAnyLocal && fs) {
-    const restored = await restoreFromExternalFolder(false);
-    if (restored) {
-      showToast('تم استرجاع بياناتك تلقائياً من Documents/ElfaroukEgypt');
+    if (_storageStatus.activeMode === 'none') {
+      // CRITICAL: Permission not granted yet.
+      // NEVER write defaults to external folder and NEVER overwrite!
+      appData = localState.hasAnyLocal ? localState.data : migrateData(null, true);
+      snapshotRowHashes();
+      updateStorageStatusUI();
+      setTimeout(() => showStoragePermissionPromptBanner(true), 250);
+      return;
+    }
+
+    // External storage IS accessible -> SCAN FIRST!
+    try {
+      const scanRes = await native.scanExternalAll();
+      const extData = parseExternalScanResult(scanRes);
+
+      if (extData) {
+        _storageStatus.hasExternalData = true;
+        // EXISTING DATA FOUND IN EXTERNAL FOLDER!
+        // STRICT RULE: Read existing data and NEVER overwrite it on load!
+        if (localState.hasAnyLocal && pendingSync && localUserEdited) {
+          appData = extData;
+          snapshotRowHashes();
+          updateStorageStatusUI();
+          setTimeout(() => showExternalConflictModal(extData, localState.data), 200);
+          return;
+        }
+        appData = extData;
+        await mirrorAppDataToIDB();
+        await idbSetMeta('localUserEdited', false);
+        await idbSetMeta('pendingExternalSync', false);
+        snapshotRowHashes();
+        updateStorageStatusUI();
+        if (!localState.hasAnyLocal) {
+          showToast('تم تحميل بياناتك المحفوظة تلقائياً من المجلد المستقل');
+        }
+        return;
+      }
+
+      // External folder is TRULY EMPTY (no meta.json, no records, no db.json)
+      if (localState.hasAnyLocal) {
+        appData = localState.data;
+        // Seed external with existing local data
+        _rowHashes && TABLES.forEach(t => _rowHashes[t].clear());
+        await flushDirtyRows({ markUserEdited: localUserEdited });
+        await writeExternalMetaMarker();
+      } else {
+        appData = migrateData(null, true);
+        TABLES.forEach(t => _rowHashes[t].clear());
+        await flushDirtyRows({ markUserEdited: false });
+        await writeExternalMetaMarker();
+      }
+      updateStorageStatusUI();
+      return;
+    } catch (e) {
+      // Safe fallback: read local without touching external
+      appData = localState.hasAnyLocal ? localState.data : migrateData(null, true);
+      snapshotRowHashes();
+      updateStorageStatusUI();
       return;
     }
   }
 
-  // 3. Otherwise initialize (with defaults on very first run) and commit initial rows
-  appData = hasAnyLocal ? migrateData(loaded) : migrateData(null);
-  if (!hasAnyLocal) {
-    await flushDirtyRows();
-  } else {
+  // ==================== WEB / DESKTOP BROWSER MODE ====================
+  try {
+    const savedHandle = await idbGetMeta('webDirHandle');
+    if (savedHandle) {
+      const ok = await ensureWebDirPermission(savedHandle, false);
+      if (ok) {
+        _webDirHandle = savedHandle;
+        _storageStatus = {
+          isNative: false,
+          activeMode: 'web-fs',
+          externalPath: `مجلد الجهاز: ${savedHandle.name}`,
+          hasExternalData: false,
+          permissionPending: false
+        };
+        const scanRes = await webFsScanAll(_webDirHandle);
+        const extData = parseExternalScanResult(scanRes);
+        if (extData) {
+          _storageStatus.hasExternalData = true;
+          appData = extData;
+          await mirrorAppDataToIDB();
+          snapshotRowHashes();
+          updateStorageStatusUI();
+          return;
+        }
+      }
+    }
+  } catch (e) {}
+
+  _storageStatus = {
+    isNative: false,
+    activeMode: _webDirHandle ? 'web-fs' : 'web-idb',
+    externalPath: _webDirHandle ? `مجلد الجهاز: ${_webDirHandle.name}` : 'متصفح (IndexedDB)',
+    hasExternalData: false,
+    permissionPending: false
+  };
+
+  if (localState.hasAnyLocal) {
+    appData = localState.data;
+    if (localState.fromV3) await mirrorAppDataToIDB();
     snapshotRowHashes();
+  } else {
+    appData = migrateData(null, true);
+    await flushDirtyRows({ markUserEdited: false });
+  }
+  updateStorageStatusUI();
+}
+
+let _recheckingResume = false;
+async function recheckStorageOnResume() {
+  if (_recheckingResume) return;
+  const native = getNativePlugin();
+  if (!native) return;
+  _recheckingResume = true;
+  try {
+    const prevMode = _storageStatus.activeMode;
+    const st = await native.getStorageStatus();
+    if (prevMode === 'none' && st.activeMode !== 'none') {
+      _storageStatus = { ...st, permissionPending: false };
+      hideStoragePermissionBanner();
+      const scanRes = await native.scanExternalAll();
+      const extData = parseExternalScanResult(scanRes);
+      const localEdited = !!(await idbGetMeta('localUserEdited'));
+      if (extData) {
+        if (localEdited && appData) {
+          showExternalConflictModal(extData, appData);
+        } else {
+          appData = extData;
+          await mirrorAppDataToIDB();
+          await idbSetMeta('pendingExternalSync', false);
+          snapshotRowHashes();
+          refreshAllViewsAfterStorageChange();
+          showToast('تمت قراءة بياناتك الموجودة من المجلد المستقل بنجاح');
+        }
+      } else {
+        // Folder empty -> persist current data cleanly
+        TABLES.forEach(t => _rowHashes[t].clear());
+        await flushDirtyRows({ markUserEdited: localEdited });
+        await writeExternalMetaMarker();
+        updateStorageStatusUI();
+        showToast('تم تفعيل المجلد المستقل الدائم بنجاح');
+      }
+    } else {
+      _storageStatus = { ...st, permissionPending: st.activeMode === 'none' };
+      updateStorageStatusUI();
+    }
+  } catch (e) {} finally {
+    _recheckingResume = false;
   }
 }
 
-/* ==================== EXPORT & IMPORT (LIGHTWEIGHT SAFE JSON — NO OOM CRASH) ==================== */
+async function requestIndependentStorageAccess() {
+  const native = getNativePlugin();
+  if (!native) {
+    return linkWebExternalFolder();
+  }
+  try {
+    const st = await native.requestStorageAccess();
+    if (st && st.activeMode && st.activeMode !== 'none') {
+      await recheckStorageOnResume();
+    }
+  } catch (e) {
+    showToast('تعذر فتح إعدادات الصلاحيات');
+  }
+}
+
+async function pickCustomExternalFolder() {
+  const native = getNativePlugin();
+  if (!native) {
+    return linkWebExternalFolder();
+  }
+  try {
+    const res = await native.pickSafFolder();
+    if (res && !res.cancelled && res.activeMode !== 'none') {
+      _storageStatus = { ...res, permissionPending: false };
+      hideStoragePermissionBanner();
+      const scanRes = await native.scanExternalAll();
+      const extData = parseExternalScanResult(scanRes);
+      if (extData) {
+        const localEdited = !!(await idbGetMeta('localUserEdited'));
+        if (localEdited && appData) {
+          showExternalConflictModal(extData, appData);
+        } else {
+          appData = extData;
+          await mirrorAppDataToIDB();
+          snapshotRowHashes();
+          refreshAllViewsAfterStorageChange();
+          showToast('تم ربط المجلد وقراءة البيانات الموجودة بدون الكتابة عليها');
+        }
+      } else {
+        TABLES.forEach(t => _rowHashes[t].clear());
+        await flushDirtyRows({ markUserEdited: false });
+        await writeExternalMetaMarker();
+        updateStorageStatusUI();
+        showToast('تم ربط المجلد المستقل بنجاح');
+      }
+    }
+  } catch (e) {
+    showToast('تعذر اختيار المجلد');
+  }
+}
+
+async function linkWebExternalFolder() {
+  if (!window.showDirectoryPicker) {
+    showToast('اختيار مجلد مباشر متاح في أندرويد APK أو متصفح Chrome/Edge على الكمبيوتر');
+    return;
+  }
+  try {
+    const dirHandle = await window.showDirectoryPicker({ mode: 'readwrite' });
+    await idbSetMeta('webDirHandle', dirHandle);
+    _webDirHandle = dirHandle;
+    _storageStatus = {
+      isNative: false,
+      activeMode: 'web-fs',
+      externalPath: `مجلد الجهاز: ${dirHandle.name}`,
+      permissionPending: false
+    };
+    const scanRes = await webFsScanAll(dirHandle);
+    const extData = parseExternalScanResult(scanRes);
+    if (extData) {
+      appData = extData;
+      await mirrorAppDataToIDB();
+      snapshotRowHashes();
+      refreshAllViewsAfterStorageChange();
+      showToast('تمت قراءة البيانات الموجودة من المجلد بدون الكتابة عليها');
+    } else {
+      TABLES.forEach(t => _rowHashes[t].clear());
+      await flushDirtyRows({ markUserEdited: false });
+      await writeExternalMetaMarker();
+      updateStorageStatusUI();
+      showToast('تم ربط مجلد الحفظ المستقل بنجاح');
+    }
+  } catch (e) {
+    if (e && e.name !== 'AbortError') showToast('تعذر ربط المجلد');
+  }
+}
+
+async function restoreFromExternalFolder(manual = false) {
+  const native = getNativePlugin();
+  if (native) {
+    const st = await native.getStorageStatus();
+    if (st.activeMode === 'none') {
+      if (manual) showStoragePermissionPromptBanner(false);
+      return false;
+    }
+    const scanRes = await native.scanExternalAll();
+    const extData = parseExternalScanResult(scanRes);
+    if (extData) {
+      appData = extData;
+      await mirrorAppDataToIDB();
+      await idbSetMeta('localUserEdited', false);
+      await idbSetMeta('pendingExternalSync', false);
+      snapshotRowHashes();
+      refreshAllViewsAfterStorageChange();
+      if (manual) showToast('تمت قراءة كافة البيانات الموجودة من المجلد المستقل (بدون تعديل)');
+      return true;
+    }
+    if (manual) showToast('المجلد الخارجي فارغ ولا توجد به سجلات بعد');
+    return false;
+  }
+  if (_webDirHandle) {
+    const ok = await ensureWebDirPermission(_webDirHandle, false);
+    if (ok) {
+      const scanRes = await webFsScanAll(_webDirHandle);
+      const extData = parseExternalScanResult(scanRes);
+      if (extData) {
+        appData = extData;
+        await mirrorAppDataToIDB();
+        snapshotRowHashes();
+        refreshAllViewsAfterStorageChange();
+        if (manual) showToast('تمت قراءة البيانات من المجلد المرتبط');
+        return true;
+      }
+    }
+  }
+  if (manual) showToast('اربط مجلداً خارجياً أو افتح التطبيق على الأندرويد APK');
+  return false;
+}
+
+/* ==================== STORAGE BANNER & LIVE STATUS UI ==================== */
+function showStoragePermissionPromptBanner(quiet = false) {
+  const banner = document.getElementById('storagePermBanner');
+  if (banner) banner.classList.remove('hidden');
+  if (!quiet && typeof openTab === 'function') openTab('backup');
+}
+
+function hideStoragePermissionBanner() {
+  const banner = document.getElementById('storagePermBanner');
+  if (banner) banner.classList.add('hidden');
+}
+
+async function updateStorageStatusUI(lastChangedCount = 0) {
+  const headerPill = document.getElementById('headerSyncBadge');
+  const badge = document.getElementById('fsStatusBadge');
+  const pathEl = document.getElementById('fsExternalPath');
+  const info = document.getElementById('fsSyncInfo');
+  const statsEl = document.getElementById('fsStatsGrid');
+
+  if (pathEl && _storageStatus.externalPath) {
+    pathEl.textContent = _storageStatus.externalPath;
+  }
+
+  const isIndependent = _storageStatus.activeMode === 'direct' || _storageStatus.activeMode === 'saf' || _storageStatus.activeMode === 'web-fs';
+  const needsPerm = _storageStatus.isNative && _storageStatus.activeMode === 'none';
+
+  if (headerPill) {
+    if (needsPerm) {
+      headerPill.className = 'h-9 px-2.5 rounded-xl bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-800 flex items-center gap-1.5 text-[11px] font-extrabold animate-pulse';
+      headerPill.innerHTML = '<span class="w-2 h-2 rounded-full bg-amber-500"></span><span>تفعيل الحفظ المستقل</span>';
+    } else if (isIndependent) {
+      headerPill.className = 'h-9 px-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900 flex items-center gap-1.5 text-[11px] font-bold';
+      headerPill.innerHTML = '<span class="w-2 h-2 rounded-full bg-emerald-500"></span><span class="hidden sm:inline">تخزين مستقل</span>';
+    } else {
+      headerPill.className = 'h-9 px-2.5 rounded-xl bg-zinc-900 dark:bg-red-600 text-white flex items-center gap-1.5 text-[11px] font-bold';
+      headerPill.innerHTML = '<i data-lucide="hard-drive-download" class="w-4 h-4"></i><span class="hidden sm:inline">نسخ احتياطي</span>';
+      renderLucide(headerPill);
+    }
+  }
+
+  if (badge) {
+    if (needsPerm) {
+      badge.textContent = 'يتطلب صلاحية المجلد الدائم';
+      badge.className = 'text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300';
+    } else if (isIndependent) {
+      badge.textContent = _storageStatus.activeMode === 'saf' ? 'مجلد خارجي (SAF)' : 'تخزين مستقل دائم';
+      badge.className = 'text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300';
+    } else {
+      badge.textContent = 'متصفح (IndexedDB)';
+      badge.className = 'text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300';
+    }
+  }
+
+  if (info && lastChangedCount > 0) {
+    info.textContent = `تم حفظ ${lastChangedCount} سجل معدّل فقط — ${new Date().toLocaleTimeString('ar-EG')}`;
+  }
+
+  if (statsEl && appData) {
+    let mediaBytesLabel = '—';
+    let mediaCount = 0;
+    const native = getNativePlugin();
+    if (native && _storageStatus.activeMode !== 'none') {
+      try {
+        const st = await native.getExternalStats();
+        mediaCount = Number(st.mediaFiles) || 0;
+        mediaBytesLabel = fmtBytes(st.totalBytes || 0);
+      } catch (e) {}
+    }
+    const prodsCount = (appData.nodes || []).length;
+    const matsCount = (appData.materialGroups || []).reduce((acc, g) => acc + (g.items ? g.items.length : 0), 0);
+    const cliCount = (appData.clients || []).length;
+    const portCount = (appData.portfolio || []).length;
+
+    statsEl.innerHTML = `
+      <div class="bg-zinc-50 dark:bg-zinc-800/70 p-2.5 rounded-xl border border-zinc-200/80 dark:border-zinc-700 text-center">
+        <div class="text-base font-extrabold text-zinc-900 dark:text-white">${prodsCount}</div>
+        <div class="text-[10px] text-zinc-500">أقسام ومنتجات</div>
+      </div>
+      <div class="bg-zinc-50 dark:bg-zinc-800/70 p-2.5 rounded-xl border border-zinc-200/80 dark:border-zinc-700 text-center">
+        <div class="text-base font-extrabold text-zinc-900 dark:text-white">${matsCount}</div>
+        <div class="text-[10px] text-zinc-500">خامة مسجلة</div>
+      </div>
+      <div class="bg-zinc-50 dark:bg-zinc-800/70 p-2.5 rounded-xl border border-zinc-200/80 dark:border-zinc-700 text-center">
+        <div class="text-base font-extrabold text-red-600 dark:text-red-400">${cliCount}</div>
+        <div class="text-[10px] text-zinc-500">عميل</div>
+      </div>
+      <div class="bg-zinc-50 dark:bg-zinc-800/70 p-2.5 rounded-xl border border-zinc-200/80 dark:border-zinc-700 text-center">
+        <div class="text-base font-extrabold text-emerald-600 dark:text-emerald-400">${portCount}</div>
+        <div class="text-[10px] text-zinc-500">سابقة أعمال</div>
+      </div>
+      ${native ? `<div class="col-span-2 sm:col-span-4 bg-zinc-50 dark:bg-zinc-800/70 px-3 py-2 rounded-xl border border-zinc-200/80 dark:border-zinc-700 flex items-center justify-between text-[11px]">
+        <span class="text-zinc-500">ملفات الميديا والشيتات بالمجلد المستقل:</span>
+        <strong class="text-zinc-900 dark:text-white">${mediaCount} ملف (${mediaBytesLabel})</strong>
+      </div>` : ''}
+    `;
+  }
+}
+
+/* ==================== EXPORT & IMPORT ==================== */
 async function exportBackup() {
   showToast('جاري تجهيز النسخة الاحتياطية...');
-  const jsonStr = JSON.stringify(appData, null, 2);
+  const payload = {
+    app: 'ElfaroukEgypt',
+    schemaVersion: CURRENT_SCHEMA_VERSION,
+    exportedAt: new Date().toISOString(),
+    nodes: appData.nodes || [],
+    materialGroups: appData.materialGroups || [],
+    pricingNodes: appData.pricingNodes || [],
+    clientStatuses: appData.clientStatuses || [],
+    clients: appData.clients || [],
+    portfolio: appData.portfolio || []
+  };
+  const jsonStr = JSON.stringify(payload, null, 2);
   const fileName = `elfarouk_backup_${new Date().toISOString().slice(0, 10)}.json`;
+
+  const native = getNativePlugin();
+  if (native) {
+    try {
+      await native.exportTextViaShare({ fileName, data: jsonStr, mimeType: 'application/json' });
+      showToast('تم حفظ وتصدير النسخة الاحتياطية');
+      return;
+    } catch (e) {}
+  }
 
   const fs = getCapPlugin('Filesystem');
   const share = getCapPlugin('Share');
@@ -326,10 +1170,12 @@ async function exportBackup() {
     try { await navigator.share({ title: fileName, files: [file] }); return; } catch (e) { if (e.name === 'AbortError') return; }
   }
 
+  const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
+  a.href = url;
   a.download = fileName;
   a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
   showToast('تم تصدير النسخة الاحتياطية');
 }
 
@@ -346,19 +1192,21 @@ function importBackup(ev, mode = 'replace') {
   reader.onload = async () => {
     try {
       const parsed = JSON.parse(reader.result);
-      if (!parsed.nodes && !parsed.clients && !parsed.materialGroups) {
+      if (!parsed.nodes && !parsed.clients && !parsed.materialGroups && !parsed.portfolio) {
         showToast('ملف غير صالح');
         return;
       }
       if (mode === 'merge') {
-        TABLES.forEach(t => { appData[t] = mergeById(appData[t], parsed[t]); });
+        TABLES.forEach(t => {
+          if (Array.isArray(parsed[t])) appData[t] = mergeById(appData[t], parsed[t]);
+        });
         showToast('تم دمج البيانات بنجاح');
       } else {
-        appData = migrateData(parsed);
+        appData = migrateData(parsed, false);
         showToast('تم استبدال واستعادة النسخة بنجاح');
       }
-      await flushDirtyRows();
-      openTab('products');
+      await flushDirtyRows({ markUserEdited: true });
+      refreshAllViewsAfterStorageChange();
     } catch (e) {
       showToast('تعذر قراءة الملف');
     }
@@ -368,11 +1216,10 @@ function importBackup(ev, mode = 'replace') {
 }
 
 function resetDemoData() {
-  confirmAction('إعادة البيانات الافتراضية', 'سيتم استبدال البيانات الحالية بالبيانات الافتراضية. هل أنت متأكد؟', async () => {
-    appData = migrateData(null);
-    currentFolderId = null; currentMatGroupId = null; currentPriceFolderId = null; activeClientId = null;
-    await flushDirtyRows();
-    openTab('products');
+  confirmAction('إعادة البيانات الافتراضية', 'سيتم استبدال السجلات الحالية بالبيانات الافتراضية المبدئية. هل أنت متأكد تماماً؟', async () => {
+    appData = migrateData(null, true);
+    await flushDirtyRows({ markUserEdited: true });
+    refreshAllViewsAfterStorageChange();
     showToast('تمت إعادة البيانات الافتراضية');
   });
 }

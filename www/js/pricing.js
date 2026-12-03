@@ -1,9 +1,23 @@
-// Elfarouk Egypt — Pricing Hub (General / Custom Sheet / Excel Viewer)
-/* ==================== TAB 3: PRICING HUB (3 FOLDERS: GENERAL / CUSTOM / READY EXCEL) ==================== */
+// Elfarouk Egypt — Pricing Hub (General / Custom Sheet / Lazy Windowed Excel Viewer)
 let currentPriceFolderId = null;
 let activeCustomNodeId = null;
 let activeExcelNodeId = null;
 let activeExcelSheetIdx = 0;
+let _priceLimit = 40;
+let _xlPage = 0;
+const _xlPageSize = 100;
+let _xlMatchesOnly = true;
+const _loadedExcelCache = new Map();
+
+const debouncedRenderPricing = debounce(() => {
+  _priceLimit = 40;
+  renderPricingGrid();
+}, 120);
+
+const debouncedRenderExcelTable = debounce(() => {
+  _xlPage = 0;
+  renderExcelTable();
+}, 140);
 
 function closePricingPage() {
   document.getElementById('pricingPageView').classList.add('hidden');
@@ -12,7 +26,14 @@ function closePricingPage() {
 
 function navigatePricingFolder(id) {
   currentPriceFolderId = id;
-  document.getElementById('priceSearch').value = '';
+  _priceLimit = 40;
+  const s = document.getElementById('priceSearch');
+  if (s) s.value = '';
+  renderPricingGrid();
+}
+
+function loadMorePricing() {
+  _priceLimit += 40;
   renderPricingGrid();
 }
 
@@ -28,11 +49,11 @@ function getCurrentPriceRootType() {
 }
 
 function renderPricingGrid() {
-  const q = (document.getElementById('priceSearch').value || '').trim().toLowerCase();
+  const searchEl = document.getElementById('priceSearch');
+  const q = normalizeAr(searchEl ? searchEl.value : '');
   const addBtn = document.getElementById('priceAddBtn');
-  addBtn.classList.toggle('hidden', !currentPriceFolderId);
+  if (addBtn) addBtn.classList.toggle('hidden', !currentPriceFolderId);
 
-  // Breadcrumb
   const bcEl = document.getElementById('priceBreadcrumb');
   const path = [];
   let cur = currentPriceFolderId;
@@ -48,19 +69,18 @@ function renderPricingGrid() {
     </button>
     ${path.map((n, idx) => `
       <span class="text-zinc-400">/</span>
-      <button onclick="navigatePricingFolder('${n.id}')" class="font-bold ${idx === path.length - 1 ? 'text-red-600 dark:text-red-400' : 'text-zinc-500'}">${n.emoji || ''} ${n.name}</button>
+      <button onclick="navigatePricingFolder('${escAttr(n.id)}')" class="font-bold ${idx === path.length - 1 ? 'text-red-600 dark:text-red-400' : 'text-zinc-500'}">${escHtml(n.emoji || '')} ${escHtml(n.name)}</button>
     `).join('')}`;
 
   let items = q
-    ? appData.pricingNodes.filter(n => (n.name + ' ' + (n.desc || '')).toLowerCase().includes(q))
+    ? appData.pricingNodes.filter(n => normalizeAr(`${n.name} ${n.desc || ''} ${n.fileName || ''}`).includes(q))
     : appData.pricingNodes.filter(n => n.parentId === currentPriceFolderId);
 
-  // Keep the 3 root folders in fixed logical order if at root; otherwise starred then alphabetical
   if (currentPriceFolderId !== null || q) {
     items.sort((a, b) => {
       if (!!a.starred !== !!b.starred) return a.starred ? -1 : 1;
       if ((b.createdAt || 0) !== (a.createdAt || 0)) return (b.createdAt || 0) - (a.createdAt || 0);
-      return a.name.localeCompare(b.name, 'ar');
+      return (a.name || '').localeCompare(b.name || '', 'ar');
     });
   }
 
@@ -69,10 +89,11 @@ function renderPricingGrid() {
     grid.innerHTML = `
       <div class="col-span-2 sm:col-span-3 text-center py-12 bg-white dark:bg-zinc-900 rounded-2xl border border-dashed border-zinc-300 dark:border-zinc-700 space-y-2">
         <div class="text-3xl">📂</div>
-        <div class="text-xs font-bold text-zinc-500">هذا المجلد فارغ حالياً</div>
-        <button onclick="openAddPricingHere()" class="bg-red-600 text-white px-4 py-2 rounded-xl text-xs font-bold">+ إضافة هنا</button>
+        <div class="text-xs font-bold text-zinc-500">${q ? 'لا توجد نتائج مطابقة' : 'هذا المجلد فارغ حالياً'}</div>
+        ${!q && currentPriceFolderId ? `<button onclick="openAddPricingHere()" class="bg-red-600 text-white px-4 py-2 rounded-xl text-xs font-bold">+ إضافة هنا</button>` : ''}
       </div>`;
-    lucide.createIcons();
+    renderLucide(bcEl);
+    renderLucide(grid);
     return;
   }
 
@@ -83,36 +104,51 @@ function renderPricingGrid() {
     }
     if (n.type === 'general_item') return 'سعر عام';
     if (n.type === 'custom_item') return 'مخصص';
-    if (n.type === 'excel_item') return 'Excel';
+    if (n.type === 'excel_item') return n.totalRows ? `Excel (${fmt(n.totalRows)})` : 'Excel';
     return '';
   };
 
-  grid.innerHTML = items.map(n => {
+  const visible = items.slice(0, _priceLimit);
+  const rem = items.length - visible.length;
+
+  let html = visible.map(n => {
     const isRoot = n.parentId === null;
     const clickAction = n.type === 'folder'
-      ? `navigatePricingFolder('${n.id}')`
-      : (n.type === 'general_item' ? `openGeneralCalc('${n.id}')`
-        : (n.type === 'custom_item' ? `openCustomBuilder('${n.id}')` : `openExcelViewer('${n.id}')`));
+      ? `navigatePricingFolder('${escAttr(n.id)}')`
+      : (n.type === 'general_item' ? `openGeneralCalc('${escAttr(n.id)}')`
+        : (n.type === 'custom_item' ? `openCustomBuilder('${escAttr(n.id)}')` : `openExcelViewer('${escAttr(n.id)}')`));
 
     return `
-      <div class="relative bg-white dark:bg-zinc-900 border ${n.starred ? 'border-red-500 ring-1 ring-red-500/30' : 'border-zinc-200 dark:border-zinc-800'} tile-card rounded-2xl p-3 shadow-[0_2px_8px_rgba(0,0,0,0.03)] hover:shadow-md flex flex-col items-center text-center justify-between min-h-[140px]">
+      <div class="relative bg-white dark:bg-zinc-900 border ${n.starred ? 'border-red-500 ring-1 ring-red-500/30' : 'border-zinc-200 dark:border-zinc-800'} tile-card rounded-2xl p-3 shadow-[0_2px_8px_rgba(0,0,0,0.03)] hover:shadow-md flex flex-col items-center text-center justify-between min-h-[142px]">
         <div class="w-full flex items-center justify-between">
-          ${!isRoot ? `<button onclick="event.stopPropagation(); togglePricingStar('${n.id}')" class="p-1 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800"><i data-lucide="star" class="w-4 h-4 ${n.starred ? 'fill-amber-400 text-amber-400' : 'text-zinc-300 dark:text-zinc-600'}"></i></button>` : '<span></span>'}
+          ${!isRoot ? `<button onclick="event.stopPropagation(); togglePricingStar('${escAttr(n.id)}')" class="p-1 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800"><i data-lucide="star" class="w-4 h-4 ${n.starred ? 'fill-amber-400 text-amber-400' : 'text-zinc-300 dark:text-zinc-600'}"></i></button>` : '<span></span>'}
           <span class="text-[10px] font-bold px-1.5 py-0.5 rounded ${n.type === 'excel_item' ? 'bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300' : (n.type === 'folder' ? 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300' : 'bg-red-50 dark:bg-red-950 text-red-600 dark:text-red-400')}">${typeBadge(n)}</span>
         </div>
 
         <div onclick="${clickAction}" class="flex-1 flex flex-col items-center justify-center py-2 cursor-pointer w-full">
-          <div class="w-12 h-12 rounded-2xl bg-zinc-100 dark:bg-zinc-800/90 flex items-center justify-center text-2xl mb-2 shadow-inner">${n.emoji || '📁'}</div>
-          <div class="text-xs font-extrabold leading-snug line-clamp-2">${n.name}</div>
-          ${n.desc ? `<div class="text-[10px] text-zinc-400 mt-0.5 line-clamp-1">${n.desc}</div>` : ''}
+          <div class="w-12 h-12 rounded-2xl bg-zinc-100 dark:bg-zinc-800/90 flex items-center justify-center text-2xl mb-2 shadow-inner">${escHtml(n.emoji || '📁')}</div>
+          <div class="text-xs font-extrabold leading-snug line-clamp-2">${escHtml(n.name)}</div>
+          ${n.desc ? `<div class="text-[10px] text-zinc-400 mt-0.5 line-clamp-1">${escHtml(n.desc)}</div>` : ''}
         </div>
 
         <div class="w-full flex items-center justify-end pt-1.5 border-t border-zinc-100 dark:border-zinc-800 text-[10px]">
-          ${!isRoot ? `<button onclick="event.stopPropagation(); deletePricingNode('${n.id}')" class="text-zinc-400 hover:text-red-600"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>` : '<span></span>'}
+          ${!isRoot ? `<button onclick="event.stopPropagation(); deletePricingNode('${escAttr(n.id)}')" class="text-zinc-400 hover:text-red-600"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>` : '<span></span>'}
         </div>
       </div>`;
   }).join('');
-  lucide.createIcons();
+
+  if (rem > 0) {
+    html += `
+      <div class="col-span-2 sm:col-span-3 pt-1">
+        <button onclick="loadMorePricing()" class="w-full py-2.5 rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-xs font-extrabold text-red-600">
+          عرض المزيد (متبقي ${rem})
+        </button>
+      </div>`;
+  }
+
+  grid.innerHTML = html;
+  renderLucide(bcEl);
+  renderLucide(grid);
 }
 
 function togglePricingStar(id) {
@@ -122,15 +158,24 @@ function togglePricingStar(id) {
 
 function deletePricingNode(id) {
   const target = appData.pricingNodes.find(n => n.id === id);
-  confirmAction('حذف من الأسعار', `هل أنت متأكد من حذف «${target ? target.name : 'هذا العنصر'}»؟`, () => {
-  const toDel = new Set([id]);
-  let added = true;
-  while (added) {
-    added = false;
-    appData.pricingNodes.forEach(n => { if (toDel.has(n.parentId) && !toDel.has(n.id)) { toDel.add(n.id); added = true; } });
-  }
-  appData.pricingNodes = appData.pricingNodes.filter(n => !toDel.has(n.id));
-  saveData(); renderPricingGrid(); showToast('تم الحذف');
+  confirmAction('حذف من الأسعار', `هل أنت متأكد من حذف «${target ? target.name : 'هذا العنصر'}»؟`, async () => {
+    const toDel = new Set([id]);
+    let added = true;
+    while (added) {
+      added = false;
+      appData.pricingNodes.forEach(n => { if (toDel.has(n.parentId) && !toDel.has(n.id)) { toDel.add(n.id); added = true; } });
+    }
+    for (const n of appData.pricingNodes) {
+      if (toDel.has(n.id)) {
+        _loadedExcelCache.delete(n.id);
+        await deleteMediaBinaryFiles(n);
+      }
+    }
+    if (toDel.has(currentPriceFolderId)) {
+      currentPriceFolderId = target ? target.parentId : null;
+    }
+    appData.pricingNodes = appData.pricingNodes.filter(n => !toDel.has(n.id));
+    saveData(); renderPricingGrid(); showToast('تم الحذف');
   });
 }
 
@@ -182,16 +227,16 @@ function openAddPricingHere() {
       </div>`;
   }
   document.getElementById('modal').classList.remove('hidden');
-  lucide.createIcons();
+  renderLucide(document.getElementById('modalBody'));
 }
 
 function saveNewPricingFolder(rootType) {
   const name = document.getElementById('pnName').value.trim();
   if (!name) return showToast('اكتب الاسم أولاً');
   appData.pricingNodes.push({
-    id: 'pf_' + Date.now(), parentId: currentPriceFolderId, rootType,
+    id: uid('pf'), parentId: currentPriceFolderId, rootType,
     name, emoji: document.getElementById('pnEmoji').value.trim() || '📁',
-    type: 'folder', starred: false
+    type: 'folder', starred: false, createdAt: Date.now()
   });
   saveData(); closeModal(); renderPricingGrid(); showToast('تم إنشاء المجلد');
 }
@@ -201,13 +246,14 @@ function saveNewCustomOrFolder() {
   if (!name) return showToast('اكتب الاسم أولاً');
   const kind = document.getElementById('pnKind').value;
   const newNode = {
-    id: (kind === 'folder' ? 'pf_' : 'pc_') + Date.now(),
+    id: uid(kind === 'folder' ? 'pf' : 'pc'),
     parentId: currentPriceFolderId, rootType: 'custom',
     name, emoji: document.getElementById('pnEmoji').value.trim() || (kind === 'folder' ? '📁' : '🛠️'),
     type: kind, starred: false, createdAt: Date.now()
   };
   if (kind === 'custom_item') {
-    newNode.config = { width: 6, depth: 6, isGable: false, gableHeight: 1.2, margin: 50, extraTransport: 0, lines: [] };
+    newNode.linkedProductId = null;
+    newNode.config = { areaLabel: '', areaM2: 0, margin: 50, lines: [] };
   }
   appData.pricingNodes.push(newNode);
   saveData(); closeModal();
@@ -216,6 +262,8 @@ function saveNewCustomOrFolder() {
 }
 
 /* ==================== 1. GENERAL PRICING CALCULATOR ==================== */
+let _lastGenCalcSummary = null;
+
 function openGeneralCalc(nodeId) {
   const node = appData.pricingNodes.find(n => n.id === nodeId);
   if (!node) return;
@@ -225,17 +273,17 @@ function openGeneralCalc(nodeId) {
 
   const cid = node.calcId;
   let subSelectHtml = '';
-  let showDims = true;
   let showDepth = true;
   let showMount = false;
+  let isDiscreteCount = false;
   let widthLbl = 'الواجهة / الطول (م)';
 
   if (cid === 'shams_group') {
-    showDims = true; showDepth = false; widthLbl = 'العدد (شمسية)';
+    showDepth = false; isDiscreteCount = true; widthLbl = 'العدد (شمسية)';
     subSelectHtml = `
       <div>
         <label class="block text-xs font-bold mb-1">اختر نوع ومقاس الشمسية</label>
-        <select id="gcSub" onchange="runGeneralCalc('${cid}')" class="w-full p-2.5 text-sm bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl">
+        <select id="gcSub" onchange="runGeneralCalc('${escAttr(cid)}', '${escAttr(node.name)}')" class="w-full p-2.5 text-sm bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl">
           <option value="10500">عادي خشب — مربعة 3×3 (10,500 ج)</option>
           <option value="10000">عادي خشب — مثمنة 3×3 (10,000 ج)</option>
           <option value="12800">عادي خشب — مربعة 4×4 (12,800 ج)</option>
@@ -255,11 +303,11 @@ function openGeneralCalc(nodeId) {
         </select>
       </div>`;
   } else if (cid === 'fc_group') {
-    showDepth = false; widthLbl = 'العدد (قطعة)';
+    showDepth = false; isDiscreteCount = true; widthLbl = 'العدد (قطعة)';
     subSelectHtml = `
       <div>
         <label class="block text-xs font-bold mb-1">المقاس</label>
-        <select id="gcSub" onchange="runGeneralCalc('${cid}')" class="w-full p-2.5 text-sm bg-zinc-50 dark:bg-zinc-800 border rounded-xl">
+        <select id="gcSub" onchange="runGeneralCalc('${escAttr(cid)}', '${escAttr(node.name)}')" class="w-full p-2.5 text-sm bg-zinc-50 dark:bg-zinc-800 border rounded-xl">
           <option value="100000">فول كاسيت 5 متر (100,000 ج)</option>
           <option value="85000">فول كاسيت 4 متر (85,000 ج)</option>
         </select>
@@ -269,7 +317,7 @@ function openGeneralCalc(nodeId) {
     subSelectHtml = `
       <div>
         <label class="block text-xs font-bold mb-1">نوع الزجاج</label>
-        <select id="gcSub" onchange="runGeneralCalc('${cid}')" class="w-full p-2.5 text-sm bg-zinc-50 dark:bg-zinc-800 border rounded-xl">
+        <select id="gcSub" onchange="runGeneralCalc('${escAttr(cid)}', '${escAttr(node.name)}')" class="w-full p-2.5 text-sm bg-zinc-50 dark:bg-zinc-800 border rounded-xl">
           <option value="fixed">زجاج ثابت (3,000/م²)</option>
           <option value="folding">زجاج فولدنج (5,700/م²)</option>
           <option value="sliding">زجاج سلايدنج (5,500/م²)</option>
@@ -281,32 +329,34 @@ function openGeneralCalc(nodeId) {
     subSelectHtml = `
       <div>
         <label class="block text-xs font-bold mb-1">نوع الستارة</label>
-        <select id="gcSub" onchange="runGeneralCalc('${cid}')" class="w-full p-2.5 text-sm bg-zinc-50 dark:bg-zinc-800 border rounded-xl">
+        <select id="gcSub" onchange="runGeneralCalc('${escAttr(cid)}', '${escAttr(node.name)}')" class="w-full p-2.5 text-sm bg-zinc-50 dark:bg-zinc-800 border rounded-xl">
           <option value="pvc">ستارة PVC (1,800/م² + 15,000 موتور)</option>
           <option value="fv">ستارة Face View (4,500/م² + 5,000 موتور)</option>
           <option value="claro">ستارة كلارو ثابتة (1,200/م²)</option>
         </select>
       </div>`;
   } else if (cid === 'logo') {
-    showDepth = false; widthLbl = 'العدد (لوجو)';
+    showDepth = false; isDiscreteCount = true; widthLbl = 'العدد (لوجو)';
   } else if (cid === 'arms') {
     widthLbl = 'الطول (متر طولي)';
   }
 
-  if (['lavida_m','wire','claro','fixed_nolight','fixed_light','tensile','panel'].includes(cid)) showMount = true;
+  if (['lavida_m', 'wire', 'claro', 'fixed_nolight', 'fixed_light', 'tensile', 'panel'].includes(cid)) showMount = true;
 
   page.innerHTML = `
-    <div class="flex items-center justify-between">
-      <button onclick="closePricingPage()" class="text-xs font-bold text-zinc-600 dark:text-zinc-300 hover:text-red-600 flex items-center gap-1 bg-white dark:bg-zinc-900 px-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800">
+    <div class="flex items-center justify-between gap-2">
+      <button onclick="closePricingPage(); renderPricingGrid();" class="text-xs font-bold text-zinc-600 dark:text-zinc-300 hover:text-red-600 flex items-center gap-1 bg-white dark:bg-zinc-900 px-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800">
         <i data-lucide="arrow-right" class="w-4 h-4"></i> رجوع
       </button>
-      <span class="text-xs font-bold text-zinc-500">السعر العام</span>
+      <button onclick="shareGeneralQuote()" class="bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5">
+        <i data-lucide="share-2" class="w-3.5 h-3.5"></i> مشاركة العرض
+      </button>
     </div>
 
     <div class="bg-white dark:bg-zinc-900 rounded-2xl p-4 border border-zinc-200 dark:border-zinc-800 shadow-sm space-y-3">
       <div class="flex items-center gap-2 border-b border-zinc-100 dark:border-zinc-800 pb-2.5">
-        <span class="text-2xl">${node.emoji || '🏷️'}</span>
-        <h2 class="text-base font-extrabold font-display">${node.name}</h2>
+        <span class="text-2xl">${escHtml(node.emoji || '🏷️')}</span>
+        <h2 class="text-base font-extrabold font-display">${escHtml(node.name)}</h2>
       </div>
 
       ${subSelectHtml}
@@ -314,18 +364,18 @@ function openGeneralCalc(nodeId) {
       <div class="grid ${showDepth ? 'grid-cols-2' : 'grid-cols-1'} gap-2">
         <div>
           <label class="block text-xs font-bold mb-1">${widthLbl}</label>
-          <input id="gcW" type="number" step="0.1" min="0.5" value="${showDepth ? 6 : 1}" oninput="runGeneralCalc('${cid}')" class="w-full p-2.5 text-sm bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl" />
+          <input id="gcW" type="number" step="${isDiscreteCount ? '1' : '0.1'}" min="${isDiscreteCount ? '1' : '0.5'}" value="${showDepth ? 6 : 1}" oninput="runGeneralCalc('${escAttr(cid)}', '${escAttr(node.name)}')" class="w-full p-2.5 text-sm bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl" />
         </div>
         ${showDepth ? `<div>
           <label class="block text-xs font-bold mb-1">الرمي / العرض (م)</label>
-          <input id="gcD" type="number" step="0.1" min="0.5" value="${cid === 'arms' ? 3 : 5}" oninput="runGeneralCalc('${cid}')" class="w-full p-2.5 text-sm bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl" />
+          <input id="gcD" type="number" step="0.1" min="0.5" value="${cid === 'arms' ? 3 : 5}" oninput="runGeneralCalc('${escAttr(cid)}', '${escAttr(node.name)}')" class="w-full p-2.5 text-sm bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl" />
         </div>` : ''}
       </div>
 
       <div class="grid ${showMount ? 'grid-cols-2' : 'grid-cols-1'} gap-2">
         ${showMount ? `<div>
           <label class="block text-xs font-bold mb-1">التثبيت</label>
-          <select id="gcMount" onchange="runGeneralCalc('${cid}')" class="w-full p-2.5 text-sm bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl">
+          <select id="gcMount" onchange="runGeneralCalc('${escAttr(cid)}', '${escAttr(node.name)}')" class="w-full p-2.5 text-sm bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl">
             <option value="none">قياسي</option>
             <option value="plates">بلتات</option>
             <option value="columns">أعمدة</option>
@@ -333,10 +383,11 @@ function openGeneralCalc(nodeId) {
         </div>` : ''}
         <div>
           <label class="block text-xs font-bold mb-1">المحافظة (النقل)</label>
-          <select id="gcGov" onchange="runGeneralCalc('${cid}')" class="w-full p-2.5 text-sm bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl">
+          <select id="gcGov" onchange="runGeneralCalc('${escAttr(cid)}', '${escAttr(node.name)}')" class="w-full p-2.5 text-sm bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl">
             <option value="cairo">القاهرة / الجيزة (0 ج)</option>
             <option value="sokhna">السخنة (2,000/نقلة)</option>
             <option value="coast">الساحل / إسكندرية / أسوان (5,000/نقلة)</option>
+            <option value="pickup">بدون نقل (تسليم مصنع)</option>
           </select>
         </div>
       </div>
@@ -357,17 +408,21 @@ function openGeneralCalc(nodeId) {
         <div id="gcCompare" class="pt-2 border-t border-zinc-800 text-[11px] text-zinc-300"></div>
       </div>
     </div>`;
-  lucide.createIcons();
-  runGeneralCalc(cid);
+  renderLucide(page);
+  runGeneralCalc(cid, node.name);
 }
 
-function runGeneralCalc(cid) {
-  const w = Math.max(0.1, Number(document.getElementById('gcW').value) || 0);
+function runGeneralCalc(cid, nodeName = '') {
+  const isDiscrete = ['shams_group', 'fc_group', 'logo'].includes(cid);
+  const rawW = Number(toAsciiDigits(document.getElementById('gcW').value)) || 0;
+  const w = isDiscrete ? Math.max(1, Math.round(rawW)) : Math.max(0.1, rawW);
   const dEl = document.getElementById('gcD');
-  const d = dEl ? Math.max(0.1, Number(dEl.value) || 0) : 1;
+  const d = dEl ? Math.max(0.1, Number(toAsciiDigits(dEl.value)) || 0) : 1;
   const mount = document.getElementById('gcMount') ? document.getElementById('gcMount').value : 'none';
   const gov = document.getElementById('gcGov').value;
-  const sub = document.getElementById('gcSub') ? document.getElementById('gcSub').value : '';
+  const subEl = document.getElementById('gcSub');
+  const sub = subEl ? subEl.value : '';
+  const subText = subEl && subEl.selectedOptions[0] ? subEl.selectedOptions[0].textContent : '';
 
   const alerts = [];
   let area = w * d;
@@ -379,7 +434,7 @@ function runGeneralCalc(cid) {
   let applyStdMount = false;
   let compareHtml = '';
 
-  if (cid === 'shams_group' || cid === 'fc_group' || cid === 'logo') {
+  if (isDiscrete) {
     unitLbl = 'قطعة'; area = w;
     rate = cid === 'logo' ? 1000 : Number(sub);
     isMoving = (cid === 'fc_group');
@@ -426,21 +481,40 @@ function runGeneralCalc(cid) {
     compareHtml = `سعر المتر: بالبلتات <strong>${fmt(rate - 200)} ج</strong> | قياسي <strong>${fmt(rate)} ج</strong> | بالأعمدة <strong>${fmt(rate + 200)} ج</strong>`;
   }
 
-  const tripPrice = gov === 'cairo' ? 0 : (gov === 'sokhna' ? 2000 : 5000);
-  const trips = isMoving ? 3 : 2;
+  const tripPrice = gov === 'sokhna' ? 2000 : (gov === 'coast' ? 5000 : 0);
+  const trips = tripPrice > 0 ? (isMoving ? 3 : 2) : 0;
   const transport = tripPrice * trips;
   const total = finalRate * area + motorCost + transport;
 
-  document.getElementById('gcAlerts').innerHTML = alerts.map(a => `<div class="bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-[11px] p-2.5 rounded-xl font-bold">${a}</div>`).join('');
+  _lastGenCalcSummary = {
+    name: nodeName || 'عرض سعر',
+    subText,
+    areaLbl: `${Number(area.toFixed(1))} ${unitLbl}`,
+    dims: dEl ? `${w} × ${d} م` : `${w} ${unitLbl}`,
+    total: fmt(total) + ' ج.م'
+  };
+
+  document.getElementById('gcAlerts').innerHTML = alerts.map(a => `<div class="bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-[11px] p-2.5 rounded-xl font-bold">${escHtml(a)}</div>`).join('');
   document.getElementById('gcTotal').textContent = fmt(total) + ' ج.م';
   document.getElementById('gcRate').textContent = `${fmt(finalRate)} ج/${unitLbl}`;
   document.getElementById('gcArea').textContent = `${Number(area.toFixed(1))} ${unitLbl}`;
   document.getElementById('gcMotors').textContent = motors ? `${motors} (${fmt(motorCost)} ج)` : 'بدون';
-  document.getElementById('gcTrans').textContent = `${fmt(transport)} ج (${trips} نقلات)`;
+  document.getElementById('gcTrans').textContent = tripPrice > 0 ? `${fmt(transport)} ج (${trips} نقلات)` : 'بدون نقل';
   document.getElementById('gcCompare').innerHTML = compareHtml;
 }
 
-/* ==================== 2. CUSTOM SHEET BUILDER (BLANK SHEET + FLEXIBLE UNITS + PRICE OVERRIDE) ==================== */
+async function shareGeneralQuote() {
+  if (!_lastGenCalcSummary) return;
+  const s = _lastGenCalcSummary;
+  let text = `*عرض سعر مبدئي — الفاروق إيجيبت (Elfarouk Egypt)*\n`;
+  text += `📌 *${s.name}*\n`;
+  if (s.subText) text += `• النوع: ${s.subText.split('(')[0].trim()}\n`;
+  text += `📐 المقاس / الكمية: ${s.dims} (${s.areaLbl})\n`;
+  text += `💰 *الإجمالي التقديري: ${s.total}*`;
+  await shareTextAndMedia(s.name, text, null);
+}
+
+/* ==================== 2. CUSTOM SHEET BUILDER ==================== */
 function parseNumericWeight(str) {
   if (!str) return 1;
   const m = String(str).match(/[\d.]+/);
@@ -461,14 +535,14 @@ function jumpToProductPricing(productId) {
     document.getElementById('modalBody').innerHTML = `
       <div class="space-y-2 text-xs">
         ${linked.map(l => `
-          <button onclick="closeModal(); openTab('calculator'); openCustomBuilder('${l.id}')" class="w-full text-right p-3 rounded-xl bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 font-bold flex items-center justify-between hover:border-red-500">
-            <span>${l.emoji || '📝'} ${l.name}</span>
+          <button onclick="closeModal(); openTab('calculator'); openCustomBuilder('${escAttr(l.id)}')" class="w-full text-right p-3 rounded-xl bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 font-bold flex items-center justify-between hover:border-red-500">
+            <span>${escHtml(l.emoji || '📝')} ${escHtml(l.name)}</span>
             <i data-lucide="chevron-left" class="w-4 h-4 text-zinc-400"></i>
           </button>`).join('')}
-        <button onclick="closeModal(); createLinkedCustomSheet('${prod.id}')" class="w-full bg-red-600 text-white py-2.5 rounded-xl font-bold">+ إنشاء صفحة تسعير مخصصة جديدة لهذا المنتج</button>
+        <button onclick="closeModal(); createLinkedCustomSheet('${escAttr(prod.id)}')" class="w-full bg-red-600 text-white py-2.5 rounded-xl font-bold">+ إنشاء صفحة تسعير مخصصة جديدة لهذا المنتج</button>
       </div>`;
     document.getElementById('modal').classList.remove('hidden');
-    lucide.createIcons();
+    renderLucide(document.getElementById('modalBody'));
     return;
   }
   createLinkedCustomSheet(productId);
@@ -477,13 +551,14 @@ function jumpToProductPricing(productId) {
 function createLinkedCustomSheet(productId) {
   const prod = appData.nodes.find(n => n.id === productId);
   const newNode = {
-    id: 'pc_' + Date.now(),
+    id: uid('pc'),
     parentId: 'pr_custom',
     rootType: 'custom',
     name: prod ? `تسعيرة: ${prod.name}` : 'تسعيرة مخصصة جديدة',
     emoji: '📝',
     type: 'custom_item',
     starred: false,
+    createdAt: Date.now(),
     linkedProductId: productId || null,
     config: { areaLabel: '', areaM2: 0, margin: 50, lines: [] }
   };
@@ -506,25 +581,28 @@ function openCustomBuilder(nodeId) {
   page.classList.remove('hidden');
 
   const catalogOpts = `<option value="">— غير مرتبط بمنتج في الكتالوج —</option>` +
-    appData.nodes.map(n => `<option value="${n.id}" ${node.linkedProductId === n.id ? 'selected' : ''}>${n.emoji || ''} ${n.name}</option>`).join('');
+    appData.nodes.map(n => `<option value="${escAttr(n.id)}" ${node.linkedProductId === n.id ? 'selected' : ''}>${escHtml(n.emoji || '')} ${escHtml(n.name)}</option>`).join('');
 
   const matOptions = appData.materialGroups.map(g => `
-    <optgroup label="${g.emoji || ''} ${g.name}">
-      ${g.items.map(i => `<option value="${i.id}">${i.name} — (السوق: ${fmt(i.cost)} ج/${matUnitLabel(i.priceMethod)})</option>`).join('')}
+    <optgroup label="${escAttr((g.emoji || '') + ' ' + g.name)}">
+      ${g.items.map(i => `<option value="${escAttr(i.id)}">${escHtml(i.name)} — (السوق: ${fmt(i.cost)} ج/${matUnitLabel(i.priceMethod)})</option>`).join('')}
     </optgroup>`).join('');
 
   const c = node.config;
   page.innerHTML = `
-    <div class="flex items-center justify-between">
+    <div class="flex items-center justify-between gap-2 flex-wrap">
       <button onclick="closePricingPage(); renderPricingGrid();" class="text-xs font-bold text-zinc-600 dark:text-zinc-300 hover:text-red-600 flex items-center gap-1 bg-white dark:bg-zinc-900 px-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800">
         <i data-lucide="arrow-right" class="w-4 h-4"></i> رجوع
       </button>
       <div class="flex items-center gap-1.5">
         <button onclick="syncSheetMaterialPrices()" title="تحديث أسعار البنود من قاعدة الماتيريالز" class="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200 px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1">
-          <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i> تحديث الأسعار
+          <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i> تحديث
         </button>
         <button onclick="duplicateCustomSheet()" title="حفظ كنسخة جديدة" class="bg-zinc-800 dark:bg-zinc-700 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1">
           <i data-lucide="copy" class="w-3.5 h-3.5"></i> نسخة
+        </button>
+        <button onclick="shareCustomSheetToClient()" title="مشاركة السعر النهائي فقط للعميل" class="bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1">
+          <i data-lucide="share-2" class="w-3.5 h-3.5"></i> للعميل
         </button>
         <button onclick="saveCustomSheetHeader(); showToast('تم حفظ الصفحة بنجاح');" class="bg-red-600 hover:bg-red-700 text-white px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1 shadow-sm">
           <i data-lucide="save" class="w-3.5 h-3.5"></i> حفظ
@@ -532,11 +610,9 @@ function openCustomBuilder(nodeId) {
       </div>
     </div>
 
-    <!-- Clean White Sheet -->
     <div class="bg-white dark:bg-zinc-900 rounded-2xl p-4 border border-zinc-200 dark:border-zinc-800 shadow-sm space-y-4">
-      <!-- Sheet Title, Linked Catalog Item & Area -->
       <div class="space-y-2.5 border-b border-zinc-100 dark:border-zinc-800 pb-3.5">
-        <input id="csName" value="${node.name}" onchange="saveCustomSheetHeader()" placeholder="عنوان صفحة التسعير (مثلاً: لافيدا جمالون 6×6)"
+        <input id="csName" value="${escAttr(node.name)}" onchange="saveCustomSheetHeader()" placeholder="عنوان صفحة التسعير (مثلاً: لافيدا جمالون 6×6)"
           class="w-full text-base font-extrabold font-display bg-transparent border-b border-zinc-200 dark:border-zinc-700 pb-1.5 focus:border-red-600 focus:outline-none" />
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
           <div>
@@ -546,22 +622,21 @@ function openCustomBuilder(nodeId) {
           <div class="grid grid-cols-2 gap-1.5">
             <div>
               <label class="block text-[11px] text-zinc-500 mb-0.5">وصف المقاس</label>
-              <input id="csAreaLbl" value="${c.areaLabel || ''}" onchange="saveCustomSheetHeader()" placeholder="مثلاً 6×6 م" class="w-full p-2 bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl" />
+              <input id="csAreaLbl" value="${escAttr(c.areaLabel || '')}" onchange="saveCustomSheetHeader()" placeholder="مثلاً 6×6 م" class="w-full p-2 bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl" />
             </div>
             <div>
               <label class="block text-[11px] text-zinc-500 mb-0.5">المساحة (م²)</label>
-              <input id="csAreaM2" type="number" step="0.5" value="${c.areaM2 || ''}" oninput="saveCustomSheetHeader(); updateCustomTotals();" placeholder="36" class="w-full p-2 bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl" />
+              <input id="csAreaM2" type="number" step="0.5" value="${escAttr(c.areaM2 || '')}" oninput="onCustomAreaInput(this.value)" placeholder="36" class="w-full p-2 bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl" />
             </div>
           </div>
         </div>
       </div>
 
-      <!-- Add Material Bar (Clean Stacked Mobile-Safe Layout) -->
       <div class="bg-zinc-50 dark:bg-zinc-800/50 p-3 rounded-2xl border border-zinc-200 dark:border-zinc-700 space-y-2">
         <label class="block text-[11px] font-bold text-zinc-500">اختر خامة من قاعدة الماتيريالز</label>
         <select id="cbMatPick" class="w-full min-w-0 p-2.5 text-xs bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-xl">${matOptions}</select>
         <div class="grid grid-cols-2 gap-2">
-          <button onclick="addCustomMatLine()" class="bg-red-600 hover:bg-red-700 text-white py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1 shadow-xs">
+          <button onclick="addCustomMatLine()" class="bg-red-600 hover:bg-red-700 text-white py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1 shadow-sm">
             <i data-lucide="plus" class="w-4 h-4"></i> إضافة خامة
           </button>
           <button onclick="addCustomFreeLine()" class="bg-zinc-900 dark:bg-zinc-700 text-white py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1">
@@ -570,20 +645,18 @@ function openCustomBuilder(nodeId) {
         </div>
       </div>
 
-      <!-- Clean Lines List -->
       <div id="cbLines" class="space-y-2.5"></div>
 
-      <!-- Margin & Final Summary -->
       <div class="pt-3 border-t border-zinc-100 dark:border-zinc-800 space-y-3">
         <div class="bg-zinc-50 dark:bg-zinc-800/70 p-3.5 rounded-2xl border border-zinc-200 dark:border-zinc-700 space-y-2.5">
           <div class="flex items-center justify-between gap-2">
-            <span class="text-xs font-extrabold">نسبة المارجين (الربح)</span>
+            <span class="text-xs font-extrabold">نسبة المارجين (الإضافة على التكلفة)</span>
             <div class="flex items-center gap-1">
-              <input id="cbMarginNum" type="number" min="0" max="200" value="${c.margin}" oninput="syncMarginNum(this.value)" class="w-16 p-1.5 text-center text-xs font-extrabold bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-lg" />
+              <input id="cbMarginNum" type="number" min="0" max="500" value="${escAttr(c.margin)}" oninput="syncMarginNum(this.value)" class="w-16 p-1.5 text-center text-xs font-extrabold bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-lg" />
               <span id="cbMarginLbl" class="text-xs font-extrabold text-red-600 dark:text-red-400">%</span>
             </div>
           </div>
-          <input id="cbMargin" type="range" min="0" max="100" value="${c.margin}" oninput="updateCustomTotals()" class="w-full accent-red-600" />
+          <input id="cbMargin" type="range" min="0" max="150" value="${Math.min(150, Number(c.margin) || 0)}" oninput="updateCustomTotals()" class="w-full accent-red-600" />
           <div class="grid grid-cols-5 gap-1.5 text-[11px]">
             ${[35, 45, 50, 60, 70].map(pct => `<button onclick="syncMarginNum(${pct})" class="py-1 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 font-bold hover:border-red-500">${pct}%</button>`).join('')}
           </div>
@@ -601,8 +674,15 @@ function openCustomBuilder(nodeId) {
       </div>
     </div>`;
 
-  lucide.createIcons();
+  renderLucide(page);
   renderCustomLines();
+}
+
+function onCustomAreaInput(val) {
+  const node = appData.pricingNodes.find(n => n.id === activeCustomNodeId);
+  if (!node) return;
+  node.config.areaM2 = Math.max(0, Number(val) || 0);
+  updateCustomTotals();
 }
 
 function saveCustomSheetHeader() {
@@ -612,7 +692,7 @@ function saveCustomSheetHeader() {
   if (nm) node.name = nm;
   node.linkedProductId = document.getElementById('csLinked').value || null;
   node.config.areaLabel = document.getElementById('csAreaLbl').value.trim();
-  node.config.areaM2 = Number(document.getElementById('csAreaM2').value) || 0;
+  node.config.areaM2 = Math.max(0, Number(document.getElementById('csAreaM2').value) || 0);
   saveData();
 }
 
@@ -620,7 +700,7 @@ function addCustomMatLine() {
   const node = appData.pricingNodes.find(n => n.id === activeCustomNodeId);
   const mid = document.getElementById('cbMatPick').value;
   const found = findMaterialGroupAndItem(mid);
-  if (!node || !found) return;
+  if (!node || !found) return showToast('أضف خامات في تبويب الماتيريالز أولاً');
   const it = found.item;
   const pm = it.priceMethod || 'm2';
   const weightPerM = (it.specs && it.specs.weightPerM) ? parseNumericWeight(it.specs.weightPerM) : 1;
@@ -671,20 +751,38 @@ function duplicateCustomSheet() {
   if (!node) return;
   saveCustomSheetHeader();
   const copy = JSON.parse(JSON.stringify(node));
-  copy.id = 'pc_' + Date.now();
+  copy.id = uid('pc');
   copy.name = node.name + ' (نسخة)';
   copy.starred = false;
+  copy.createdAt = Date.now();
   appData.pricingNodes.push(copy);
   saveData();
   openCustomBuilder(copy.id);
   showToast('تم إنشاء نسخة جديدة قابلة للتعديل');
 }
 
+async function shareCustomSheetToClient() {
+  const node = appData.pricingNodes.find(n => n.id === activeCustomNodeId);
+  if (!node) return;
+  const cost = node.config.lines.reduce((acc, l) => acc + calcLineStats(l).total, 0);
+  const margin = Number(node.config.margin) || 0;
+  const sell = cost + cost * (margin / 100);
+  const areaM2 = Number(node.config.areaM2) || 0;
+  // NEVER expose internal material costs or profit margin to the client!
+  let text = `*عرض سعر — الفاروق إيجيبت (Elfarouk Egypt)*\n📌 *${node.name}*\n`;
+  if (node.config.areaLabel || areaM2) {
+    text += `📐 المقاس: ${node.config.areaLabel || ''}${areaM2 ? ` (${areaM2} م²)` : ''}\n`;
+  }
+  text += `💰 *الإجمالي للعميل: ${fmt(sell)} ج.م*`;
+  if (areaM2 > 0) text += `\n📊 متوسط سعر المتر: ${fmt(sell / areaM2)} ج.م/م²`;
+  await shareTextAndMedia(node.name, text, null);
+}
+
 function calcLineStats(l) {
   if (l.enabled === false) return { effectiveUnits: 0, total: 0, formulaNote: 'بند موقوف مؤقتاً' };
-  const qty = Number(l.qty) || 0;
-  const factor = Number(l.factor) || 0;
-  const price = Number(l.unitPrice) || 0;
+  const qty = Math.max(0, Number(l.qty) || 0);
+  const factor = Math.max(0, Number(l.factor) || 0);
+  const price = Math.max(0, Number(l.unitPrice) || 0);
   let effectiveUnits = qty;
   let formulaNote = '';
 
@@ -719,18 +817,6 @@ function renderCustomLines() {
     const st = calcLineStats(l);
     const unitLbl = matUnitLabel(l.priceMethod);
 
-    // Unrestricted mode selector: user has 100% control over how each line is computed
-    const modeSelect = `
-      <select onchange="editCustomLine(${idx}, 'calcMode', this.value)" class="p-1.5 text-[11px] bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-lg font-bold">
-        <option value="m2" ${l.calcMode === 'm2' ? 'selected' : ''}>مساحة (م²)</option>
-        <option value="dims_m2" ${l.calcMode === 'dims_m2' ? 'selected' : ''}>طول × عرض (م²)</option>
-        <option value="linear" ${l.calcMode === 'linear' ? 'selected' : ''}>متر طولي (م.ط)</option>
-        <option value="kg" ${l.calcMode === 'kg' ? 'selected' : ''}>وزن مباشر (كجم)</option>
-        <option value="meters_kg" ${l.calcMode === 'meters_kg' ? 'selected' : ''}>أمتار × وزن المتر</option>
-        <option value="count_kg" ${l.calcMode === 'count_kg' ? 'selected' : ''}>عدد × وزن القطعة</option>
-        <option value="unit" ${l.calcMode === 'unit' ? 'selected' : ''}>عدد / وحدة</option>
-      </select>`;
-
     const needsFactor = ['meters_kg', 'count_kg', 'dims_m2'].includes(l.calcMode);
     const qtyLbl = l.calcMode === 'meters_kg' ? 'الطول (م)' : (l.calcMode === 'count_kg' ? 'العدد' : (l.calcMode === 'dims_m2' ? 'الطول (م)' : (l.calcMode === 'kg' ? 'الوزن (كجم)' : (l.calcMode === 'm2' ? 'المساحة (م²)' : (l.calcMode === 'linear' ? 'الطول (م.ط)' : 'العدد')))));
     const factorLbl = l.calcMode === 'meters_kg' ? 'وزن المتر (كجم)' : (l.calcMode === 'count_kg' ? 'وزن الواحدة (كجم)' : 'العرض (م)');
@@ -740,12 +826,12 @@ function renderCustomLines() {
       <div class="${isOn ? 'bg-zinc-50 dark:bg-zinc-800/60 border-zinc-200 dark:border-zinc-700' : 'bg-zinc-100/60 dark:bg-zinc-900/40 border-dashed border-zinc-300 dark:border-zinc-800 opacity-60'} p-3 rounded-2xl border space-y-2 text-xs transition">
         <div class="flex items-center gap-2">
           <input type="checkbox" ${isOn ? 'checked' : ''} onchange="toggleCustomLine(${idx})" class="w-4 h-4 rounded accent-red-600 cursor-pointer shrink-0" />
-          <input value="${l.title || l.matName}" onchange="editCustomLine(${idx}, 'title', this.value)" placeholder="عنوان البند"
+          <input value="${escAttr(l.title || l.matName)}" onchange="editCustomLine(${idx}, 'title', this.value)" placeholder="عنوان البند"
             class="flex-1 min-w-0 text-xs font-extrabold text-zinc-900 dark:text-white bg-white dark:bg-zinc-900 px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700" />
         </div>
 
         <div class="flex items-center justify-between gap-2">
-          <div class="text-[10px] text-zinc-500 dark:text-zinc-400 truncate">${l.matName}${l.defaultPrice ? ` • ${fmt(l.defaultPrice)} ج/${unitLbl}` : ''}</div>
+          <div class="text-[10px] text-zinc-500 dark:text-zinc-400 truncate">${escHtml(l.matName)}${l.defaultPrice ? ` • ${fmt(l.defaultPrice)} ج/${unitLbl}` : ''}</div>
           <div class="flex items-center gap-1 shrink-0">
             <button onclick="moveCustomLine(${idx}, -1)" class="p-1 rounded bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-zinc-500"><i data-lucide="chevron-up" class="w-3 h-3"></i></button>
             <button onclick="moveCustomLine(${idx}, 1)" class="p-1 rounded bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-zinc-500"><i data-lucide="chevron-down" class="w-3 h-3"></i></button>
@@ -754,22 +840,32 @@ function renderCustomLines() {
           </div>
         </div>
 
-        <div class="w-full">${modeSelect.replace('p-1.5 text-[11px]', 'w-full p-2 text-xs')}</div>
+        <div class="w-full">
+          <select onchange="editCustomLine(${idx}, 'calcMode', this.value)" class="w-full p-2 text-xs bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-lg font-bold">
+            <option value="m2" ${l.calcMode === 'm2' ? 'selected' : ''}>مساحة (م²)</option>
+            <option value="dims_m2" ${l.calcMode === 'dims_m2' ? 'selected' : ''}>طول × عرض (م²)</option>
+            <option value="linear" ${l.calcMode === 'linear' ? 'selected' : ''}>متر طولي (م.ط)</option>
+            <option value="kg" ${l.calcMode === 'kg' ? 'selected' : ''}>وزن مباشر (كجم)</option>
+            <option value="meters_kg" ${l.calcMode === 'meters_kg' ? 'selected' : ''}>أمتار × وزن المتر</option>
+            <option value="count_kg" ${l.calcMode === 'count_kg' ? 'selected' : ''}>عدد × وزن القطعة</option>
+            <option value="unit" ${l.calcMode === 'unit' ? 'selected' : ''}>عدد / وحدة</option>
+          </select>
+        </div>
 
         <div class="grid ${needsFactor ? 'grid-cols-3' : 'grid-cols-2'} gap-2">
           <div>
             <label class="block text-[10px] text-zinc-500 mb-0.5">${qtyLbl}</label>
-            <input type="number" step="0.1" value="${l.qty}" oninput="editCustomLine(${idx}, 'qty', this.value)"
+            <input type="number" step="0.1" value="${escAttr(l.qty)}" oninput="editCustomLine(${idx}, 'qty', this.value)"
               class="w-full p-2 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-xl text-xs font-bold" />
           </div>
           ${needsFactor ? `<div>
             <label class="block text-[10px] text-zinc-500 mb-0.5">${factorLbl}</label>
-            <input type="number" step="0.1" value="${l.factor}" oninput="editCustomLine(${idx}, 'factor', this.value)"
+            <input type="number" step="0.1" value="${escAttr(l.factor)}" oninput="editCustomLine(${idx}, 'factor', this.value)"
               class="w-full p-2 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-xl text-xs font-bold" />
           </div>` : ''}
           <div>
-            <label class="block text-[10px] ${isOverridden ? 'text-amber-600 dark:text-amber-400 font-bold' : 'text-zinc-500'} mb-0.5">السعر ${isOverridden ? '(معدّل)' : '(افتراضي)'}</label>
-            <input type="number" step="1" value="${l.unitPrice}" oninput="editCustomLine(${idx}, 'unitPrice', this.value)"
+            <label id="cbPriceLbl_${idx}" class="block text-[10px] ${isOverridden ? 'text-amber-600 dark:text-amber-400 font-bold' : 'text-zinc-500'} mb-0.5">السعر ${isOverridden ? '(معدّل)' : '(افتراضي)'}</label>
+            <input id="cbPriceIn_${idx}" type="number" step="1" value="${escAttr(l.unitPrice)}" oninput="editCustomLine(${idx}, 'unitPrice', this.value)"
               class="w-full p-2 bg-white dark:bg-zinc-900 border ${isOverridden ? 'border-amber-400' : 'border-zinc-200 dark:border-zinc-700'} rounded-xl text-xs font-bold" />
           </div>
         </div>
@@ -781,7 +877,7 @@ function renderCustomLines() {
       </div>`;
   }).join('') || '<div class="text-center py-8 border border-dashed border-zinc-300 dark:border-zinc-700 rounded-2xl text-xs text-zinc-400">لا توجد بنود بعد</div>';
 
-  lucide.createIcons();
+  renderLucide(el);
   updateCustomTotals();
 }
 
@@ -819,7 +915,7 @@ function editCustomLine(idx, key, val) {
     line[key] = val;
     if (key === 'calcMode') renderCustomLines();
   } else {
-    line[key] = Number(val) || 0;
+    line[key] = Math.max(0, Number(toAsciiDigits(val)) || 0);
     saveData();
     updateCustomTotals();
     const cards = document.getElementById('cbLines').children;
@@ -829,6 +925,18 @@ function editCustomLine(idx, key, val) {
       if (footer) {
         footer.children[0].textContent = line.enabled === false ? 'بند موقوف (غير محسوب)' : `${st.formulaNote} × ${fmt(line.unitPrice)} ج`;
         footer.children[1].textContent = `${fmt(st.total)} ج.م`;
+      }
+    }
+    if (key === 'unitPrice') {
+      const isOverridden = !!(line.defaultPrice && Number(line.unitPrice) !== Number(line.defaultPrice));
+      const lbl = document.getElementById(`cbPriceLbl_${idx}`);
+      const inp = document.getElementById(`cbPriceIn_${idx}`);
+      if (lbl) {
+        lbl.textContent = isOverridden ? 'السعر (معدّل)' : 'السعر (افتراضي)';
+        lbl.className = `block text-[10px] ${isOverridden ? 'text-amber-600 dark:text-amber-400 font-bold' : 'text-zinc-500'} mb-0.5`;
+      }
+      if (inp) {
+        inp.className = `w-full p-2 bg-white dark:bg-zinc-900 border ${isOverridden ? 'border-amber-400' : 'border-zinc-200 dark:border-zinc-700'} rounded-xl text-xs font-bold`;
       }
     }
     return;
@@ -845,15 +953,15 @@ function removeCustomLine(idx) {
 }
 
 function syncMarginNum(v) {
-  const n = Math.max(0, Number(v) || 0);
-  document.getElementById('cbMargin').value = Math.min(100, n);
+  const n = Math.max(0, Number(toAsciiDigits(v)) || 0);
+  document.getElementById('cbMargin').value = Math.min(150, n);
   updateCustomTotals(n);
 }
 
 function updateCustomTotals(overrideMargin) {
   const node = appData.pricingNodes.find(n => n.id === activeCustomNodeId);
   if (!node) return;
-  const margin = overrideMargin !== undefined ? overrideMargin : (Number(document.getElementById('cbMargin').value) || 0);
+  const margin = overrideMargin !== undefined ? overrideMargin : Math.max(0, Number(document.getElementById('cbMargin').value) || 0);
   node.config.margin = margin;
   document.getElementById('cbMarginLbl').textContent = '%';
   const numEl = document.getElementById('cbMarginNum');
@@ -878,7 +986,7 @@ function updateCustomTotals(overrideMargin) {
   saveData();
 }
 
-/* ==================== 3. READY EXCEL VIEWER (FAITHFUL GRID + ZOOM + SEARCH + UNTOUCHED DOWNLOAD) ==================== */
+/* ==================== 3. READY EXCEL VIEWER (LAZY PAYLOAD + PAGINATION FOR 20K+ ROWS) ==================== */
 let xlZoom = 100;
 
 function colIndexToLetter(c) {
@@ -892,59 +1000,102 @@ function colIndexToLetter(c) {
   return s;
 }
 
-function uploadExcelFile(ev) {
+async function uploadExcelFile(ev) {
   const file = ev.target.files[0];
   if (!file) return;
   if (typeof XLSX === 'undefined') {
-    showToast('مكتبة الإكسيل لم تتحمل بعد — تأكد من الاتصال ثم أعد المحاولة');
+    showToast('مكتبة الإكسيل غير محملة');
     return;
   }
-  const reader = new FileReader();
-  reader.onload = (e) => {
-    try {
-      const buf = new Uint8Array(e.target.result);
-      // Store raw base64 untouched so formulas & formatting are never corrupted on download/export
-      let bin = '';
-      for (let i = 0; i < buf.length; i++) bin += String.fromCharCode(buf[i]);
-      const rawBase64 = btoa(bin);
+  showMediaProgress(30, 'جاري قراءة ومعالجة ملف الإكسيل...');
+  try {
+    const ab = await file.arrayBuffer();
+    const buf = new Uint8Array(ab);
+    const wb = XLSX.read(buf, { type: 'array', cellFormula: true, cellNF: true });
+    const sheets = wb.SheetNames.map(name => {
+      const ws = wb.Sheets[name];
+      const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: false });
+      const merges = (ws['!merges'] || []).map(m => ({ sr: m.s.r, sc: m.s.c, er: m.e.r, ec: m.e.c }));
+      return { name, rows, merges };
+    });
 
-      const wb = XLSX.read(buf, { type: 'array', cellFormula: true, cellNF: true });
-      const sheets = wb.SheetNames.map(name => {
-        const ws = wb.Sheets[name];
-        const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: false });
-        const merges = (ws['!merges'] || []).map(m => ({ sr: m.s.r, sc: m.s.c, er: m.e.r, ec: m.e.c }));
-        return { name, rows, merges };
-      });
-      const newNode = {
-        id: 'px_' + Date.now(), parentId: currentPriceFolderId, rootType: 'ready',
-        name: file.name.replace(/\.(xlsx|xls|csv)$/i, ''), fileName: file.name,
-        emoji: '📗', type: 'excel_item', starred: false, sheets, rawBase64
-      };
-      appData.pricingNodes.push(newNode);
-      saveData(); closeModal(); openExcelViewer(newNode.id); showToast('تم حفظ وعرض شيت الإكسيل بدون المساس بمعادلاته');
-    } catch (err) {
-      showToast('تعذر قراءة ملف الإكسيل');
-    }
-  };
-  reader.readAsArrayBuffer(file);
+    const nodeId = uid('px');
+    const totalRows = sheets.reduce((acc, s) => acc + (s.rows ? s.rows.length : 0), 0);
+    showMediaProgress(70, 'جاري حفظ الشيت في المجلد المستقل...');
+    const savedPaths = await saveExcelPayload(nodeId, sheets, buf, file.name);
+    _loadedExcelCache.set(nodeId, sheets);
+
+    const newNode = {
+      id: nodeId,
+      parentId: currentPriceFolderId,
+      rootType: 'ready',
+      name: file.name.replace(/\.(xlsx|xls|csv)$/i, ''),
+      fileName: file.name,
+      emoji: '📗',
+      type: 'excel_item',
+      starred: false,
+      createdAt: Date.now(),
+      sheetCount: sheets.length,
+      totalRows,
+      ...savedPaths
+    };
+    appData.pricingNodes.push(newNode);
+    saveData();
+    hideMediaProgress();
+    closeModal();
+    openExcelViewer(newNode.id);
+    showToast('تم حفظ الشيت في التخزين المستقل بنجاح');
+  } catch (err) {
+    hideMediaProgress();
+    showToast('تعذر قراءة ملف الإكسيل');
+  }
 }
 
-function downloadOriginalExcel(nodeId) {
+async function downloadOriginalExcel(nodeId) {
   const node = appData.pricingNodes.find(n => n.id === nodeId);
   if (!node) return;
-  if (node.rawBase64) {
+  const native = getNativePlugin();
+
+  if (native && node.rawFilePath) {
+    try {
+      await native.shareExternalFile({
+        relPath: node.rawFilePath,
+        title: node.fileName || node.name,
+        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+      });
+      return;
+    } catch (e) {}
+  }
+
+  let blob = null;
+  if (node.rawFilePath) {
+    const url = await resolveExternalPathUrl(node.rawFilePath);
+    if (url) {
+      try { blob = await (await fetch(url)).blob(); } catch (e) {}
+    }
+  }
+  if (!blob && node.rawBlobKey) {
+    blob = await getBlobFromIDB(node.rawBlobKey);
+  }
+  if (!blob && node.rawBase64) {
     const bin = atob(node.rawBase64);
     const bytes = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    const blob = new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = node.fileName || (node.name + '.xlsx');
-    a.click();
-    showToast('تم تحميل الملف الأصلي بمعادلاته');
-  } else {
-    showToast('هذا مثال استرشادي — ارفع ملف إكسيل حقيقي لتنزيله الأصلي');
+    blob = new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
   }
+
+  if (!blob) {
+    showToast('هذا مثال استرشادي — ارفع ملف إكسيل حقيقي لتنزيله الأصلي');
+    return;
+  }
+
+  const dlUrl = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = dlUrl;
+  a.download = node.fileName || (node.name + '.xlsx');
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(dlUrl), 10000);
+  showToast('تم تحميل الملف الأصلي بمعادلاته');
 }
 
 function setXlZoom(delta) {
@@ -955,18 +1106,44 @@ function setXlZoom(delta) {
   if (tbl) tbl.style.fontSize = Math.round(12 * (xlZoom / 100)) + 'px';
 }
 
-function openExcelViewer(nodeId, sheetIdx = 0) {
+function toggleXlMatchesOnly() {
+  _xlMatchesOnly = !_xlMatchesOnly;
+  _xlPage = 0;
+  renderExcelTable();
+}
+
+function stepXlPage(delta) {
+  _xlPage = Math.max(0, _xlPage + delta);
+  renderExcelTable();
+}
+
+async function openExcelViewer(nodeId, sheetIdx = 0) {
   const node = appData.pricingNodes.find(n => n.id === nodeId);
-  if (!node || !node.sheets) return;
+  if (!node) return;
   activeExcelNodeId = nodeId;
   activeExcelSheetIdx = sheetIdx;
+  _xlPage = 0;
 
   document.getElementById('pricingBrowseView').classList.add('hidden');
   const page = document.getElementById('pricingPageView');
   page.classList.remove('hidden');
 
-  const tabsHtml = node.sheets.map((sh, i) => `
-    <button onclick="openExcelViewer('${nodeId}', ${i})" class="px-3 py-1.5 rounded-lg text-xs font-bold shrink-0 ${i === sheetIdx ? 'bg-emerald-600 text-white' : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300'}">${sh.name}</button>
+  page.innerHTML = `<div class="bg-white dark:bg-zinc-900 rounded-2xl p-8 text-center text-xs font-bold text-zinc-500">جاري تحميل بيانات الشيت...</div>`;
+
+  let sheets = _loadedExcelCache.get(nodeId);
+  if (!sheets) {
+    sheets = await loadExcelPayload(node);
+    if (sheets && sheets.length) _loadedExcelCache.set(nodeId, sheets);
+  }
+  if (!sheets || !sheets.length) {
+    page.innerHTML = `
+      <button onclick="closePricingPage(); renderPricingGrid();" class="text-xs font-bold bg-white dark:bg-zinc-900 px-3 py-1.5 rounded-xl border">رجوع</button>
+      <div class="bg-white dark:bg-zinc-900 rounded-2xl p-8 text-center text-xs text-zinc-500">تعذر تحميل بيانات الشيت</div>`;
+    return;
+  }
+
+  const tabsHtml = sheets.map((sh, i) => `
+    <button onclick="openExcelViewer('${escAttr(nodeId)}', ${i})" class="px-3 py-1.5 rounded-lg text-xs font-bold shrink-0 ${i === sheetIdx ? 'bg-emerald-600 text-white' : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300'}">${escHtml(sh.name)}</button>
   `).join('');
 
   page.innerHTML = `
@@ -980,7 +1157,7 @@ function openExcelViewer(nodeId, sheetIdx = 0) {
           <span id="xlZoomLbl" class="px-2 font-bold text-[11px]">${xlZoom}%</span>
           <button onclick="setXlZoom(15)" class="px-2.5 py-1.5 hover:bg-zinc-100 dark:hover:bg-zinc-800 font-bold">+</button>
         </div>
-        <button onclick="downloadOriginalExcel('${nodeId}')" title="تحميل الملف الأصلي" class="bg-emerald-600 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1">
+        <button onclick="downloadOriginalExcel('${escAttr(nodeId)}')" title="حفظ أو مشاركة الملف الأصلي" class="bg-emerald-600 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1">
           <i data-lucide="download" class="w-3.5 h-3.5"></i> الأصلي
         </button>
       </div>
@@ -989,28 +1166,33 @@ function openExcelViewer(nodeId, sheetIdx = 0) {
     <div class="bg-white dark:bg-zinc-900 rounded-2xl p-3 border border-zinc-200 dark:border-zinc-800 shadow-sm space-y-2.5">
       <div class="flex items-center justify-between gap-2">
         <div class="min-w-0">
-          <h2 class="text-sm font-extrabold font-display truncate">${node.emoji || '📗'} ${node.name}</h2>
-          <div class="text-[10px] text-zinc-400 truncate">${node.fileName || ''}</div>
+          <h2 class="text-sm font-extrabold font-display truncate">${escHtml(node.emoji || '📗')} ${escHtml(node.name)}</h2>
+          <div class="text-[10px] text-zinc-400 truncate">${escHtml(node.fileName || '')}</div>
         </div>
-        <div class="relative w-36 shrink-0">
+        <div class="relative w-40 shrink-0">
           <i data-lucide="search" class="w-3.5 h-3.5 text-zinc-400 absolute right-2.5 top-2"></i>
-          <input id="xlFilter" oninput="renderExcelTable()" placeholder="بحث في الشيت..." class="w-full pr-8 pl-2 py-1.5 text-xs bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-lg" />
+          <input id="xlFilter" oninput="debouncedRenderExcelTable()" placeholder="بحث في الشيت..." class="w-full pr-8 pl-2 py-1.5 text-xs bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-lg" />
         </div>
       </div>
 
-      <div class="flex gap-1.5 overflow-x-auto pb-1">${tabsHtml}</div>
-      <div id="xlMatchCount" class="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 hidden"></div>
-      <div id="xlTableWrap" class="overflow-auto max-h-[62vh] rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950"></div>
+      <div class="flex gap-1.5 overflow-x-auto pb-1 no-scrollbar">${tabsHtml}</div>
+      <div id="xlMatchBar" class="hidden flex items-center justify-between gap-2 text-[11px]">
+        <span id="xlMatchCount" class="font-bold text-emerald-700 dark:text-emerald-400"></span>
+        <button id="xlMatchesToggle" onclick="toggleXlMatchesOnly()" class="px-2 py-1 rounded-lg bg-zinc-100 dark:bg-zinc-800 font-bold text-zinc-700 dark:text-zinc-300"></button>
+      </div>
+      <div id="xlTableWrap" class="overflow-auto max-h-[58vh] rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950"></div>
+      <div id="xlPager" class="hidden flex items-center justify-between text-xs pt-1"></div>
     </div>`;
-  lucide.createIcons();
+  renderLucide(page);
   renderExcelTable();
 }
 
 function renderExcelTable() {
-  const node = appData.pricingNodes.find(n => n.id === activeExcelNodeId);
-  if (!node) return;
-  const sheet = node.sheets[activeExcelSheetIdx] || { rows: [], merges: [] };
-  const q = (document.getElementById('xlFilter').value || '').trim().toLowerCase();
+  const sheets = _loadedExcelCache.get(activeExcelNodeId);
+  if (!sheets) return;
+  const sheet = sheets[activeExcelSheetIdx] || { rows: [], merges: [] };
+  const filterEl = document.getElementById('xlFilter');
+  const q = normalizeAr(filterEl ? filterEl.value : '');
   const rows = sheet.rows || [];
   const merges = sheet.merges || [];
 
@@ -1019,52 +1201,92 @@ function renderExcelTable() {
     return;
   }
 
-  const maxCols = Math.max(1, ...rows.map(r => r.length));
-  // Build merge lookup maps
-  const mergeStart = {};
-  const mergeHidden = new Set();
-  merges.forEach(m => {
-    mergeStart[`${m.sr}_${m.sc}`] = { rs: m.er - m.sr + 1, cs: m.ec - m.sc + 1 };
-    for (let r = m.sr; r <= m.er; r++) {
-      for (let c = m.sc; c <= m.ec; c++) {
-        if (r !== m.sr || c !== m.sc) mergeHidden.add(`${r}_${c}`);
+  let maxCols = 1;
+  for (let i = 0; i < Math.min(rows.length, 300); i++) {
+    if (rows[i] && rows[i].length > maxCols) maxCols = rows[i].length;
+  }
+
+  // Filter row indices if searching and _xlMatchesOnly
+  let matchCellCount = 0;
+  let targetRowIndices = null;
+
+  if (q) {
+    targetRowIndices = [];
+    for (let r = 0; r < rows.length; r++) {
+      const row = rows[r] || [];
+      let rowMatched = false;
+      for (let c = 0; c < row.length; c++) {
+        const val = row[c] !== undefined && row[c] !== null ? String(row[c]) : '';
+        if (val && normalizeAr(val).includes(q)) {
+          matchCellCount++;
+          rowMatched = true;
+        }
+      }
+      if (rowMatched || (!_xlMatchesOnly) || r === 0) {
+        targetRowIndices.push(r);
       }
     }
-  });
+  }
 
-  let matchCount = 0;
-  let headHtml = `<tr><th class="sticky top-0 right-0 z-20 bg-zinc-200 dark:bg-zinc-800 text-zinc-500 p-1.5 border border-zinc-300 dark:border-zinc-700 w-8 text-center">#</th>`;
+  const totalDisplayRows = targetRowIndices ? targetRowIndices.length : rows.length;
+  const totalPages = Math.max(1, Math.ceil(totalDisplayRows / _xlPageSize));
+  if (_xlPage >= totalPages) _xlPage = totalPages - 1;
+
+  const startPos = _xlPage * _xlPageSize;
+  const endPos = Math.min(totalDisplayRows, startPos + _xlPageSize);
+  const canUseMerges = !q && merges.length > 0;
+
+  const mergeStart = {};
+  const mergeHidden = new Set();
+  if (canUseMerges) {
+    merges.forEach(m => {
+      if (m.er >= startPos && m.sr < endPos) {
+        mergeStart[`${m.sr}_${m.sc}`] = { rs: m.er - m.sr + 1, cs: m.ec - m.sc + 1 };
+        for (let r = m.sr; r <= m.er; r++) {
+          for (let c = m.sc; c <= m.ec; c++) {
+            if (r !== m.sr || c !== m.sc) mergeHidden.add(`${r}_${c}`);
+          }
+        }
+      }
+    });
+  }
+
+  let headHtml = `<tr><th class="sticky top-0 right-0 z-20 bg-zinc-200 dark:bg-zinc-800 text-zinc-500 p-1.5 border border-zinc-300 dark:border-zinc-700 w-9 text-center">#</th>`;
   for (let c = 0; c < maxCols; c++) {
     headHtml += `<th class="sticky top-0 z-10 bg-zinc-200 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 p-1.5 border border-zinc-300 dark:border-zinc-700 text-center font-bold">${colIndexToLetter(c)}</th>`;
   }
   headHtml += `</tr>`;
 
   let bodyHtml = '';
-  for (let r = 0; r < rows.length; r++) {
+  for (let pos = startPos; pos < endPos; pos++) {
+    const r = targetRowIndices ? targetRowIndices[pos] : pos;
     const row = rows[r] || [];
+    const colCount = Math.max(maxCols, row.length);
     let rowCells = `<td class="sticky right-0 z-10 bg-zinc-100 dark:bg-zinc-900 text-zinc-500 font-bold text-center p-1.5 border border-zinc-300 dark:border-zinc-700">${r + 1}</td>`;
-    for (let c = 0; c < maxCols; c++) {
+    for (let c = 0; c < colCount; c++) {
       const key = `${r}_${c}`;
-      if (mergeHidden.has(key)) continue;
-      const span = mergeStart[key];
+      if (canUseMerges && mergeHidden.has(key)) continue;
+      const span = canUseMerges ? mergeStart[key] : null;
       const val = row[c] !== undefined && row[c] !== null ? String(row[c]) : '';
-      const isMatch = q && val.toLowerCase().includes(q);
-      if (isMatch) matchCount++;
+      const isMatch = q && val && normalizeAr(val).includes(q);
       const attrs = (span ? ` rowspan="${span.rs}" colspan="${span.cs}"` : '');
       const cls = isMatch
         ? 'bg-amber-200 dark:bg-amber-700 text-black dark:text-white font-extrabold'
         : (r === 0 ? 'bg-zinc-50 dark:bg-zinc-900/80 font-bold' : '');
-      rowCells += `<td${attrs} class="p-1.5 border border-zinc-200 dark:border-zinc-800 whitespace-nowrap ${cls}">${val}</td>`;
+      rowCells += `<td${attrs} class="p-1.5 border border-zinc-200 dark:border-zinc-800 whitespace-nowrap ${cls}">${escHtml(val)}</td>`;
     }
     bodyHtml += `<tr>${rowCells}</tr>`;
   }
 
+  const matchBar = document.getElementById('xlMatchBar');
   const mcEl = document.getElementById('xlMatchCount');
+  const tgEl = document.getElementById('xlMatchesToggle');
   if (q) {
-    mcEl.textContent = `تم العثور على ${matchCount} خلية مطابقة للبحث «${q}»`;
-    mcEl.classList.remove('hidden');
+    matchBar.classList.remove('hidden');
+    mcEl.textContent = `تم العثور على ${fmt(matchCellCount)} خلية مطابقة`;
+    tgEl.textContent = _xlMatchesOnly ? 'عرض كل الصفوف' : 'صفوف المطابقة فقط';
   } else {
-    mcEl.classList.add('hidden');
+    matchBar.classList.add('hidden');
   }
 
   document.getElementById('xlTableWrap').innerHTML = `
@@ -1072,4 +1294,15 @@ function renderExcelTable() {
       <thead>${headHtml}</thead>
       <tbody>${bodyHtml}</tbody>
     </table>`;
+
+  const pager = document.getElementById('xlPager');
+  if (totalPages > 1) {
+    pager.classList.remove('hidden');
+    pager.innerHTML = `
+      <button onclick="stepXlPage(-1)" ${_xlPage <= 0 ? 'disabled' : ''} class="px-3 py-1.5 rounded-xl bg-zinc-100 dark:bg-zinc-800 font-bold disabled:opacity-40">السابق</button>
+      <span class="text-zinc-500 font-bold">صفحة ${_xlPage + 1} من ${totalPages} (${fmt(totalDisplayRows)} صف)</span>
+      <button onclick="stepXlPage(1)" ${_xlPage >= totalPages - 1 ? 'disabled' : ''} class="px-3 py-1.5 rounded-xl bg-zinc-100 dark:bg-zinc-800 font-bold disabled:opacity-40">التالي</button>`;
+  } else {
+    pager.classList.add('hidden');
+  }
 }

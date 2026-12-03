@@ -1,23 +1,19 @@
-# Elfarouk Egypt — تطبيق المبيعات والمشاريع (v2)
+# Elfarouk Egypt — تطبيق المبيعات والمشاريع (v4)
 
-## هيكل المشروع المعياري (سهل التعديل في VSCode):
-- `www/index.html` — هيكل الواجهة الرئيسي
-- `www/css/app.css` — التنسيقات والدارك/لايت مود
+## المزايا الأساسية والتخزين المستقل
+- **تخزين مستقل تماماً عن التطبيق**: تُحفظ السجلات في `Documents/ElfaroukEgypt/records/` والصور والفيديوهات والصوتيات والملفات في `Documents/ElfaroukEgypt/media/` وشيتات الإكسيل في `Documents/ElfaroukEgypt/excel/` (مع دعم اختيار مجلد خارجي مخصص via SAF أو File System Access).
+- **عدم ضياع البيانات أو الكتابة عليها**: عند حذف التطبيق وإعادة تثبيته يقرأ البيانات الموجودة تلقائياً **بدون الكتابة عليها** أو استبدالها بالبيانات الافتراضية.
+- **الفيديوهات والبيانات الكبيرة**: تصوير فيديو بالكاميرا مباشرة أو استيراد فيديوهات كبيرة بتمرير مباشر للملفات (Streaming) بدون استهلاك الذاكرة، مع استخراج مصغرات تلقائية، ومشغل فيديو متطور يدعم التقديم/التأخير الفوري والسرعات، وترقيم الصفحات في قوائم العملاء والأعمال والكتالوج وشيتات الإكسيل الضخمة.
+
+## هيكل المشروع
+- `android-native/` — البلجن الأصلي للأندرويد (`ElfaroukNativePlugin.java`, `LocalMediaServer.java`, `MainActivity.java`) وإعدادات `FileProvider` و `network_security_config`
+- `scripts/patch-android-manifest.py` — تجهيز `AndroidManifest.xml` تلقائياً أثناء البناء
+- `www/index.html` و `www/css/app.css` — الواجهة الرئيسية والتنسيقات
+- `www/js/utils.js` — أدوات مساعدة آمنة (تنظيف النصوص والأرقام والروابط)
 - `www/js/data.js` — البيانات الافتراضية وقوالب المواصفات وخريطة مناطق مصر
-- `www/js/storage.js` — الحفظ الدائم في `Documents/ElfaroukEgypt/db.json` + التصدير والاستيراد (دمج/استبدال)
-- `www/js/nav.js` — دعم زر الرجوع في أندرويد (Back Button Stack)
-- `www/js/media.js` — ضغط الصور، تخزين الفيديو في IndexedDB، مشغّل الفيديو الحديث، والمشاركة
-- `www/js/products.js` — كتالوج المنتجات
-- `www/js/materials.js` — الماتيريالز (بالكيلو / بالمتر² / بالمتر الطولي / بالوحدة)
-- `www/js/pricing.js` — التسعير العام، المخصص المرن، وعارض الإكسيل
-- `www/js/clients.js` — إدارة العملاء والمتابعة
-- `www/js/portfolio.js` — سابقة الأعمال والبحث الجغرافي الذكي
-- `www/js/app.js` — تهيئة التطبيق والتبويبات
-
-## التحديث والرفع على GitHub لبناء الـ APK:
-فك ضغط `elfarouk-egypt-v2.zip` جوه مجلد الريبو `elfarouk/` ثم نفّذ:
-```bash
-git add .
-git commit -m "v2 modular offline architecture + persistent storage + back button + linear meter"
-git push
-```
+- `www/js/storage.js` — محرك التخزين المستقل غير القابل للاستبدال والتصدير/الاستيراد
+- `www/js/media.js` — التصوير المباشر، استيراد الفيديو، المصغرات، المشغل والمشاركة
+- `www/js/nav.js` و `www/js/app.js` — التنقل وزر الرجوع وتهيئة التطبيق
+- `www/js/products.js` و `www/js/materials.js` — الكتالوج والخامات
+- `www/js/pricing.js` — التسعير العام، المخصص، وعارض الإكسيل السريع
+- `www/js/clients.js` و `www/js/portfolio.js` — إدارة العملاء وسابقة الأعمال والبحث الجغرافي الذكي

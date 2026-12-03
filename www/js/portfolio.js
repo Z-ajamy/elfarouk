@@ -1,21 +1,35 @@
 // Elfarouk Egypt — Portfolio & Offline Egypt Geo-Search Module
-function normalizeAr(str) {
-  return String(str || '').trim().toLowerCase()
-    .replace(/[أإآ]/g, 'ا')
-    .replace(/ة/g, 'ه')
-    .replace(/ى/g, 'ي')
-    .replace(/\s+/g, ' ');
-}
+let _portfolioLimit = 30;
+
+const debouncedRenderPortfolio = debounce(() => {
+  _portfolioLimit = 30;
+  renderPortfolio();
+}, 120);
 
 function findEgyptZone(text) {
   const nq = normalizeAr(text);
   if (!nq) return null;
-  // Exact or alias match
+  let bestZone = null;
+  let bestScore = 0;
+
   for (const z of EGYPT_GEO_ZONES) {
-    const names = [z.name, ...(z.aliases || [])].map(normalizeAr);
-    if (names.some(nm => nq === nm || nq.includes(nm) || nm.includes(nq))) return z;
+    const names = [z.name, ...(z.aliases || [])].map(normalizeAr).filter(Boolean);
+    let score = 0;
+    for (const nm of names) {
+      if (nq === nm) {
+        score = Math.max(score, 100);
+      } else if (nm.length >= 3 && nq.includes(nm)) {
+        score = Math.max(score, 60 + nm.length);
+      } else if (nq.length >= 3 && nm.includes(nq)) {
+        score = Math.max(score, 25 + nq.length);
+      }
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestZone = z;
+    }
   }
-  return null;
+  return bestZone;
 }
 
 function haversineKm(lat1, lng1, lat2, lng2) {
@@ -32,30 +46,43 @@ function closePortfolioPage() {
 }
 
 function quickLoc(val) {
-  document.getElementById('locSearch').value = val;
+  const el = document.getElementById('locSearch');
+  if (el) el.value = val;
+  _portfolioLimit = 30;
+  renderPortfolio();
+}
+
+function loadMorePortfolio() {
+  _portfolioLimit += 30;
   renderPortfolio();
 }
 
 function renderPortfolio() {
-  const rawQ = (document.getElementById('locSearch').value || '').trim();
+  const searchEl = document.getElementById('locSearch');
+  const rawQ = (searchEl ? searchEl.value : '').trim();
   const nq = normalizeAr(rawQ);
   const container = document.getElementById('portfolioResults');
 
-  const allSorted = [...appData.portfolio].sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+  const allSorted = [...(appData.portfolio || [])].sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
 
   if (!nq) {
-    container.innerHTML = allSorted.map(w => renderPortfolioCard(w, null)).join('') || '<div class="text-center text-xs text-zinc-400 py-10">لا توجد أعمال سابقة بعد</div>';
-    lucide.createIcons();
+    const visible = allSorted.slice(0, _portfolioLimit);
+    const rem = allSorted.length - visible.length;
+    let html = visible.map(w => renderPortfolioCard(w, null)).join('') || '<div class="text-center text-xs text-zinc-400 py-10 bg-white dark:bg-zinc-900 rounded-2xl border border-dashed border-zinc-300 dark:border-zinc-700">لا توجد أعمال سابقة بعد</div>';
+    if (rem > 0) {
+      html += `<button onclick="loadMorePortfolio()" class="w-full py-2.5 rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-xs font-extrabold text-red-600">عرض المزيد (متبقي ${rem} مشروع)</button>`;
+    }
+    container.innerHTML = html;
+    renderLucide(container);
+    hydrateAllVisibleThumbs(container);
     return;
   }
 
-  // 1. Direct text matches (same area, address, client, title)
   const directMatches = allSorted.filter(w => {
     const hay = normalizeAr(`${w.area} ${w.address} ${w.title} ${w.client} ${w.model || ''}`);
     return hay.includes(nq);
   });
 
-  // 2. Smart Geo Proximity Matches (Haversine distance in km!)
   const queryZone = findEgyptZone(rawQ);
   let nearbyList = [];
   if (queryZone) {
@@ -63,51 +90,64 @@ function renderPortfolio() {
     nearbyList = allSorted
       .filter(w => !directIds.has(w.id))
       .map(w => {
-        const wZone = findEgyptZone(w.area + ' ' + w.address);
+        const wZone = findEgyptZone(`${w.area || ''} ${w.address || ''}`);
         if (!wZone) return null;
         const dist = haversineKm(queryZone.lat, queryZone.lng, wZone.lat, wZone.lng);
         return { project: w, distKm: dist, zoneName: wZone.name };
       })
-      .filter(x => x && x.distKm <= 55) // within 55 km radius
+      .filter(x => x && x.distKm <= 55)
       .sort((a, b) => a.distKm - b.distKm);
   }
 
   let html = '';
 
   if (directMatches.length) {
-    html += `<div class="text-xs font-extrabold text-emerald-700 dark:text-emerald-400 px-1">نتائج مباشرة في «${rawQ}» (${directMatches.length}):</div>`;
-    html += directMatches.map(w => renderPortfolioCard(w, null)).join('');
+    html += `<div class="text-xs font-extrabold text-emerald-700 dark:text-emerald-400 px-1">نتائج مباشرة في «${escHtml(rawQ)}» (${directMatches.length}):</div>`;
+    html += directMatches.slice(0, _portfolioLimit).map(w => renderPortfolioCard(w, null)).join('');
   }
 
   if (nearbyList.length) {
     const lbl = directMatches.length ? `مناطق مجاورة لـ «${rawQ}»` : `لا توجد أعمال في «${rawQ}» — الأقرب جغرافياً`;
-    html += `<div class="text-xs font-bold text-zinc-500 dark:text-zinc-400 pt-1 px-1">${lbl}</div>`;
-    html += nearbyList.map(n => renderPortfolioCard(n.project, n.distKm)).join('');
+    html += `<div class="text-xs font-bold text-zinc-500 dark:text-zinc-400 pt-1 px-1">${escHtml(lbl)}</div>`;
+    html += nearbyList.slice(0, _portfolioLimit).map(n => renderPortfolioCard(n.project, n.distKm)).join('');
   }
 
   if (!directMatches.length && !nearbyList.length) {
-    html = `<div class="text-center py-10 bg-white dark:bg-zinc-900 rounded-2xl border border-dashed border-zinc-300 dark:border-zinc-700 text-xs text-zinc-400">لا توجد نتائج لـ «${rawQ}»</div>`;
+    html = `<div class="text-center py-10 bg-white dark:bg-zinc-900 rounded-2xl border border-dashed border-zinc-300 dark:border-zinc-700 text-xs text-zinc-400">لا توجد نتائج لـ «${escHtml(rawQ)}»</div>`;
   }
 
   container.innerHTML = html;
-  lucide.createIcons();
+  renderLucide(container);
+  hydrateAllVisibleThumbs(container);
 }
 
 function renderPortfolioCard(w, distKm) {
   const media = w.media || [];
-  const hero = media.length ? (getSortedMedia(w).find(m => m.kind === 'image') || null) : null;
+  const heroInfo = getHeroMediaInfo(w);
+  const hero = heroInfo.item;
+  const inlineSrc = hero ? (hero.thumbUrl || (hero.kind === 'image' ? hero.dataUrl : '') || '') : '';
+  const encodedThumb = (hero && !inlineSrc && (hero.thumbPath || hero.thumbBlobKey || hero.filePath || hero.blobKey))
+    ? encodeURIComponent(JSON.stringify({
+        kind: hero.kind, filePath: hero.filePath || '', thumbPath: hero.thumbPath || '',
+        blobKey: hero.blobKey || '', thumbBlobKey: hero.thumbBlobKey || ''
+      }))
+    : '';
+
   return `
-    <div onclick="openPortfolioDetail('${w.id}')" class="tile-card bg-white dark:bg-zinc-900 rounded-2xl p-3 border border-zinc-200 dark:border-zinc-800 shadow-[0_2px_8px_rgba(0,0,0,0.03)] hover:border-red-500 cursor-pointer flex items-start gap-3">
-      <div class="w-16 h-16 rounded-xl bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 overflow-hidden flex items-center justify-center shrink-0">
-        ${hero ? `<img src="${hero.thumbUrl || hero.dataUrl}" class="w-full h-full object-cover" />` : `<i data-lucide="map-pinned" class="w-6 h-6 text-red-600"></i>`}
+    <div onclick="openPortfolioDetail('${escAttr(w.id)}')" class="tile-card bg-white dark:bg-zinc-900 rounded-2xl p-3 border border-zinc-200 dark:border-zinc-800 shadow-[0_2px_8px_rgba(0,0,0,0.03)] hover:border-red-500 cursor-pointer flex items-start gap-3">
+      <div class="w-16 h-16 rounded-xl bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 overflow-hidden flex items-center justify-center shrink-0 relative">
+        ${(inlineSrc || encodedThumb)
+          ? `<img ${inlineSrc ? `src="${escAttr(inlineSrc)}"` : ''} ${encodedThumb ? `data-media-json="${encodedThumb}"` : ''} loading="lazy" class="w-full h-full object-cover ${inlineSrc ? '' : 'opacity-0'} transition-opacity" />
+             ${hero && hero.kind === 'video' ? `<span class="absolute inset-0 flex items-center justify-center bg-black/30"><i data-lucide="play" class="w-5 h-5 text-white fill-white"></i></span>` : ''}`
+          : `<i data-lucide="map-pinned" class="w-6 h-6 text-red-600"></i>`}
       </div>
       <div class="flex-1 min-w-0 space-y-1">
         <div class="flex items-start justify-between gap-1.5">
-          <div class="text-sm font-extrabold font-display truncate">${w.title}</div>
+          <div class="text-sm font-extrabold font-display truncate">${escHtml(w.title)}</div>
           ${distKm !== null ? `<span class="shrink-0 text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300">~${Math.max(1, Math.round(distKm))} كم</span>` : ''}
         </div>
-        <div class="text-xs text-red-600 dark:text-red-400 font-bold truncate">${w.area} — ${w.address || ''}</div>
-        <div class="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">العميل/المكان: ${w.client || '—'} • ${w.date || ''} • ${media.length} صورة/فيديو</div>
+        <div class="text-xs text-red-600 dark:text-red-400 font-bold truncate">${escHtml(w.area)}${w.address ? ` — ${escHtml(w.address)}` : ''}</div>
+        <div class="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">العميل/المكان: ${escHtml(w.client || '—')} • ${escHtml(w.date || '')} • ${media.length} ملف</div>
       </div>
     </div>`;
 }
@@ -121,19 +161,24 @@ function openPortfolioDetail(wid) {
   const page = document.getElementById('portfolioPageView');
   page.classList.remove('hidden');
 
-  const sortedMedia = getSortedMedia(w);
-  const hero = sortedMedia.find(m => m.kind === 'image') || null;
+  const heroInfo = getHeroMediaInfo(w);
+  const hero = heroInfo.item;
+  const heroIdx = heroInfo.sortedIndex;
+  const mapsHref = safeExternalUrl(w.mapsUrl);
 
-  const mediaHtml = sortedMedia.map((m, sortedPos) => `
-    <div onclick="openLightbox('${w.id}', ${sortedPos}, 'portfolio')" class="relative aspect-square rounded-xl overflow-hidden border ${m.starred ? 'border-amber-400 ring-2 ring-amber-400/50' : 'border-zinc-200 dark:border-zinc-700'} bg-black cursor-pointer group">
-      ${m.kind === 'video'
-        ? `<div class="w-full h-full flex flex-col items-center justify-center bg-zinc-900 text-white gap-1"><i data-lucide="play-circle" class="w-9 h-9 text-red-500"></i><span class="text-[10px] text-zinc-300">فيديو</span></div>`
-        : `<img src="${m.thumbUrl || m.dataUrl}" class="w-full h-full object-cover group-hover:scale-105 transition duration-300" />`}
-      <button onclick="event.stopPropagation(); togglePortfolioMediaStar('${w.id}', ${m._origIdx})" title="تثبيت في الأعلى"
-        class="absolute top-1.5 right-1.5 p-1 rounded-full bg-black/60 hover:bg-black/85">
-        <i data-lucide="star" class="w-3 h-3 ${m.starred ? 'fill-amber-400 text-amber-400' : 'text-white/80'}"></i>
-      </button>
-    </div>`).join('');
+  const mediaHtml = renderMediaGridHtml(w, 'portfolio', w.id, `
+    <button onclick="openMediaCaptureModal('portfolio', '${escAttr(w.id)}')" class="col-span-3 py-10 bg-white dark:bg-zinc-900 rounded-2xl border border-dashed border-zinc-300 dark:border-zinc-700 flex flex-col items-center justify-center gap-1.5 text-zinc-400 hover:border-red-500">
+      <i data-lucide="image-plus" class="w-7 h-7"></i>
+      <span class="text-xs font-bold">اضغط لالتقاط صورة / تصوير فيديو / اختيار من المعرض</span>
+    </button>`);
+
+  const heroInlineSrc = hero ? (hero.thumbUrl || (hero.kind === 'image' ? hero.dataUrl : '') || '') : '';
+  const heroMetaJson = (hero && !heroInlineSrc && (hero.thumbPath || hero.thumbBlobKey || hero.filePath || hero.blobKey))
+    ? encodeURIComponent(JSON.stringify({
+        kind: hero.kind, filePath: hero.filePath || '', thumbPath: hero.thumbPath || '',
+        blobKey: hero.blobKey || '', thumbBlobKey: hero.thumbBlobKey || ''
+      }))
+    : '';
 
   page.innerHTML = `
     <div class="flex items-center justify-between gap-2">
@@ -141,49 +186,48 @@ function openPortfolioDetail(wid) {
         <i data-lucide="arrow-right" class="w-4 h-4"></i> رجوع
       </button>
       <div class="flex items-center gap-1.5">
-        <button onclick="openPortfolioCaptureModal('${w.id}')" class="bg-zinc-900 dark:bg-zinc-800 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1">
+        <button onclick="openMediaCaptureModal('portfolio', '${escAttr(w.id)}')" class="bg-zinc-900 dark:bg-zinc-800 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1">
           <i data-lucide="camera" class="w-3.5 h-3.5"></i> صور/فيديو
         </button>
-        <button onclick="sharePortfolioToClient('${w.id}', 0)" class="bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1">
+        <button onclick="sharePortfolioToClient('${escAttr(w.id)}', ${heroIdx >= 0 ? heroIdx : 0})" class="bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1">
           <i data-lucide="share-2" class="w-3.5 h-3.5"></i> مشاركة
         </button>
       </div>
     </div>
 
-    <!-- Project Header Card -->
     <div class="bg-white dark:bg-zinc-900 rounded-2xl p-3.5 border border-zinc-200 dark:border-zinc-800 shadow-sm flex items-start gap-3">
-      <div onclick="${hero ? `openLightbox('${w.id}', 0, 'portfolio')` : ''}" class="w-20 h-20 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 flex items-center justify-center overflow-hidden shrink-0 ${hero ? 'cursor-pointer' : ''}">
-        ${hero ? `<img src="${hero.thumbUrl || hero.dataUrl}" class="w-full h-full object-cover" />` : `<i data-lucide="map-pinned" class="w-8 h-8 text-red-600"></i>`}
+      <div onclick="${hero ? `openLightbox('${escAttr(w.id)}', ${heroIdx}, 'portfolio')` : ''}" class="w-20 h-20 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 flex items-center justify-center overflow-hidden shrink-0 ${hero ? 'cursor-pointer' : ''} relative">
+        ${hero && (heroInlineSrc || heroMetaJson)
+          ? `<img ${heroInlineSrc ? `src="${escAttr(heroInlineSrc)}"` : ''} ${heroMetaJson ? `data-media-json="${heroMetaJson}"` : ''} class="w-full h-full object-cover ${heroInlineSrc ? '' : 'opacity-0'}" />
+             ${hero.kind === 'video' ? `<span class="absolute inset-0 flex items-center justify-center bg-black/30"><i data-lucide="play" class="w-6 h-6 text-white fill-white"></i></span>` : ''}`
+          : `<i data-lucide="map-pinned" class="w-8 h-8 text-red-600"></i>`}
       </div>
       <div class="flex-1 min-w-0 space-y-1">
-        <h2 class="text-base font-extrabold font-display leading-snug">${w.title}</h2>
-        <div class="text-xs font-bold text-red-600 dark:text-red-400">${w.area} — ${w.address || ''}</div>
-        <div class="text-[11px] text-zinc-500 dark:text-zinc-400">العميل/المكان: <strong>${w.client || '—'}</strong> • ${w.date || ''}</div>
-        ${w.mapsUrl ? `<a href="${w.mapsUrl}" target="_blank" class="inline-flex items-center gap-1 text-[11px] font-bold text-blue-600 dark:text-blue-400 underline"><i data-lucide="external-link" class="w-3 h-3"></i> فتح الموقع على الخريطة</a>` : ''}
+        <h2 class="text-base font-extrabold font-display leading-snug">${escHtml(w.title)}</h2>
+        <div class="text-xs font-bold text-red-600 dark:text-red-400">${escHtml(w.area)}${w.address ? ` — ${escHtml(w.address)}` : ''}</div>
+        <div class="text-[11px] text-zinc-500 dark:text-zinc-400">العميل/المكان: <strong>${escHtml(w.client || '—')}</strong> • ${escHtml(w.date || '')}</div>
+        ${mapsHref ? `<a href="${escAttr(mapsHref)}" target="_blank" class="inline-flex items-center gap-1 text-[11px] font-bold text-blue-600 dark:text-blue-400 underline"><i data-lucide="external-link" class="w-3 h-3"></i> فتح الموقع على الخريطة</a>` : ''}
       </div>
-      <button onclick="openEditProjectModal('${w.id}')" title="تعديل المشروع" class="p-2 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 hover:bg-red-50 hover:text-red-600 shrink-0">
+      <button onclick="openEditProjectModal('${escAttr(w.id)}')" title="تعديل المشروع" class="p-2 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 hover:bg-red-50 hover:text-red-600 shrink-0">
         <i data-lucide="settings" class="w-4 h-4"></i>
       </button>
     </div>
 
-    <!-- Specs Strip -->
     <div class="bg-white dark:bg-zinc-900 rounded-2xl p-3 border border-zinc-200 dark:border-zinc-800 grid grid-cols-2 gap-2 text-xs">
-      <div class="bg-zinc-50 dark:bg-zinc-800/70 p-2 rounded-xl"><div class="text-[10px] text-zinc-400">الموديل</div><div class="font-bold mt-0.5">${w.model || '—'}</div></div>
-      <div class="bg-zinc-50 dark:bg-zinc-800/70 p-2 rounded-xl"><div class="text-[10px] text-zinc-400">المساحة</div><div class="font-bold mt-0.5">${w.projectArea || '—'}</div></div>
-      ${w.notes ? `<div class="col-span-2 bg-zinc-50 dark:bg-zinc-800/70 p-2 rounded-xl text-zinc-600 dark:text-zinc-300">${w.notes}</div>` : ''}
+      <div class="bg-zinc-50 dark:bg-zinc-800/70 p-2 rounded-xl"><div class="text-[10px] text-zinc-400">الموديل</div><div class="font-bold mt-0.5">${escHtml(w.model || '—')}</div></div>
+      <div class="bg-zinc-50 dark:bg-zinc-800/70 p-2 rounded-xl"><div class="text-[10px] text-zinc-400">المساحة</div><div class="font-bold mt-0.5">${escHtml(w.projectArea || '—')}</div></div>
+      ${w.notes ? `<div class="col-span-2 bg-zinc-50 dark:bg-zinc-800/70 p-2 rounded-xl text-zinc-600 dark:text-zinc-300 whitespace-pre-wrap">${escHtml(w.notes)}</div>` : ''}
     </div>
 
-    <!-- Optional Public Catalog Product Link (Client-Safe!) -->
     ${w.productId && appData.nodes.find(n => n.id === w.productId) ? (() => {
       const pr = appData.nodes.find(n => n.id === w.productId);
-      return `<button onclick="openTab('products'); openProductDetail('${pr.id}');" class="w-full bg-white dark:bg-zinc-900 rounded-2xl px-3.5 py-2.5 border border-zinc-200 dark:border-zinc-800 flex items-center justify-between text-xs font-bold hover:border-red-500">
-        <span class="flex items-center gap-2"><span class="text-base">${pr.emoji || '📦'}</span> المنتج في الكتالوج: <strong class="text-red-600 dark:text-red-400">${pr.name}</strong></span>
+      return `<button onclick="openTab('products'); openProductDetail('${escAttr(pr.id)}');" class="w-full bg-white dark:bg-zinc-900 rounded-2xl px-3.5 py-2.5 border border-zinc-200 dark:border-zinc-800 flex items-center justify-between text-xs font-bold hover:border-red-500">
+        <span class="flex items-center gap-2"><span class="text-base">${escHtml(pr.emoji || '📦')}</span> المنتج في الكتالوج: <strong class="text-red-600 dark:text-red-400">${escHtml(pr.name)}</strong></span>
         <i data-lucide="chevron-left" class="w-4 h-4 text-zinc-400"></i>
       </button>`;
     })() : ''}
 
-    <!-- Hidden Seller-Only Accordion: Executed Price + Linked Client + Linked Pricing Sheet -->
-    <details class="bg-white dark:bg-zinc-900 rounded-2xl border border-zinc-200 dark:border-zinc-800 shadow-xs overflow-hidden group">
+    <details class="bg-white dark:bg-zinc-900 rounded-2xl border border-zinc-200 dark:border-zinc-800 shadow-sm overflow-hidden group">
       <summary class="px-4 py-3 flex items-center justify-between cursor-pointer select-none font-bold text-xs font-display text-zinc-700 dark:text-zinc-300">
         <span>التفاصيل المالية والروابط</span>
         <i data-lucide="chevron-down" class="w-4 h-4 text-zinc-500 transition-transform group-open:rotate-180"></i>
@@ -191,81 +235,25 @@ function openPortfolioDetail(wid) {
       <div class="px-4 pb-3.5 pt-2.5 border-t border-zinc-100 dark:border-zinc-800 space-y-2.5 text-xs">
         <div class="flex items-center justify-between">
           <span class="text-zinc-500">السعر المنفذ به:</span>
-          <strong class="text-sm font-extrabold text-red-600 dark:text-red-400">${w.price || 'غير مسجل'}</strong>
+          <strong class="text-sm font-extrabold text-red-600 dark:text-red-400">${escHtml(w.price || 'غير مسجل')}</strong>
         </div>
         <div class="flex flex-wrap gap-1.5 pt-1">
-          ${w.clientId && appData.clients.find(x => x.id === w.clientId) ? `<button onclick="openTab('clients'); openClient('${w.clientId}');" class="bg-zinc-900 dark:bg-zinc-800 text-white px-2.5 py-1.5 rounded-xl font-bold flex items-center gap-1"><i data-lucide="user" class="w-3.5 h-3.5"></i> بروفايل العميل</button>` : ''}
-          ${w.pricingId && appData.pricingNodes.find(x => x.id === w.pricingId) ? `<button onclick="openTab('calculator'); openCustomBuilder('${w.pricingId}');" class="bg-red-600 text-white px-2.5 py-1.5 rounded-xl font-bold flex items-center gap-1"><i data-lucide="calculator" class="w-3.5 h-3.5"></i> عرض السعر المخصص</button>` : ''}
+          ${w.clientId && appData.clients.find(x => x.id === w.clientId) ? `<button onclick="openTab('clients'); openClient('${escAttr(w.clientId)}');" class="bg-zinc-900 dark:bg-zinc-800 text-white px-2.5 py-1.5 rounded-xl font-bold flex items-center gap-1"><i data-lucide="user" class="w-3.5 h-3.5"></i> بروفايل العميل</button>` : ''}
+          ${w.pricingId && appData.pricingNodes.find(x => x.id === w.pricingId) ? `<button onclick="openTab('calculator'); openCustomBuilder('${escAttr(w.pricingId)}');" class="bg-red-600 text-white px-2.5 py-1.5 rounded-xl font-bold flex items-center gap-1"><i data-lucide="calculator" class="w-3.5 h-3.5"></i> عرض السعر المخصص</button>` : ''}
         </div>
       </div>
     </details>
 
-    <!-- 3-Column Photo & Video Gallery -->
     <div class="grid grid-cols-3 gap-2">
-      ${mediaHtml || `
-        <button onclick="openPortfolioCaptureModal('${w.id}')" class="col-span-3 py-10 bg-white dark:bg-zinc-900 rounded-2xl border border-dashed border-zinc-300 dark:border-zinc-700 flex flex-col items-center justify-center gap-1.5 text-zinc-400 hover:border-red-500">
-          <i data-lucide="image-plus" class="w-7 h-7"></i>
-          <span class="text-xs font-bold">اضغط لإضافة صور أو فيديوهات لهذا المشروع</span>
-        </button>`}
+      ${mediaHtml}
     </div>`;
-  lucide.createIcons();
+  renderLucide(page);
+  hydrateAllVisibleThumbs(page);
 }
 
-function togglePortfolioMediaStar(wid, origIdx) {
-  const w = appData.portfolio.find(x => x.id === wid);
-  if (!w || !w.media || !w.media[origIdx]) return;
-  w.media[origIdx].starred = !w.media[origIdx].starred;
-  saveData(); openPortfolioDetail(wid);
-  showToast(w.media[origIdx].starred ? 'تم تثبيت الصورة في الأعلى' : 'تم إلغاء التثبيت');
-}
-
-function openPortfolioCaptureModal(wid) {
-  document.getElementById('modalTitle').textContent = 'إضافة صور أو فيديو لسابقة الأعمال';
-  document.getElementById('modalBody').innerHTML = `
-    <div class="grid grid-cols-1 gap-2.5 text-xs">
-      <label class="w-full py-3 px-4 rounded-2xl bg-red-600 text-white font-extrabold flex items-center justify-center gap-2 cursor-pointer">
-        <i data-lucide="camera" class="w-4 h-4"></i> التقاط صورة الآن بالكاميرا
-        <input type="file" accept="image/*" capture="environment" onchange="closeModal(); attachPortfolioMedia('${wid}', event)" class="hidden" />
-      </label>
-      <label class="w-full py-3 px-4 rounded-2xl bg-zinc-900 dark:bg-zinc-800 text-white font-bold flex items-center justify-center gap-2 cursor-pointer">
-        <i data-lucide="video" class="w-4 h-4 text-red-400"></i> تصوير فيديو الآن بالكاميرا
-        <input type="file" accept="video/*" capture="environment" onchange="closeModal(); attachPortfolioMedia('${wid}', event)" class="hidden" />
-      </label>
-      <label class="w-full py-3 px-4 rounded-2xl bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 font-bold flex items-center justify-center gap-2 cursor-pointer">
-        <i data-lucide="images" class="w-4 h-4 text-red-600"></i> اختيار صور/فيديو من المعرض
-        <input type="file" accept="image/*,video/*" multiple onchange="closeModal(); attachPortfolioMedia('${wid}', event)" class="hidden" />
-      </label>
-    </div>`;
-  document.getElementById('modal').classList.remove('hidden');
-  lucide.createIcons();
-}
-
-async function attachPortfolioMedia(wid, ev) {
-  const files = Array.from(ev.target.files || []);
-  const w = appData.portfolio.find(x => x.id === wid);
-  if (!files.length || !w) return;
-  w.media = w.media || [];
-  for (const file of files) {
-    if (file.type.startsWith('video')) {
-      const blobKey = 'vid_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
-      const ext = (file.name.split('.').pop() || 'mp4').toLowerCase();
-      const saved = await saveMediaBinary(blobKey, file, ext);
-      w.media.push({ kind: 'video', name: file.name, blobKey: saved.blobKey, filePath: saved.filePath, dataUrl: '', thumbUrl: '' });
-    } else {
-      const thumbUrl = await compressImageFile(file, 320, 0.65);
-      const fullUrl = await compressImageFile(file, 1280, 0.80);
-      const blobKey = 'img_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
-      const saved = await saveMediaBinary(blobKey, await (await fetch(fullUrl)).blob(), 'jpg');
-      w.media.push({ kind: 'image', name: file.name, thumbUrl, blobKey: saved.blobKey, filePath: saved.filePath, dataUrl: '' });
-    }
-  }
-  saveData(); openPortfolioDetail(wid); showToast('تم حفظ الصور/الفيديوهات');
-}
-
-async function sharePortfolioToClient(wid, mediaIdx) {
+async function sharePortfolioToClient(wid, mediaIdx = 0) {
   const w = appData.portfolio.find(x => x.id === wid);
   if (!w) return;
-  // NEVER include executed price when sharing portfolio to a new client!
   let text = `*سابقة أعمال الفاروق إيجيبت (Elfarouk Egypt)*\n📌 *${w.title}*\n📍 المكان: ${w.client ? w.client + ' — ' : ''}${w.area}${w.address ? ' (' + w.address + ')' : ''}\n`;
   if (w.model) text += `🛠️ الموديل: ${w.model}${w.projectArea ? ' • المساحة: ' + w.projectArea : ''}\n`;
   if (w.notes) text += `${w.notes}\n`;
@@ -273,27 +261,16 @@ async function sharePortfolioToClient(wid, mediaIdx) {
 
   const sorted = getSortedMedia(w);
   const mediaItem = sorted[mediaIdx] || null;
-  if (navigator.share) {
-    try {
-      const payload = { title: w.title, text };
-      const file = await getMediaFileForShare(mediaItem);
-      if (file && navigator.canShare && navigator.canShare({ files: [file] })) payload.files = [file];
-      await navigator.share(payload);
-      return;
-    } catch (e) { if (e.name === 'AbortError') return; }
-  }
-  try { await navigator.clipboard.writeText(text); } catch (e) {}
-  showToast('تم نسخ تفاصيل العمل (بدون السعر) — جاري فتح واتساب');
-  window.open('https://wa.me/?text=' + encodeURIComponent(text), '_blank');
+  await shareTextAndMedia(w.title, text, mediaItem);
 }
 
 function buildPortfolioLinkSelects(selProd, selClient, selPrice, prefix) {
   const prodOpts = `<option value="">— غير مرتبط بمنتج في الكتالوج —</option>` +
-    appData.nodes.map(n => `<option value="${n.id}" ${selProd === n.id ? 'selected' : ''}>${n.emoji || ''} ${n.name}</option>`).join('');
+    appData.nodes.map(n => `<option value="${escAttr(n.id)}" ${selProd === n.id ? 'selected' : ''}>${escHtml(n.emoji || '')} ${escHtml(n.name)}</option>`).join('');
   const cliOpts = `<option value="">— غير مرتبط ببروفايل عميل —</option>` +
-    appData.clients.map(c => `<option value="${c.id}" ${selClient === c.id ? 'selected' : ''}>${c.name}</option>`).join('');
+    appData.clients.map(c => `<option value="${escAttr(c.id)}" ${selClient === c.id ? 'selected' : ''}>${escHtml(c.name)}</option>`).join('');
   const prOpts = `<option value="">— غير مرتبط بعرض سعر مخصص —</option>` +
-    appData.pricingNodes.filter(n => n.type === 'custom_item').map(p => `<option value="${p.id}" ${selPrice === p.id ? 'selected' : ''}>${p.emoji || '📝'} ${p.name}</option>`).join('');
+    appData.pricingNodes.filter(n => n.type === 'custom_item').map(p => `<option value="${escAttr(p.id)}" ${selPrice === p.id ? 'selected' : ''}>${escHtml(p.emoji || '📝')} ${escHtml(p.name)}</option>`).join('');
   return `
     <div class="border-t border-zinc-200 dark:border-zinc-700 pt-2 space-y-1.5">
       <div class="font-bold text-[11px] text-zinc-500">الربط بالأقسام</div>
@@ -304,7 +281,7 @@ function buildPortfolioLinkSelects(selProd, selClient, selPrice, prefix) {
 }
 
 function openAddProjectModal(preselectProductId = '') {
-  const areaDatalist = `<datalist id="egyptAreasList">${EGYPT_GEO_ZONES.map(z => `<option value="${z.name}">`).join('')}</datalist>`;
+  const areaDatalist = `<datalist id="egyptAreasList">${EGYPT_GEO_ZONES.map(z => `<option value="${escAttr(z.name)}">`).join('')}</datalist>`;
   document.getElementById('modalTitle').textContent = 'إضافة عمل سابق للأرشيف';
   document.getElementById('modalBody').innerHTML = areaDatalist + `
     <div class="space-y-2 text-xs">
@@ -312,7 +289,7 @@ function openAddProjectModal(preselectProductId = '') {
       <input id="wClient" placeholder="اسم العميل / المكان المشهور (مثلاً: محل لونا)" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
       <div class="grid grid-cols-2 gap-2">
         <input id="wArea" list="egyptAreasList" placeholder="المنطقة (مثلاً: التجمع الأول)" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
-        <input id="wDate" type="date" value="${new Date().toISOString().slice(0,10)}" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
+        <input id="wDate" type="date" value="${new Date().toISOString().slice(0, 10)}" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
       </div>
       <input id="wAddr" placeholder="العنوان التفصيلي" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
       <div class="grid grid-cols-2 gap-2">
@@ -332,7 +309,7 @@ function saveNewProject() {
   const title = document.getElementById('wTitle').value.trim();
   if (!title) return showToast('اكتب عنوان المشروع أولاً');
   const newW = {
-    id: 'w_' + Date.now(), title,
+    id: uid('w'), title,
     client: document.getElementById('wClient').value.trim(),
     area: document.getElementById('wArea').value.trim(),
     address: document.getElementById('wAddr').value.trim(),
@@ -354,27 +331,27 @@ function saveNewProject() {
 function openEditProjectModal(wid) {
   const w = appData.portfolio.find(x => x.id === wid);
   if (!w) return;
-  const areaDatalist = `<datalist id="egyptAreasList">${EGYPT_GEO_ZONES.map(z => `<option value="${z.name}">`).join('')}</datalist>`;
+  const areaDatalist = `<datalist id="egyptAreasList">${EGYPT_GEO_ZONES.map(z => `<option value="${escAttr(z.name)}">`).join('')}</datalist>`;
   document.getElementById('modalTitle').textContent = `تعديل: ${w.title}`;
   document.getElementById('modalBody').innerHTML = areaDatalist + `
     <div class="space-y-2 text-xs">
-      <input id="ewTitle" value="${w.title}" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
-      <input id="ewClient" value="${w.client || ''}" placeholder="العميل / المكان" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
+      <input id="ewTitle" value="${escAttr(w.title)}" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
+      <input id="ewClient" value="${escAttr(w.client || '')}" placeholder="العميل / المكان" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
       <div class="grid grid-cols-2 gap-2">
-        <input id="ewArea" list="egyptAreasList" value="${w.area || ''}" placeholder="المنطقة" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
-        <input id="ewDate" type="date" value="${w.date || ''}" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
+        <input id="ewArea" list="egyptAreasList" value="${escAttr(w.area || '')}" placeholder="المنطقة" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
+        <input id="ewDate" type="date" value="${escAttr(w.date || '')}" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
       </div>
-      <input id="ewAddr" value="${w.address || ''}" placeholder="العنوان التفصيلي" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
+      <input id="ewAddr" value="${escAttr(w.address || '')}" placeholder="العنوان التفصيلي" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
       <div class="grid grid-cols-2 gap-2">
-        <input id="ewModel" value="${w.model || ''}" placeholder="الموديل" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
-        <input id="ewProjArea" value="${w.projectArea || ''}" placeholder="المساحة" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
+        <input id="ewModel" value="${escAttr(w.model || '')}" placeholder="الموديل" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
+        <input id="ewProjArea" value="${escAttr(w.projectArea || '')}" placeholder="المساحة" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
       </div>
-      <input id="ewPrice" value="${w.price || ''}" placeholder="السعر المنفذ به" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
-      <input id="ewMaps" value="${w.mapsUrl || ''}" placeholder="رابط Google Maps" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
-      <textarea id="ewNotes" rows="2" placeholder="ملاحظات" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl">${w.notes || ''}</textarea>
+      <input id="ewPrice" value="${escAttr(w.price || '')}" placeholder="السعر المنفذ به" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
+      <input id="ewMaps" value="${escAttr(w.mapsUrl || '')}" placeholder="رابط Google Maps" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
+      <textarea id="ewNotes" rows="2" placeholder="ملاحظات" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl">${escHtml(w.notes || '')}</textarea>
       ${buildPortfolioLinkSelects(w.productId || '', w.clientId || '', w.pricingId || '', 'ew')}
-      <button onclick="saveProjectEdits('${w.id}')" class="w-full bg-red-600 text-white py-2.5 rounded-xl font-bold">حفظ التعديلات</button>
-      <button onclick="deleteProject('${w.id}')" class="w-full border border-red-300 text-red-600 py-2 rounded-xl font-bold">حذف المشروع</button>
+      <button onclick="saveProjectEdits('${escAttr(w.id)}')" class="w-full bg-red-600 text-white py-2.5 rounded-xl font-bold">حفظ التعديلات</button>
+      <button onclick="deleteProject('${escAttr(w.id)}')" class="w-full border border-red-300 text-red-600 py-2 rounded-xl font-bold">حذف المشروع</button>
     </div>`;
   document.getElementById('modal').classList.remove('hidden');
 }
@@ -383,7 +360,8 @@ function saveProjectEdits(wid) {
   const w = appData.portfolio.find(x => x.id === wid);
   if (!w) return;
   const t = document.getElementById('ewTitle').value.trim();
-  if (t) w.title = t;
+  if (!t) return showToast('اكتب عنوان المشروع أولاً');
+  w.title = t;
   w.client = document.getElementById('ewClient').value.trim();
   w.area = document.getElementById('ewArea').value.trim();
   w.date = document.getElementById('ewDate').value;
@@ -401,7 +379,10 @@ function saveProjectEdits(wid) {
 
 function deleteProject(wid) {
   const w = appData.portfolio.find(x => x.id === wid);
-  confirmAction('حذف مشروع', `هل أنت متأكد من حذف «${w ? w.title : 'هذا المشروع'}» من سابقة الأعمال؟`, () => {
+  confirmAction('حذف مشروع', `هل أنت متأكد من حذف «${w ? w.title : 'هذا المشروع'}» من سابقة الأعمال؟`, async () => {
+    if (w && Array.isArray(w.media)) {
+      for (const m of w.media) await deleteMediaBinaryFiles(m);
+    }
     appData.portfolio = appData.portfolio.filter(x => x.id !== wid);
     saveData(); closePortfolioPage(); renderPortfolio(); showToast('تم حذف المشروع');
   });

@@ -1,0 +1,1614 @@
+package com.elfaroukegypt.app;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.ClipData;
+import android.content.ContentResolver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.UriPermission;
+import android.content.pm.PackageManager;
+import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Matrix;
+import android.media.ExifInterface;
+import android.media.MediaMetadataRetriever;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Environment;
+import android.os.ParcelFileDescriptor;
+import android.provider.DocumentsContract;
+import android.provider.MediaStore;
+import android.provider.OpenableColumns;
+import android.provider.Settings;
+import android.util.Base64;
+import android.webkit.MimeTypeMap;
+
+import androidx.activity.result.ActivityResult;
+import androidx.core.content.ContextCompat;
+import androidx.core.content.FileProvider;
+
+import com.getcapacitor.JSArray;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.PermissionState;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.ActivityCallback;
+import com.getcapacitor.annotation.CapacitorPlugin;
+import com.getcapacitor.annotation.Permission;
+import com.getcapacitor.annotation.PermissionCallback;
+
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Locale;
+import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+@CapacitorPlugin(
+    name = "ElfaroukNative",
+    permissions = {
+        @Permission(alias = "camera", strings = { Manifest.permission.CAMERA }),
+        @Permission(alias = "audio", strings = { Manifest.permission.RECORD_AUDIO, Manifest.permission.MODIFY_AUDIO_SETTINGS }),
+        @Permission(alias = "cameraVideo", strings = { Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO }),
+        @Permission(alias = "legacyStorage", strings = {
+            Manifest.permission.READ_EXTERNAL_STORAGE,
+            Manifest.permission.WRITE_EXTERNAL_STORAGE
+        })
+    }
+)
+public class ElfaroukNativePlugin extends Plugin {
+    private static final String PREFS_NAME = "elfarouk_native_prefs";
+    private static final String KEY_SAF_URI = "saf_tree_uri";
+    private static final String EXT_FOLDER_NAME = "ElfaroukEgypt";
+    private static final String[] TABLES = {
+        "nodes", "materialGroups", "pricingNodes", "clientStatuses", "clients", "portfolio"
+    };
+
+    private final ExecutorService ioExecutor = Executors.newFixedThreadPool(3);
+    private LocalMediaServer mediaServer;
+    private File pendingCameraTempFile;
+    private String pendingMediaKind;
+
+    @Override
+    public void load() {
+        super.load();
+        mediaServer = new LocalMediaServer(this::resolveMediaForServer);
+        try {
+            mediaServer.start();
+        } catch (IOException ignored) {
+        }
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        if (mediaServer != null) {
+            mediaServer.stop();
+        }
+        ioExecutor.shutdownNow();
+        super.handleOnDestroy();
+    }
+
+    private void ensureServerRunning() {
+        if (mediaServer == null) {
+            mediaServer = new LocalMediaServer(this::resolveMediaForServer);
+        }
+        try {
+            mediaServer.start();
+        } catch (IOException ignored) {
+        }
+    }
+
+    /* ==================== STORAGE MODE & PERMISSIONS ==================== */
+
+    private boolean hasAllFilesAccess() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            return Environment.isExternalStorageManager();
+        }
+        return hasLegacyStoragePermission();
+    }
+
+    private boolean hasLegacyStoragePermission() {
+        return ContextCompat.checkSelfPermission(getContext(), Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+            && ContextCompat.checkSelfPermission(getContext(), Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private File getDefaultDirectRoot() {
+        File docs = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS);
+        return new File(docs, EXT_FOLDER_NAME);
+    }
+
+    private File getLegacyAltDirectRoot() {
+        return new File(Environment.getExternalStorageDirectory(), EXT_FOLDER_NAME);
+    }
+
+    private File getActiveDirectRoot() {
+        File primary = getDefaultDirectRoot();
+        if (hasDirectData(primary)) return primary;
+        File alt = getLegacyAltDirectRoot();
+        if (hasDirectData(alt)) return alt;
+        return primary;
+    }
+
+    private Uri getPersistedSafTreeUri() {
+        SharedPreferences prefs = getContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        String raw = prefs.getString(KEY_SAF_URI, null);
+        if (raw == null || raw.isEmpty()) return null;
+        try {
+            Uri uri = Uri.parse(raw);
+            List<UriPermission> perms = getContext().getContentResolver().getPersistedUriPermissions();
+            for (UriPermission p : perms) {
+                if (p.getUri().equals(uri) && p.isReadPermission() && p.isWritePermission()) {
+                    return uri;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    private String getActiveStorageMode() {
+        if (hasAllFilesAccess()) return "direct";
+        if (getPersistedSafTreeUri() != null) return "saf";
+        return "none";
+    }
+
+    private File getInternalFallbackRoot() {
+        File f = new File(getContext().getFilesDir(), "ElfaroukLocalCache");
+        if (!f.exists()) f.mkdirs();
+        return f;
+    }
+
+    private boolean hasDirectData(File root) {
+        if (root == null || !root.exists() || !root.isDirectory()) return false;
+        if (new File(root, "meta.json").exists()) return true;
+        if (new File(root, "db.json").exists()) return true;
+        File recordsDir = new File(root, "records");
+        if (recordsDir.exists() && recordsDir.isDirectory()) {
+            for (String t : TABLES) {
+                File td = new File(recordsDir, t);
+                if (td.exists() && td.isDirectory()) {
+                    String[] list = td.list((dir, name) -> name != null && name.endsWith(".json"));
+                    if (list != null && list.length > 0) return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static String normalizeRelPath(String rel) {
+        if (rel == null) return "";
+        String clean = rel.replace("\\", "/").trim();
+        while (clean.startsWith("/")) clean = clean.substring(1);
+        if (clean.startsWith(EXT_FOLDER_NAME + "/")) {
+            clean = clean.substring((EXT_FOLDER_NAME + "/").length());
+        }
+        if (clean.contains("..")) return "";
+        return clean;
+    }
+
+    /* ==================== SAF HELPERS (DocumentsContract, zero extra dependencies) ==================== */
+
+    private static class SafChild {
+        String docId;
+        String name;
+        String mime;
+        long size;
+    }
+
+    private Uri resolveSafAppRoot(Uri treeUri, boolean createIfMissing) {
+        if (treeUri == null) return null;
+        ContentResolver cr = getContext().getContentResolver();
+        String treeDocId = DocumentsContract.getTreeDocumentId(treeUri);
+        Uri baseDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, treeDocId);
+
+        // If user picked "ElfaroukEgypt" directly, or picked a folder already holding meta.json / records / db.json, use it directly
+        String baseName = querySafDisplayName(cr, baseDocUri);
+        if (EXT_FOLDER_NAME.equalsIgnoreCase(baseName)) {
+            return baseDocUri;
+        }
+        List<SafChild> children = listSafChildren(cr, treeUri, treeDocId);
+        for (SafChild ch : children) {
+            if ("meta.json".equals(ch.name) || "records".equals(ch.name) || "db.json".equals(ch.name)) {
+                return baseDocUri;
+            }
+        }
+        for (SafChild ch : children) {
+            if (EXT_FOLDER_NAME.equalsIgnoreCase(ch.name) && DocumentsContract.Document.MIME_TYPE_DIR.equals(ch.mime)) {
+                return DocumentsContract.buildDocumentUriUsingTree(treeUri, ch.docId);
+            }
+        }
+        if (!createIfMissing) return null;
+        try {
+            return DocumentsContract.createDocument(cr, baseDocUri, DocumentsContract.Document.MIME_TYPE_DIR, EXT_FOLDER_NAME);
+        } catch (Exception e) {
+            return baseDocUri;
+        }
+    }
+
+    private String querySafDisplayName(ContentResolver cr, Uri docUri) {
+        try (Cursor c = cr.query(docUri, new String[]{ DocumentsContract.Document.COLUMN_DISPLAY_NAME }, null, null, null)) {
+            if (c != null && c.moveToFirst()) return c.getString(0);
+        } catch (Exception ignored) {}
+        return "";
+    }
+
+    private List<SafChild> listSafChildren(ContentResolver cr, Uri treeUri, String parentDocId) {
+        List<SafChild> out = new ArrayList<>();
+        Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId);
+        String[] cols = {
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_SIZE
+        };
+        try (Cursor c = cr.query(childrenUri, cols, null, null, null)) {
+            if (c != null) {
+                while (c.moveToNext()) {
+                    SafChild ch = new SafChild();
+                    ch.docId = c.getString(0);
+                    ch.name = c.getString(1);
+                    ch.mime = c.getString(2);
+                    ch.size = c.isNull(3) ? 0L : c.getLong(3);
+                    out.add(ch);
+                }
+            }
+        } catch (Exception ignored) {}
+        return out;
+    }
+
+    private Uri findOrCreateSafPath(Uri treeUri, String relPath, boolean createDirs, boolean createFile, String mimeType) {
+        ContentResolver cr = getContext().getContentResolver();
+        Uri appRoot = resolveSafAppRoot(treeUri, createDirs || createFile);
+        if (appRoot == null) return null;
+
+        String clean = normalizeRelPath(relPath);
+        if (clean.isEmpty()) return appRoot;
+
+        String[] parts = clean.split("/");
+        Uri curDir = appRoot;
+        for (int i = 0; i < parts.length; i++) {
+            String part = parts[i];
+            if (part.isEmpty()) continue;
+            boolean isLast = (i == parts.length - 1);
+            String curDocId = DocumentsContract.getDocumentId(curDir);
+            SafChild match = null;
+            for (SafChild ch : listSafChildren(cr, treeUri, curDocId)) {
+                if (part.equals(ch.name)) {
+                    match = ch;
+                    break;
+                }
+            }
+            if (match != null) {
+                Uri nextUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, match.docId);
+                if (isLast) return nextUri;
+                curDir = nextUri;
+            } else {
+                if (isLast) {
+                    if (!createFile) return null;
+                    try {
+                        String mt = (mimeType != null && !mimeType.isEmpty()) ? mimeType : LocalMediaServer.guessMimeType(part);
+                        return DocumentsContract.createDocument(cr, curDir, mt, part);
+                    } catch (Exception e) {
+                        return null;
+                    }
+                } else {
+                    if (!createDirs) return null;
+                    try {
+                        curDir = DocumentsContract.createDocument(cr, curDir, DocumentsContract.Document.MIME_TYPE_DIR, part);
+                        if (curDir == null) return null;
+                    } catch (Exception e) {
+                        return null;
+                    }
+                }
+            }
+        }
+        return curDir;
+    }
+
+    private boolean hasSafData(Uri treeUri) {
+        if (treeUri == null) return false;
+        ContentResolver cr = getContext().getContentResolver();
+        Uri appRoot = resolveSafAppRoot(treeUri, false);
+        if (appRoot == null) return false;
+        String rootDocId = DocumentsContract.getDocumentId(appRoot);
+        for (SafChild ch : listSafChildren(cr, treeUri, rootDocId)) {
+            if ("meta.json".equals(ch.name) || "db.json".equals(ch.name)) return true;
+            if ("records".equals(ch.name) && DocumentsContract.Document.MIME_TYPE_DIR.equals(ch.mime)) {
+                for (SafChild tblDir : listSafChildren(cr, treeUri, ch.docId)) {
+                    if (DocumentsContract.Document.MIME_TYPE_DIR.equals(tblDir.mime)) {
+                        for (SafChild rec : listSafChildren(cr, treeUri, tblDir.docId)) {
+                            if (rec.name != null && rec.name.endsWith(".json")) return true;
+                        }
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    /* ==================== PLUGIN STATUS & SETUP METHODS ==================== */
+
+    private JSObject buildStatusObject() {
+        ensureServerRunning();
+        String mode = getActiveStorageMode();
+        Uri safUri = getPersistedSafTreeUri();
+        boolean allFiles = hasAllFilesAccess();
+        File directRoot = getActiveDirectRoot();
+
+        boolean hasExtData = false;
+        String displayPath = directRoot.getAbsolutePath();
+
+        if ("direct".equals(mode)) {
+            hasExtData = hasDirectData(directRoot);
+        } else if ("saf".equals(mode) && safUri != null) {
+            hasExtData = hasSafData(safUri);
+            displayPath = "مجلد خارجي مخصص (SAF)";
+        }
+
+        JSObject ret = new JSObject();
+        ret.put("isNative", true);
+        ret.put("sdkInt", Build.VERSION.SDK_INT);
+        ret.put("hasAllFilesAccess", allFiles);
+        ret.put("hasLegacyAccess", hasLegacyStoragePermission());
+        ret.put("hasSafTree", safUri != null);
+        ret.put("safUri", safUri != null ? safUri.toString() : "");
+        ret.put("externalPath", displayPath);
+        ret.put("activeMode", mode);
+        ret.put("hasExternalData", hasExtData);
+        ret.put("mediaServerUrl", mediaServer != null ? mediaServer.getBaseUrl() : "");
+        return ret;
+    }
+
+    @PluginMethod
+    public void getStorageStatus(PluginCall call) {
+        ioExecutor.execute(() -> call.resolve(buildStatusObject()));
+    }
+
+    @PluginMethod
+    public void requestStorageAccess(PluginCall call) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            if (Environment.isExternalStorageManager()) {
+                call.resolve(buildStatusObject());
+                return;
+            }
+            try {
+                Intent intent = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
+                intent.setData(Uri.parse("package:" + getContext().getPackageName()));
+                startActivityForResult(call, intent, "onStorageSettingsResult");
+            } catch (Exception e) {
+                try {
+                    Intent intent = new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION);
+                    startActivityForResult(call, intent, "onStorageSettingsResult");
+                } catch (Exception ex) {
+                    call.reject("تعذر فتح إعدادات صلاحية الملفات");
+                }
+            }
+        } else {
+            if (hasLegacyStoragePermission()) {
+                call.resolve(buildStatusObject());
+            } else {
+                requestPermissionForAlias("legacyStorage", call, "onLegacyStoragePerm");
+            }
+        }
+    }
+
+    @ActivityCallback
+    private void onStorageSettingsResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        ioExecutor.execute(() -> call.resolve(buildStatusObject()));
+    }
+
+    @PermissionCallback
+    private void onLegacyStoragePerm(PluginCall call) {
+        if (call == null) return;
+        ioExecutor.execute(() -> call.resolve(buildStatusObject()));
+    }
+
+    @PluginMethod
+    public void pickSafFolder(PluginCall call) {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        intent.addFlags(
+            Intent.FLAG_GRANT_READ_URI_PERMISSION
+            | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+            | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+        );
+        startActivityForResult(call, intent, "onSafFolderPicked");
+    }
+
+    @ActivityCallback
+    private void onSafFolderPicked(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null || result.getData().getData() == null) {
+            JSObject ret = buildStatusObject();
+            ret.put("cancelled", true);
+            call.resolve(ret);
+            return;
+        }
+        Uri treeUri = result.getData().getData();
+        int takeFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+        try {
+            getContext().getContentResolver().takePersistableUriPermission(treeUri, takeFlags);
+        } catch (Exception ignored) {}
+        getContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putString(KEY_SAF_URI, treeUri.toString()).apply();
+
+        ioExecutor.execute(() -> {
+            JSObject ret = buildStatusObject();
+            ret.put("cancelled", false);
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
+    public void clearSafFolder(PluginCall call) {
+        getContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().remove(KEY_SAF_URI).apply();
+        ioExecutor.execute(() -> call.resolve(buildStatusObject()));
+    }
+
+    /* ==================== NON-OVERWRITING EXTERNAL SCAN / READ / WRITE ==================== */
+
+    @PluginMethod
+    public void scanExternalAll(PluginCall call) {
+        ioExecutor.execute(() -> {
+            try {
+                String mode = getActiveStorageMode();
+                JSObject result = new JSObject();
+                result.put("activeMode", mode);
+
+                if ("none".equals(mode)) {
+                    result.put("foundAny", false);
+                    result.put("permissionMissing", true);
+                    call.resolve(result);
+                    return;
+                }
+
+                boolean foundAny = false;
+                String metaJson = null;
+                String legacyDbJson = null;
+                JSObject tablesObj = new JSObject();
+
+                if ("direct".equals(mode)) {
+                    File root = getActiveDirectRoot();
+                    File metaFile = new File(root, "meta.json");
+                    if (metaFile.exists() && metaFile.isFile()) {
+                        metaJson = readFileText(metaFile);
+                        if (metaJson != null) foundAny = true;
+                    }
+                    File recordsDir = new File(root, "records");
+                    for (String t : TABLES) {
+                        JSArray arr = new JSArray();
+                        File td = new File(recordsDir, t);
+                        if (td.exists() && td.isDirectory()) {
+                            File[] files = td.listFiles((dir, name) -> name != null && name.endsWith(".json"));
+                            if (files != null) {
+                                Arrays.sort(files, (a, b) -> a.getName().compareTo(b.getName()));
+                                for (File f : files) {
+                                    String raw = readFileText(f);
+                                    if (raw != null && !raw.trim().isEmpty()) {
+                                        try {
+                                            arr.put(new JSONObject(raw));
+                                            foundAny = true;
+                                        } catch (Exception ignored) {}
+                                    }
+                                }
+                            }
+                        }
+                        tablesObj.put(t, arr);
+                    }
+                    if (!foundAny) {
+                        File legacyDb = new File(root, "db.json");
+                        if (legacyDb.exists() && legacyDb.isFile()) {
+                            legacyDbJson = readFileText(legacyDb);
+                            if (legacyDbJson != null) foundAny = true;
+                        }
+                    }
+                } else if ("saf".equals(mode)) {
+                    Uri treeUri = getPersistedSafTreeUri();
+                    Uri appRoot = resolveSafAppRoot(treeUri, false);
+                    ContentResolver cr = getContext().getContentResolver();
+                    if (appRoot != null) {
+                        String rootDocId = DocumentsContract.getDocumentId(appRoot);
+                        SafChild recordsFolder = null;
+                        SafChild legacyDbFile = null;
+                        for (SafChild ch : listSafChildren(cr, treeUri, rootDocId)) {
+                            if ("meta.json".equals(ch.name)) {
+                                Uri u = DocumentsContract.buildDocumentUriUsingTree(treeUri, ch.docId);
+                                metaJson = readSafText(cr, u);
+                                if (metaJson != null) foundAny = true;
+                            } else if ("records".equals(ch.name) && DocumentsContract.Document.MIME_TYPE_DIR.equals(ch.mime)) {
+                                recordsFolder = ch;
+                            } else if ("db.json".equals(ch.name)) {
+                                legacyDbFile = ch;
+                            }
+                        }
+                        for (String t : TABLES) tablesObj.put(t, new JSArray());
+                        if (recordsFolder != null) {
+                            for (SafChild tDir : listSafChildren(cr, treeUri, recordsFolder.docId)) {
+                                if (!DocumentsContract.Document.MIME_TYPE_DIR.equals(tDir.mime)) continue;
+                                if (!tablesObj.has(tDir.name)) continue;
+                                JSArray arr = new JSArray();
+                                for (SafChild rf : listSafChildren(cr, treeUri, tDir.docId)) {
+                                    if (rf.name == null || !rf.name.endsWith(".json")) continue;
+                                    Uri ru = DocumentsContract.buildDocumentUriUsingTree(treeUri, rf.docId);
+                                    String raw = readSafText(cr, ru);
+                                    if (raw != null && !raw.trim().isEmpty()) {
+                                        try {
+                                            arr.put(new JSONObject(raw));
+                                            foundAny = true;
+                                        } catch (Exception ignored) {}
+                                    }
+                                }
+                                tablesObj.put(tDir.name, arr);
+                            }
+                        }
+                        if (!foundAny && legacyDbFile != null) {
+                            Uri lu = DocumentsContract.buildDocumentUriUsingTree(treeUri, legacyDbFile.docId);
+                            legacyDbJson = readSafText(cr, lu);
+                            if (legacyDbJson != null) foundAny = true;
+                        }
+                    }
+                }
+
+                result.put("foundAny", foundAny);
+                result.put("metaJson", metaJson != null ? metaJson : "");
+                result.put("legacyDbJson", legacyDbJson != null ? legacyDbJson : "");
+                result.put("tables", tablesObj);
+                call.resolve(result);
+            } catch (Exception e) {
+                call.reject("فشل مسح المجلد الخارجي: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void writeExternalText(PluginCall call) {
+        String relPath = normalizeRelPath(call.getString("relPath", ""));
+        String data = call.getString("data", "");
+        if (relPath.isEmpty()) {
+            call.reject("Invalid relPath");
+            return;
+        }
+        ioExecutor.execute(() -> {
+            try {
+                boolean ok = writeTextToStorage(relPath, data);
+                JSObject ret = new JSObject();
+                ret.put("ok", ok);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("Write failed: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void readExternalText(PluginCall call) {
+        String relPath = normalizeRelPath(call.getString("relPath", ""));
+        if (relPath.isEmpty()) {
+            call.reject("Invalid relPath");
+            return;
+        }
+        ioExecutor.execute(() -> {
+            String mode = getActiveStorageMode();
+            String content = null;
+            if ("direct".equals(mode)) {
+                File f = new File(getActiveDirectRoot(), relPath);
+                if (f.exists() && f.isFile()) content = readFileText(f);
+            } else if ("saf".equals(mode)) {
+                Uri treeUri = getPersistedSafTreeUri();
+                Uri u = findOrCreateSafPath(treeUri, relPath, false, false, null);
+                if (u != null) content = readSafText(getContext().getContentResolver(), u);
+            }
+            JSObject ret = new JSObject();
+            ret.put("found", content != null);
+            ret.put("data", content != null ? content : "");
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
+    public void deleteExternalFile(PluginCall call) {
+        String relPath = normalizeRelPath(call.getString("relPath", ""));
+        if (relPath.isEmpty()) {
+            JSObject ret = new JSObject();
+            ret.put("ok", false);
+            call.resolve(ret);
+            return;
+        }
+        ioExecutor.execute(() -> {
+            boolean ok = deleteFromStorage(relPath);
+            JSObject ret = new JSObject();
+            ret.put("ok", ok);
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
+    public void getExternalStats(PluginCall call) {
+        ioExecutor.execute(() -> {
+            String mode = getActiveStorageMode();
+            long[] stats = new long[3]; // [recordFiles, mediaFiles, mediaBytes]
+            if ("direct".equals(mode)) {
+                File root = getActiveDirectRoot();
+                countDirStats(new File(root, "records"), stats, true);
+                countDirStats(new File(root, "media"), stats, false);
+                countDirStats(new File(root, "excel"), stats, false);
+            } else if ("saf".equals(mode)) {
+                Uri treeUri = getPersistedSafTreeUri();
+                Uri appRoot = resolveSafAppRoot(treeUri, false);
+                if (appRoot != null) {
+                    countSafStats(getContext().getContentResolver(), treeUri, DocumentsContract.getDocumentId(appRoot), stats, 0);
+                }
+            }
+            JSObject ret = new JSObject();
+            ret.put("recordFiles", stats[0]);
+            ret.put("mediaFiles", stats[1]);
+            ret.put("totalBytes", stats[2]);
+            ret.put("activeMode", mode);
+            call.resolve(ret);
+        });
+    }
+
+    private void countDirStats(File dir, long[] stats, boolean isRecords) {
+        if (dir == null || !dir.exists() || !dir.isDirectory()) return;
+        File[] children = dir.listFiles();
+        if (children == null) return;
+        for (File f : children) {
+            if (f.isDirectory()) {
+                countDirStats(f, stats, isRecords);
+            } else {
+                if (isRecords) stats[0]++;
+                else stats[1]++;
+                stats[2] += f.length();
+            }
+        }
+    }
+
+    private void countSafStats(ContentResolver cr, Uri treeUri, String parentDocId, long[] stats, int depth) {
+        if (depth > 4) return;
+        for (SafChild ch : listSafChildren(cr, treeUri, parentDocId)) {
+            if (DocumentsContract.Document.MIME_TYPE_DIR.equals(ch.mime)) {
+                countSafStats(cr, treeUri, ch.docId, stats, depth + 1);
+            } else {
+                if (ch.name != null && ch.name.endsWith(".json") && depth >= 2) stats[0]++;
+                else stats[1]++;
+                stats[2] += Math.max(0, ch.size);
+            }
+        }
+    }
+
+    /* ==================== MEDIA STREAMING & BASE64 SAVE ==================== */
+
+    private LocalMediaServer.ResolvedTarget resolveMediaForServer(String rawRel) {
+        String rel = normalizeRelPath(rawRel);
+        if (rel.isEmpty()) return null;
+        String mode = getActiveStorageMode();
+        if ("direct".equals(mode)) {
+            File f = new File(getActiveDirectRoot(), rel);
+            if (!f.exists() || !f.isFile()) {
+                // Fallback to internal cache if saved prior to permission grant
+                f = new File(getInternalFallbackRoot(), rel);
+                if (!f.exists() || !f.isFile()) return null;
+            }
+            LocalMediaServer.ResolvedTarget t = new LocalMediaServer.ResolvedTarget();
+            t.file = f;
+            t.size = f.length();
+            t.mimeType = LocalMediaServer.guessMimeType(rel);
+            return t;
+        } else if ("saf".equals(mode)) {
+            Uri treeUri = getPersistedSafTreeUri();
+            Uri u = findOrCreateSafPath(treeUri, rel, false, false, null);
+            if (u != null) {
+                LocalMediaServer.ResolvedTarget t = new LocalMediaServer.ResolvedTarget();
+                t.safUri = u;
+                t.contentResolver = getContext().getContentResolver();
+                t.mimeType = LocalMediaServer.guessMimeType(rel);
+                return t;
+            }
+        }
+        File fb = new File(getInternalFallbackRoot(), rel);
+        if (fb.exists() && fb.isFile()) {
+            LocalMediaServer.ResolvedTarget t = new LocalMediaServer.ResolvedTarget();
+            t.file = fb;
+            t.size = fb.length();
+            t.mimeType = LocalMediaServer.guessMimeType(rel);
+            return t;
+        }
+        return null;
+    }
+
+    @PluginMethod
+    public void getMediaStreamUrl(PluginCall call) {
+        String relPath = normalizeRelPath(call.getString("relPath", ""));
+        JSObject ret = new JSObject();
+        if (relPath.isEmpty()) {
+            ret.put("url", "");
+            call.resolve(ret);
+            return;
+        }
+        ensureServerRunning();
+        String url = mediaServer.buildUrl(relPath);
+        ret.put("url", url);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void saveBase64Media(PluginCall call) {
+        String relPath = normalizeRelPath(call.getString("relPath", ""));
+        String b64 = call.getString("base64", "");
+        if (relPath.isEmpty() || b64.isEmpty()) {
+            call.reject("Missing relPath or base64");
+            return;
+        }
+        ioExecutor.execute(() -> {
+            try {
+                byte[] bytes = Base64.decode(b64, Base64.DEFAULT);
+                boolean ok = writeBytesToStorage(relPath, bytes, LocalMediaServer.guessMimeType(relPath));
+                ensureServerRunning();
+                JSObject ret = new JSObject();
+                ret.put("ok", ok);
+                ret.put("filePath", relPath);
+                ret.put("size", bytes.length);
+                ret.put("streamUrl", mediaServer.buildUrl(relPath));
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("Failed to save binary media: " + e.getMessage());
+            }
+        });
+    }
+
+    /* ==================== DIRECT CAMERA PHOTO & VIDEO RECORDING ==================== */
+
+    @PluginMethod
+    public void ensureAudioPermission(PluginCall call) {
+        if (getPermissionState("audio") == PermissionState.GRANTED) {
+            JSObject ret = new JSObject();
+            ret.put("granted", true);
+            call.resolve(ret);
+        } else {
+            requestPermissionForAlias("audio", call, "onAudioPermResult");
+        }
+    }
+
+    @PermissionCallback
+    private void onAudioPermResult(PluginCall call) {
+        if (call == null) return;
+        boolean granted = getPermissionState("audio") == PermissionState.GRANTED;
+        JSObject ret = new JSObject();
+        ret.put("granted", granted);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void capturePhoto(PluginCall call) {
+        if (getPermissionState("camera") != PermissionState.GRANTED) {
+            requestPermissionForAlias("camera", call, "onCameraPermForPhoto");
+        } else {
+            launchPhotoCamera(call);
+        }
+    }
+
+    @PermissionCallback
+    private void onCameraPermForPhoto(PluginCall call) {
+        if (call == null) return;
+        if (getPermissionState("camera") == PermissionState.GRANTED) {
+            launchPhotoCamera(call);
+        } else {
+            call.reject("يرجى السماح بصلاحية الكاميرا لالتقاط الصور");
+        }
+    }
+
+    private void launchPhotoCamera(PluginCall call) {
+        try {
+            File cacheDir = new File(getContext().getCacheDir(), "cam_tmp");
+            if (!cacheDir.exists()) cacheDir.mkdirs();
+            pendingCameraTempFile = new File(cacheDir, "photo_" + System.currentTimeMillis() + ".jpg");
+            pendingMediaKind = "image";
+            Uri photoUri = FileProvider.getUriForFile(getContext(), getContext().getPackageName() + ".fileprovider", pendingCameraTempFile);
+
+            Intent intent = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+            intent.putExtra(MediaStore.EXTRA_OUTPUT, photoUri);
+            intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivityForResult(call, intent, "onPhotoCaptured");
+        } catch (Exception e) {
+            call.reject("تعذر فتح الكاميرا: " + e.getMessage());
+        }
+    }
+
+    @ActivityCallback
+    private void onPhotoCaptured(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        File temp = pendingCameraTempFile;
+        pendingCameraTempFile = null;
+
+        if (result.getResultCode() != Activity.RESULT_OK) {
+            if (temp != null && temp.exists()) temp.delete();
+            JSObject ret = new JSObject();
+            ret.put("cancelled", true);
+            call.resolve(ret);
+            return;
+        }
+
+        Uri dataUri = (result.getData() != null) ? result.getData().getData() : null;
+        ioExecutor.execute(() -> {
+            try {
+                File workFile = temp;
+                boolean needDeleteWork = true;
+                if (workFile == null || !workFile.exists() || workFile.length() == 0) {
+                    if (dataUri != null) {
+                        workFile = copyUriToTempFile(dataUri, "jpg");
+                    } else if (result.getData() != null && result.getData().getExtras() != null) {
+                        Object bmpObj = result.getData().getExtras().get("data");
+                        if (bmpObj instanceof Bitmap) {
+                            workFile = new File(getContext().getCacheDir(), "cam_bmp_" + System.currentTimeMillis() + ".jpg");
+                            try (FileOutputStream fos = new FileOutputStream(workFile)) {
+                                ((Bitmap) bmpObj).compress(Bitmap.CompressFormat.JPEG, 92, fos);
+                            }
+                        }
+                    }
+                }
+                if (workFile == null || !workFile.exists() || workFile.length() == 0) {
+                    call.reject("لم يتم حفظ الصورة من الكاميرا");
+                    return;
+                }
+                JSObject item = processAndSaveImageFile(workFile, "camera_" + System.currentTimeMillis() + ".jpg");
+                if (needDeleteWork && workFile.exists()) workFile.delete();
+                item.put("cancelled", false);
+                call.resolve(item);
+            } catch (Exception e) {
+                if (temp != null && temp.exists()) temp.delete();
+                call.reject("فشل معالجة الصورة: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void recordVideo(PluginCall call) {
+        if (getPermissionState("cameraVideo") != PermissionState.GRANTED) {
+            requestPermissionForAlias("cameraVideo", call, "onCameraPermForVideo");
+        } else {
+            launchVideoCamera(call);
+        }
+    }
+
+    @PermissionCallback
+    private void onCameraPermForVideo(PluginCall call) {
+        if (call == null) return;
+        if (getPermissionState("cameraVideo") == PermissionState.GRANTED) {
+            launchVideoCamera(call);
+        } else {
+            call.reject("يرجى السماح بصلاحية الكاميرا والميكروفون لتصوير الفيديو");
+        }
+    }
+
+    private void launchVideoCamera(PluginCall call) {
+        try {
+            File cacheDir = new File(getContext().getCacheDir(), "cam_tmp");
+            if (!cacheDir.exists()) cacheDir.mkdirs();
+            pendingCameraTempFile = new File(cacheDir, "video_" + System.currentTimeMillis() + ".mp4");
+            pendingMediaKind = "video";
+            Uri vidUri = FileProvider.getUriForFile(getContext(), getContext().getPackageName() + ".fileprovider", pendingCameraTempFile);
+
+            Intent intent = new Intent(MediaStore.ACTION_VIDEO_CAPTURE);
+            intent.putExtra(MediaStore.EXTRA_OUTPUT, vidUri);
+            intent.putExtra(MediaStore.EXTRA_VIDEO_QUALITY, 1);
+            intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivityForResult(call, intent, "onVideoRecorded");
+        } catch (Exception e) {
+            call.reject("تعذر تشغيل كاميرا الفيديو: " + e.getMessage());
+        }
+    }
+
+    @ActivityCallback
+    private void onVideoRecorded(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        File temp = pendingCameraTempFile;
+        pendingCameraTempFile = null;
+
+        if (result.getResultCode() != Activity.RESULT_OK) {
+            if (temp != null && temp.exists()) temp.delete();
+            JSObject ret = new JSObject();
+            ret.put("cancelled", true);
+            call.resolve(ret);
+            return;
+        }
+
+        Uri fallbackUri = (result.getData() != null) ? result.getData().getData() : null;
+        ioExecutor.execute(() -> {
+            try {
+                emitProgress(10, "جاري حفظ الفيديو المصوّر...");
+                File sourceFile = null;
+
+                if (temp != null && temp.exists() && temp.length() > 0) {
+                    sourceFile = temp;
+                } else if (fallbackUri != null) {
+                    sourceFile = copyUriToTempFile(fallbackUri, "mp4");
+                }
+
+                if (sourceFile == null || !sourceFile.exists() || sourceFile.length() == 0) {
+                    call.reject("لم يتم استلام الفيديو من الكاميرا");
+                    return;
+                }
+
+                JSObject item = processAndSaveVideoFile(sourceFile, "video_" + System.currentTimeMillis() + ".mp4");
+                if (sourceFile.exists()) sourceFile.delete();
+                if (temp != null && temp != sourceFile && temp.exists()) temp.delete();
+                emitProgress(100, "تم حفظ الفيديو بنجاح");
+                item.put("cancelled", false);
+                call.resolve(item);
+            } catch (Exception e) {
+                if (temp != null && temp.exists()) temp.delete();
+                call.reject("فشل حفظ الفيديو: " + e.getMessage());
+            }
+        });
+    }
+
+    /* ==================== PICK MEDIA (GALLERY IMAGES & LARGE VIDEOS) & DOCUMENTS ==================== */
+
+    @PluginMethod
+    public void pickMedia(PluginCall call) {
+        String kind = call.getString("kind", "all");
+        boolean multiple = Boolean.TRUE.equals(call.getBoolean("multiple", true));
+        pendingMediaKind = kind;
+
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple);
+        if ("image".equals(kind)) {
+            intent.setType("image/*");
+        } else if ("video".equals(kind)) {
+            intent.setType("video/*");
+        } else {
+            intent.setType("*/*");
+            intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{ "image/*", "video/*" });
+        }
+        startActivityForResult(call, intent, "onMediaPicked");
+    }
+
+    @ActivityCallback
+    private void onMediaPicked(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null) {
+            JSObject ret = new JSObject();
+            ret.put("cancelled", true);
+            call.resolve(ret);
+            return;
+        }
+
+        Intent data = result.getData();
+        List<Uri> uris = new ArrayList<>();
+        ClipData clip = data.getClipData();
+        if (clip != null) {
+            for (int i = 0; i < clip.getItemCount(); i++) {
+                Uri u = clip.getItemAt(i).getUri();
+                if (u != null) uris.add(u);
+            }
+        } else if (data.getData() != null) {
+            uris.add(data.getData());
+        }
+
+        if (uris.isEmpty()) {
+            JSObject ret = new JSObject();
+            ret.put("cancelled", true);
+            call.resolve(ret);
+            return;
+        }
+
+        ioExecutor.execute(() -> {
+            JSArray items = new JSArray();
+            int total = uris.size();
+            for (int i = 0; i < total; i++) {
+                Uri uri = uris.get(i);
+                try {
+                    String name = queryFileName(uri);
+                    String mime = getContext().getContentResolver().getType(uri);
+                    if (mime == null) mime = LocalMediaServer.guessMimeType(name);
+                    int basePct = Math.round(((float) i / total) * 100f);
+                    emitProgress(Math.max(5, basePct), "جاري استيراد (" + (i + 1) + "/" + total + ")...");
+
+                    if (mime.startsWith("video/") || isVideoExt(name)) {
+                        items.put(processAndSaveVideoFromUri(uri, name));
+                    } else {
+                        File tmpImg = copyUriToTempFile(uri, "jpg");
+                        if (tmpImg != null && tmpImg.length() > 0) {
+                            items.put(processAndSaveImageFile(tmpImg, name));
+                            tmpImg.delete();
+                        }
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+            emitProgress(100, "اكتمل الاستيراد");
+            JSObject ret = new JSObject();
+            ret.put("cancelled", false);
+            ret.put("items", items);
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
+    public void pickDocument(PluginCall call) {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        startActivityForResult(call, intent, "onDocumentPicked");
+    }
+
+    @ActivityCallback
+    private void onDocumentPicked(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null || result.getData().getData() == null) {
+            JSObject ret = new JSObject();
+            ret.put("cancelled", true);
+            call.resolve(ret);
+            return;
+        }
+        Uri uri = result.getData().getData();
+        ioExecutor.execute(() -> {
+            try {
+                String name = queryFileName(uri);
+                String mime = getContext().getContentResolver().getType(uri);
+                if (mime == null) mime = LocalMediaServer.guessMimeType(name);
+                String ext = extractExt(name, "bin");
+                String key = "doc_" + System.currentTimeMillis() + "_" + shortRand();
+                String relPath = "media/" + key + "." + ext;
+
+                long bytesCopied = streamUriToStorage(uri, relPath, mime);
+                ensureServerRunning();
+
+                JSObject ret = new JSObject();
+                ret.put("cancelled", false);
+                ret.put("name", name);
+                ret.put("filePath", relPath);
+                ret.put("size", bytesCopied);
+                ret.put("mimeType", mime);
+                ret.put("streamUrl", mediaServer.buildUrl(relPath));
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("فشل استيراد الملف: " + e.getMessage());
+            }
+        });
+    }
+
+    /* ==================== NATIVE SHARE & OPEN FILE ==================== */
+
+    @PluginMethod
+    public void shareExternalFile(PluginCall call) {
+        String relPath = normalizeRelPath(call.getString("relPath", ""));
+        String text = call.getString("text", "");
+        String title = call.getString("title", "مشاركة من الفاروق إيجيبت");
+        String mimeType = call.getString("mimeType", "");
+
+        ioExecutor.execute(() -> {
+            try {
+                Uri shareUri = resolveShareableUri(relPath);
+                Intent intent = new Intent(Intent.ACTION_SEND);
+                if (shareUri != null) {
+                    String mime = !mimeType.isEmpty() ? mimeType : LocalMediaServer.guessMimeType(relPath);
+                    intent.setType(mime);
+                    intent.putExtra(Intent.EXTRA_STREAM, shareUri);
+                    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    if (text != null && !text.isEmpty()) intent.putExtra(Intent.EXTRA_TEXT, text);
+                } else {
+                    intent.setType("text/plain");
+                    intent.putExtra(Intent.EXTRA_TEXT, text != null ? text : "");
+                }
+                Intent chooser = Intent.createChooser(intent, title);
+                chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                getContext().startActivity(chooser);
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("تعذر المشاركة: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void openExternalFile(PluginCall call) {
+        String relPath = normalizeRelPath(call.getString("relPath", ""));
+        String mimeType = call.getString("mimeType", "");
+        ioExecutor.execute(() -> {
+            try {
+                Uri uri = resolveShareableUri(relPath);
+                if (uri == null) {
+                    call.reject("الملف غير موجود");
+                    return;
+                }
+                String mime = !mimeType.isEmpty() ? mimeType : LocalMediaServer.guessMimeType(relPath);
+                Intent intent = new Intent(Intent.ACTION_VIEW);
+                intent.setDataAndType(uri, mime);
+                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                Intent chooser = Intent.createChooser(intent, "فتح الملف باستخدام");
+                chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                getContext().startActivity(chooser);
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("لا يوجد تطبيق مناسب لفتح هذا الملف");
+            }
+        });
+    }
+
+    @PluginMethod
+    public void exportTextViaShare(PluginCall call) {
+        String fileName = call.getString("fileName", "elfarouk_backup.json");
+        String text = call.getString("data", "");
+        String mimeType = call.getString("mimeType", "application/json");
+        ioExecutor.execute(() -> {
+            try {
+                // Also save copy in external backups/ if external storage is active
+                String mode = getActiveStorageMode();
+                if (!"none".equals(mode)) {
+                    writeTextToStorage("backups/" + fileName, text);
+                }
+                File expDir = new File(getContext().getCacheDir(), "exports");
+                if (!expDir.exists()) expDir.mkdirs();
+                File outFile = new File(expDir, fileName);
+                try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                    fos.write(text.getBytes(StandardCharsets.UTF_8));
+                }
+                Uri uri = FileProvider.getUriForFile(getContext(), getContext().getPackageName() + ".fileprovider", outFile);
+                Intent intent = new Intent(Intent.ACTION_SEND);
+                intent.setType(mimeType);
+                intent.putExtra(Intent.EXTRA_STREAM, uri);
+                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                Intent chooser = Intent.createChooser(intent, "حفظ أو مشاركة النسخة الاحتياطية");
+                chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                getContext().startActivity(chooser);
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("تعذر التصدير: " + e.getMessage());
+            }
+        });
+    }
+
+    /* ==================== INTERNAL PROCESSING & STREAMING HELPERS ==================== */
+
+    private void emitProgress(int percent, String label) {
+        JSObject payload = new JSObject();
+        payload.put("percent", percent);
+        payload.put("label", label);
+        notifyListeners("mediaProgress", payload);
+    }
+
+    private JSObject processAndSaveImageFile(File srcFile, String origName) throws IOException {
+        String key = "img_" + System.currentTimeMillis() + "_" + shortRand();
+        String fullRel = "media/" + key + ".jpg";
+        String thumbRel = "media/thumbs/" + key + ".jpg";
+
+        int orientation = ExifInterface.ORIENTATION_NORMAL;
+        try {
+            ExifInterface exif = new ExifInterface(srcFile.getAbsolutePath());
+            orientation = exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL);
+        } catch (Exception ignored) {}
+
+        Bitmap fullBmp = decodeSampledBitmap(srcFile.getAbsolutePath(), 1600, 1600);
+        if (fullBmp == null) throw new IOException("Cannot decode image");
+        fullBmp = applyExifOrientation(fullBmp, orientation);
+
+        byte[] fullBytes = compressBitmapToJpeg(fullBmp, 84);
+        writeBytesToStorage(fullRel, fullBytes, "image/jpeg");
+
+        Bitmap thumbBmp = scaleDownBitmap(fullBmp, 360);
+        byte[] thumbBytes = compressBitmapToJpeg(thumbBmp, 72);
+        writeBytesToStorage(thumbRel, thumbBytes, "image/jpeg");
+
+        if (thumbBmp != fullBmp) thumbBmp.recycle();
+        fullBmp.recycle();
+
+        ensureServerRunning();
+        JSObject obj = new JSObject();
+        obj.put("kind", "image");
+        obj.put("name", origName != null && !origName.isEmpty() ? origName : (key + ".jpg"));
+        obj.put("filePath", fullRel);
+        obj.put("thumbPath", thumbRel);
+        obj.put("size", fullBytes.length);
+        obj.put("mimeType", "image/jpeg");
+        obj.put("streamUrl", mediaServer.buildUrl(fullRel));
+        obj.put("thumbStreamUrl", mediaServer.buildUrl(thumbRel));
+        return obj;
+    }
+
+    private JSObject processAndSaveVideoFile(File srcFile, String origName) throws IOException {
+        String ext = extractExt(origName, "mp4");
+        String key = "vid_" + System.currentTimeMillis() + "_" + shortRand();
+        String vidRel = "media/" + key + "." + ext;
+        String mime = LocalMediaServer.guessMimeType(vidRel);
+        long totalBytes = srcFile.length();
+        try (FileInputStream fis = new FileInputStream(srcFile)) {
+            writeStreamToStorage(vidRel, fis, totalBytes, mime);
+        }
+        return finalizeVideoMetadata(srcFile, null, key, ext, origName, vidRel, mime, totalBytes);
+    }
+
+    private JSObject processAndSaveVideoFromUri(Uri uri, String origName) throws IOException {
+        String ext = extractExt(origName, "mp4");
+        String key = "vid_" + System.currentTimeMillis() + "_" + shortRand();
+        String vidRel = "media/" + key + "." + ext;
+        String mime = LocalMediaServer.guessMimeType(vidRel);
+        long totalBytes = streamUriToStorage(uri, vidRel, mime);
+        return finalizeVideoMetadata(null, uri, key, ext, origName, vidRel, mime, totalBytes);
+    }
+
+    private JSObject finalizeVideoMetadata(File srcFile, Uri srcUri, String key, String ext, String origName, String vidRel, String mime, long totalBytes) {
+        String thumbRel = "media/thumbs/" + key + ".jpg";
+        long durationMs = 0;
+        String savedThumbRel = "";
+        MediaMetadataRetriever mmr = new MediaMetadataRetriever();
+        try {
+            if (srcFile != null) mmr.setDataSource(srcFile.getAbsolutePath());
+            else if (srcUri != null) mmr.setDataSource(getContext(), srcUri);
+
+            String durStr = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
+            if (durStr != null) {
+                try { durationMs = Long.parseLong(durStr); } catch (NumberFormatException ignored) {}
+            }
+            Bitmap frame = mmr.getFrameAtTime(durationMs > 1000 ? 1000000L : 0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+            if (frame == null) frame = mmr.getFrameAtTime();
+            if (frame != null) {
+                Bitmap thumbBmp = scaleDownBitmap(frame, 360);
+                byte[] thumbBytes = compressBitmapToJpeg(thumbBmp, 75);
+                if (writeBytesToStorage(thumbRel, thumbBytes, "image/jpeg")) {
+                    savedThumbRel = thumbRel;
+                }
+                if (thumbBmp != frame) thumbBmp.recycle();
+                frame.recycle();
+            }
+        } catch (Exception ignored) {
+        } finally {
+            try { mmr.release(); } catch (Exception ignored) {}
+        }
+
+        ensureServerRunning();
+        JSObject obj = new JSObject();
+        obj.put("kind", "video");
+        obj.put("name", origName != null && !origName.isEmpty() ? origName : (key + "." + ext));
+        obj.put("filePath", vidRel);
+        obj.put("thumbPath", savedThumbRel);
+        obj.put("size", totalBytes);
+        obj.put("durationMs", durationMs);
+        obj.put("mimeType", mime);
+        obj.put("streamUrl", mediaServer.buildUrl(vidRel));
+        obj.put("thumbStreamUrl", savedThumbRel.isEmpty() ? "" : mediaServer.buildUrl(savedThumbRel));
+        return obj;
+    }
+
+    private Uri resolveShareableUri(String relPath) {
+        if (relPath == null || relPath.isEmpty()) return null;
+        String mode = getActiveStorageMode();
+        if ("direct".equals(mode)) {
+            File f = new File(getActiveDirectRoot(), relPath);
+            if (!f.exists()) f = new File(getInternalFallbackRoot(), relPath);
+            if (f.exists()) {
+                return FileProvider.getUriForFile(getContext(), getContext().getPackageName() + ".fileprovider", f);
+            }
+        } else if ("saf".equals(mode)) {
+            Uri treeUri = getPersistedSafTreeUri();
+            Uri u = findOrCreateSafPath(treeUri, relPath, false, false, null);
+            if (u != null) return u;
+        }
+        File fb = new File(getInternalFallbackRoot(), relPath);
+        if (fb.exists()) {
+            return FileProvider.getUriForFile(getContext(), getContext().getPackageName() + ".fileprovider", fb);
+        }
+        return null;
+    }
+
+    private File copyUriToTempFile(Uri uri, String ext) throws IOException {
+        File cacheDir = new File(getContext().getCacheDir(), "cam_tmp");
+        if (!cacheDir.exists()) cacheDir.mkdirs();
+        File tmp = new File(cacheDir, "tmp_" + System.currentTimeMillis() + "_" + shortRand() + "." + ext);
+        try (InputStream is = getContext().getContentResolver().openInputStream(uri);
+             FileOutputStream fos = new FileOutputStream(tmp)) {
+            if (is == null) return null;
+            byte[] buf = new byte[65536];
+            int r;
+            while ((r = is.read(buf)) > 0) fos.write(buf, 0, r);
+        }
+        return tmp;
+    }
+
+    private long streamUriToStorage(Uri srcUri, String relPath, String mime) throws IOException {
+        long total = -1;
+        try (Cursor c = getContext().getContentResolver().query(srcUri, new String[]{ OpenableColumns.SIZE }, null, null, null)) {
+            if (c != null && c.moveToFirst() && !c.isNull(0)) total = c.getLong(0);
+        } catch (Exception ignored) {}
+        try (InputStream is = getContext().getContentResolver().openInputStream(srcUri)) {
+            if (is == null) throw new IOException("Cannot open input stream");
+            return writeStreamToStorage(relPath, is, total, mime);
+        }
+    }
+
+    private boolean writeTextToStorage(String relPath, String text) throws IOException {
+        byte[] bytes = (text != null ? text : "").getBytes(StandardCharsets.UTF_8);
+        return writeBytesToStorage(relPath, bytes, "application/json");
+    }
+
+    private boolean writeBytesToStorage(String relPath, byte[] bytes, String mime) throws IOException {
+        String mode = getActiveStorageMode();
+        if ("direct".equals(mode)) {
+            File target = new File(getActiveDirectRoot(), relPath);
+            File parent = target.getParentFile();
+            if (parent != null && !parent.exists()) parent.mkdirs();
+            File tmp = new File(parent, target.getName() + ".tmp");
+            try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                fos.write(bytes);
+                fos.getFD().sync();
+            } catch (Exception ignored) {
+                try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                    fos.write(bytes);
+                }
+            }
+            if (target.exists() && !target.delete()) {
+                // Fallback direct overwrite if delete failed
+                try (FileOutputStream fos = new FileOutputStream(target, false)) {
+                    fos.write(bytes);
+                }
+                tmp.delete();
+                return true;
+            }
+            if (!tmp.renameTo(target)) {
+                try (FileOutputStream fos = new FileOutputStream(target, false)) {
+                    fos.write(bytes);
+                }
+                tmp.delete();
+            }
+            return true;
+        } else if ("saf".equals(mode)) {
+            Uri treeUri = getPersistedSafTreeUri();
+            Uri existing = findOrCreateSafPath(treeUri, relPath, true, false, mime);
+            if (existing != null) {
+                try {
+                    DocumentsContract.deleteDocument(getContext().getContentResolver(), existing);
+                } catch (Exception ignored) {}
+            }
+            Uri target = findOrCreateSafPath(treeUri, relPath, true, true, mime);
+            if (target == null) return false;
+            try (OutputStream os = getContext().getContentResolver().openOutputStream(target, "wt")) {
+                if (os == null) return false;
+                os.write(bytes);
+                os.flush();
+                return true;
+            } catch (Exception e) {
+                try (OutputStream os = getContext().getContentResolver().openOutputStream(target, "w")) {
+                    if (os == null) return false;
+                    os.write(bytes);
+                    os.flush();
+                    return true;
+                }
+            }
+        } else {
+            File target = new File(getInternalFallbackRoot(), relPath);
+            File parent = target.getParentFile();
+            if (parent != null && !parent.exists()) parent.mkdirs();
+            try (FileOutputStream fos = new FileOutputStream(target)) {
+                fos.write(bytes);
+            }
+            return true;
+        }
+    }
+
+    private long writeStreamToStorage(String relPath, InputStream is, long totalBytes, String mime) throws IOException {
+        String mode = getActiveStorageMode();
+        OutputStream os = null;
+        File directTmp = null;
+        File directTarget = null;
+
+        try {
+            if ("direct".equals(mode)) {
+                directTarget = new File(getActiveDirectRoot(), relPath);
+                File parent = directTarget.getParentFile();
+                if (parent != null && !parent.exists()) parent.mkdirs();
+                directTmp = new File(parent, directTarget.getName() + ".tmp");
+                os = new FileOutputStream(directTmp);
+            } else if ("saf".equals(mode)) {
+                Uri treeUri = getPersistedSafTreeUri();
+                Uri existing = findOrCreateSafPath(treeUri, relPath, true, false, mime);
+                if (existing != null) {
+                    try { DocumentsContract.deleteDocument(getContext().getContentResolver(), existing); } catch (Exception ignored) {}
+                }
+                Uri target = findOrCreateSafPath(treeUri, relPath, true, true, mime);
+                if (target == null) throw new IOException("Cannot create SAF document");
+                os = getContext().getContentResolver().openOutputStream(target, "w");
+            } else {
+                File target = new File(getInternalFallbackRoot(), relPath);
+                File parent = target.getParentFile();
+                if (parent != null && !parent.exists()) parent.mkdirs();
+                os = new FileOutputStream(target);
+            }
+
+            if (os == null) throw new IOException("Cannot open output stream");
+            byte[] buf = new byte[65536];
+            long copied = 0;
+            int lastPct = -1;
+            int r;
+            while ((r = is.read(buf)) > 0) {
+                os.write(buf, 0, r);
+                copied += r;
+                if (totalBytes > 0) {
+                    int pct = Math.min(98, Math.round(((float) copied / totalBytes) * 100f));
+                    if (pct - lastPct >= 8) {
+                        lastPct = pct;
+                        emitProgress(pct, "جاري حفظ الملف... " + pct + "%");
+                    }
+                }
+            }
+            os.flush();
+            os.close();
+            os = null;
+
+            if (directTmp != null && directTarget != null) {
+                if (directTarget.exists()) directTarget.delete();
+                if (!directTmp.renameTo(directTarget)) {
+                    // fallback copy
+                    try (FileInputStream fis2 = new FileInputStream(directTmp);
+                         FileOutputStream fos2 = new FileOutputStream(directTarget)) {
+                        while ((r = fis2.read(buf)) > 0) fos2.write(buf, 0, r);
+                    }
+                    directTmp.delete();
+                }
+            }
+            return copied;
+        } finally {
+            if (os != null) try { os.close(); } catch (Exception ignored) {}
+        }
+    }
+
+    private boolean deleteFromStorage(String relPath) {
+        String mode = getActiveStorageMode();
+        if ("direct".equals(mode)) {
+            File f = new File(getActiveDirectRoot(), relPath);
+            boolean d1 = f.exists() && f.delete();
+            File fb = new File(getInternalFallbackRoot(), relPath);
+            boolean d2 = fb.exists() && fb.delete();
+            return d1 || d2;
+        } else if ("saf".equals(mode)) {
+            Uri treeUri = getPersistedSafTreeUri();
+            Uri u = findOrCreateSafPath(treeUri, relPath, false, false, null);
+            if (u != null) {
+                try {
+                    return DocumentsContract.deleteDocument(getContext().getContentResolver(), u);
+                } catch (Exception ignored) {}
+            }
+        }
+        File fb = new File(getInternalFallbackRoot(), relPath);
+        return fb.exists() && fb.delete();
+    }
+
+    private static String readFileText(File f) {
+        try (FileInputStream fis = new FileInputStream(f);
+             ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[16384];
+            int r;
+            while ((r = fis.read(buf)) > 0) bos.write(buf, 0, r);
+            return bos.toString("UTF-8");
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static String readSafText(ContentResolver cr, Uri u) {
+        try (InputStream is = cr.openInputStream(u);
+             ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
+            if (is == null) return null;
+            byte[] buf = new byte[16384];
+            int r;
+            while ((r = is.read(buf)) > 0) bos.write(buf, 0, r);
+            return bos.toString("UTF-8");
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private String queryFileName(Uri uri) {
+        String name = "";
+        try (Cursor c = getContext().getContentResolver().query(uri, new String[]{ OpenableColumns.DISPLAY_NAME }, null, null, null)) {
+            if (c != null && c.moveToFirst()) name = c.getString(0);
+        } catch (Exception ignored) {}
+        if (name == null || name.trim().isEmpty()) {
+            String mime = getContext().getContentResolver().getType(uri);
+            String ext = mime != null ? MimeTypeMap.getSingleton().getExtensionFromMimeType(mime) : "bin";
+            name = "file_" + System.currentTimeMillis() + "." + (ext != null ? ext : "bin");
+        }
+        return name;
+    }
+
+    private static String extractExt(String name, String def) {
+        if (name == null) return def;
+        int dot = name.lastIndexOf('.');
+        if (dot >= 0 && dot < name.length() - 1) {
+            String ext = name.substring(dot + 1).toLowerCase(Locale.US).replaceAll("[^a-z0-9]", "");
+            if (!ext.isEmpty()) return ext;
+        }
+        return def;
+    }
+
+    private static boolean isVideoExt(String name) {
+        if (name == null) return false;
+        String low = name.toLowerCase(Locale.US);
+        return low.endsWith(".mp4") || low.endsWith(".mov") || low.endsWith(".m4v")
+            || low.endsWith(".webm") || low.endsWith(".mkv") || low.endsWith(".3gp") || low.endsWith(".avi");
+    }
+
+    private static String shortRand() {
+        return UUID.randomUUID().toString().substring(0, 6);
+    }
+
+    private static Bitmap decodeSampledBitmap(String path, int reqWidth, int reqHeight) {
+        BitmapFactory.Options opts = new BitmapFactory.Options();
+        opts.inJustDecodeBounds = true;
+        BitmapFactory.decodeFile(path, opts);
+        int h = opts.outHeight;
+        int w = opts.outWidth;
+        int inSampleSize = 1;
+        if (h > reqHeight || w > reqWidth) {
+            int halfH = h / 2;
+            int halfW = w / 2;
+            while ((halfH / inSampleSize) >= reqHeight && (halfW / inSampleSize) >= reqWidth) {
+                inSampleSize *= 2;
+            }
+        }
+        opts.inJustDecodeBounds = false;
+        opts.inSampleSize = inSampleSize;
+        Bitmap bmp = BitmapFactory.decodeFile(path, opts);
+        if (bmp == null) return null;
+        return scaleDownBitmap(bmp, Math.max(reqWidth, reqHeight));
+    }
+
+    private static Bitmap scaleDownBitmap(Bitmap src, int maxEdge) {
+        int w = src.getWidth();
+        int h = src.getHeight();
+        int longest = Math.max(w, h);
+        if (longest <= maxEdge) return src;
+        float scale = (float) maxEdge / (float) longest;
+        int nw = Math.max(1, Math.round(w * scale));
+        int nh = Math.max(1, Math.round(h * scale));
+        return Bitmap.createScaledBitmap(src, nw, nh, true);
+    }
+
+    private static Bitmap applyExifOrientation(Bitmap bmp, int orientation) {
+        Matrix m = new Matrix();
+        switch (orientation) {
+            case ExifInterface.ORIENTATION_ROTATE_90: m.postRotate(90); break;
+            case ExifInterface.ORIENTATION_ROTATE_180: m.postRotate(180); break;
+            case ExifInterface.ORIENTATION_ROTATE_270: m.postRotate(270); break;
+            case ExifInterface.ORIENTATION_FLIP_HORIZONTAL: m.preScale(-1, 1); break;
+            case ExifInterface.ORIENTATION_FLIP_VERTICAL: m.preScale(1, -1); break;
+            default: return bmp;
+        }
+        try {
+            Bitmap rotated = Bitmap.createBitmap(bmp, 0, 0, bmp.getWidth(), bmp.getHeight(), m, true);
+            if (rotated != bmp) bmp.recycle();
+            return rotated;
+        } catch (OutOfMemoryError e) {
+            return bmp;
+        }
+    }
+
+    private static byte[] compressBitmapToJpeg(Bitmap bmp, int quality) {
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        bmp.compress(Bitmap.CompressFormat.JPEG, quality, bos);
+        return bos.toByteArray();
+    }
+}

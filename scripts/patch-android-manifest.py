@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""Safely patches Capacitor 6 AndroidManifest.xml with Elfarouk Egypt v4 permissions, queries, and attributes."""
+
+import sys
+import xml.etree.ElementTree as ET
+
+ANDROID_NS = "http://schemas.android.com/apk/res/android"
+TOOLS_NS = "http://schemas.android.com/tools"
+
+PERMISSIONS = [
+    ("android.permission.CAMERA", {}),
+    ("android.permission.RECORD_AUDIO", {}),
+    ("android.permission.MODIFY_AUDIO_SETTINGS", {}),
+    ("android.permission.READ_MEDIA_IMAGES", {}),
+    ("android.permission.READ_MEDIA_VIDEO", {}),
+    ("android.permission.READ_MEDIA_AUDIO", {}),
+    ("android.permission.MANAGE_EXTERNAL_STORAGE", {f"{{{TOOLS_NS}}}ignore": "ScopedStorage"}),
+    ("android.permission.READ_EXTERNAL_STORAGE", {f"{{{ANDROID_NS}}}maxSdkVersion": "32"}),
+    ("android.permission.WRITE_EXTERNAL_STORAGE", {f"{{{ANDROID_NS}}}maxSdkVersion": "29"}),
+]
+
+
+def patch_manifest(manifest_path: str) -> None:
+    ET.register_namespace("android", ANDROID_NS)
+    ET.register_namespace("tools", TOOLS_NS)
+
+    tree = ET.parse(manifest_path)
+    root = tree.getroot()
+
+    existing_perms = set()
+    for elem in root.findall("uses-permission"):
+        name = elem.attrib.get(f"{{{ANDROID_NS}}}name")
+        if name:
+            existing_perms.add(name)
+
+    app_idx = None
+    for idx, child in enumerate(list(root)):
+        if child.tag == "application":
+            app_idx = idx
+            break
+    if app_idx is None:
+        raise RuntimeError("<application> tag not found in AndroidManifest.xml")
+
+    insert_pos = app_idx
+    for perm_name, extra_attrs in PERMISSIONS:
+        if perm_name not in existing_perms:
+            attrs = {f"{{{ANDROID_NS}}}name": perm_name}
+            attrs.update(extra_attrs)
+            el = ET.Element("uses-permission", attrs)
+            root.insert(insert_pos, el)
+            insert_pos += 1
+
+    # Ensure <uses-feature android:name="android.hardware.camera" android:required="false" />
+    existing_features = {
+        el.attrib.get(f"{{{ANDROID_NS}}}name") for el in root.findall("uses-feature")
+    }
+    if "android.hardware.camera" not in existing_features:
+        uf = ET.Element("uses-feature", {
+            f"{{{ANDROID_NS}}}name": "android.hardware.camera",
+            f"{{{ANDROID_NS}}}required": "false",
+        })
+        root.insert(insert_pos, uf)
+        insert_pos += 1
+
+    # Add <queries> for camera/video capture & file viewers on Android 11+
+    if root.find("queries") is None:
+        queries = ET.Element("queries")
+        for action_name in (
+            "android.media.action.IMAGE_CAPTURE",
+            "android.media.action.VIDEO_CAPTURE",
+            "android.intent.action.GET_CONTENT",
+            "android.intent.action.OPEN_DOCUMENT",
+            "android.intent.action.OPEN_DOCUMENT_TREE",
+        ):
+            intent = ET.SubElement(queries, "intent")
+            ET.SubElement(intent, "action", {f"{{{ANDROID_NS}}}name": action_name})
+
+        for mime in ("video/*", "image/*", "application/pdf", "*/*"):
+            intent = ET.SubElement(queries, "intent")
+            ET.SubElement(intent, "action", {f"{{{ANDROID_NS}}}name": "android.intent.action.VIEW"})
+            ET.SubElement(intent, "data", {f"{{{ANDROID_NS}}}mimeType": mime})
+
+        root.insert(insert_pos, queries)
+
+    app_el = root.find("application")
+    app_el.set(f"{{{ANDROID_NS}}}requestLegacyExternalStorage", "true")
+    app_el.set(f"{{{ANDROID_NS}}}largeHeap", "true")
+    app_el.set(f"{{{ANDROID_NS}}}networkSecurityConfig", "@xml/network_security_config")
+
+    # Ensure FileProvider is present
+    has_provider = any(
+        p.attrib.get(f"{{{ANDROID_NS}}}name") == "androidx.core.content.FileProvider"
+        for p in app_el.findall("provider")
+    )
+    if not has_provider:
+        prov = ET.SubElement(app_el, "provider", {
+            f"{{{ANDROID_NS}}}name": "androidx.core.content.FileProvider",
+            f"{{{ANDROID_NS}}}authorities": "${applicationId}.fileprovider",
+            f"{{{ANDROID_NS}}}exported": "false",
+            f"{{{ANDROID_NS}}}grantUriPermissions": "true",
+        })
+        ET.SubElement(prov, "meta-data", {
+            f"{{{ANDROID_NS}}}name": "android.support.FILE_PROVIDER_PATHS",
+            f"{{{ANDROID_NS}}}resource": "@xml/file_paths",
+        })
+
+    ET.indent(tree, space="    ")
+    tree.write(manifest_path, encoding="utf-8", xml_declaration=True)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        print("Usage: patch-android-manifest.py <AndroidManifest.xml>", file=sys.stderr)
+        sys.exit(2)
+    patch_manifest(sys.argv[1])
+    print("Patched AndroidManifest.xml successfully.")

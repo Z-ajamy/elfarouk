@@ -2,7 +2,7 @@
 <html lang="ar" dir="rtl">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <title>Elfarouk Egypt — مدير المبيعات والمشاريع</title>
   <!-- Offline-bundled vendor scripts (populated automatically during APK build) -->
   <link rel="stylesheet" href="css/tailwind.min.css" />
@@ -10,16 +10,14 @@
   <script src="vendor/xlsx.full.min.js"></script>
   <link rel="stylesheet" href="css/app.css" />
 </head>
-<body class="pb-24 min-h-screen flex flex-col bg-[#f4f5f7] text-zinc-900 dark:bg-[#09090b] dark:text-zinc-100 transition-colors duration-200">
-
+<body class="min-h-screen flex flex-col bg-[#f4f5f7] text-zinc-900 dark:bg-[#09090b] dark:text-zinc-100 transition-colors duration-200">
 
   <!-- Top Brand Header (Elfarouk Egypt) -->
   <header class="bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md border-b border-zinc-200/80 dark:border-zinc-800 px-3.5 py-2.5 shadow-[0_1px_10px_rgba(0,0,0,0.04)] sticky top-0 z-30">
     <div class="max-w-2xl mx-auto flex items-center justify-between gap-2">
       <div class="flex items-center gap-2.5 min-w-0">
-        <div class="h-10 px-1.5 rounded-xl bg-white border border-zinc-200/90 shadow-xs flex items-center justify-center shrink-0">
-          <img src="assets/logo.png" alt="Elfarouk Egypt"
-            class="h-8 w-auto object-contain" />
+        <div class="h-10 px-1.5 rounded-xl bg-white border border-zinc-200/90 shadow-sm flex items-center justify-center shrink-0">
+          <img src="assets/logo.png" alt="Elfarouk Egypt" class="h-8 w-auto object-contain" />
         </div>
         <div class="min-w-0">
           <div class="text-sm font-extrabold font-display text-zinc-900 dark:text-white leading-tight truncate">الفاروق إيجيبت</div>
@@ -32,58 +30,90 @@
           class="w-9 h-9 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-200 dark:hover:bg-zinc-700 border border-zinc-200/80 dark:border-zinc-700 flex items-center justify-center transition active:scale-95">
           <i id="themeIcon" data-lucide="moon" class="w-4 h-4"></i>
         </button>
-        <button onclick="openTab('backup')" title="النسخ الاحتياطي"
-          class="h-9 px-3 rounded-xl bg-zinc-900 dark:bg-red-600 text-white hover:opacity-90 flex items-center gap-1.5 text-xs font-bold shadow-xs transition active:scale-95">
+        <button id="headerSyncBadge" onclick="openTab('backup')" title="إعدادات التخزين والنسخ الاحتياطي"
+          class="h-9 px-3 rounded-xl bg-zinc-900 dark:bg-red-600 text-white hover:opacity-90 flex items-center gap-1.5 text-xs font-bold shadow-sm transition active:scale-95">
           <i data-lucide="hard-drive-download" class="w-4 h-4"></i>
-          <span class="hidden sm:inline">نسخ احتياطي</span>
+          <span class="hidden sm:inline">التخزين</span>
         </button>
       </div>
     </div>
   </header>
 
+  <!-- Independent Storage Permission Banner (shown only on Android when permission not yet granted) -->
+  <div id="storagePermBanner" class="hidden max-w-2xl w-full mx-auto px-3.5 pt-3">
+    <div class="bg-amber-50 dark:bg-amber-950/70 border border-amber-300 dark:border-amber-800 rounded-2xl p-3.5 shadow-sm space-y-2.5 text-xs">
+      <div class="flex items-start justify-between gap-2">
+        <div class="space-y-1">
+          <div class="font-extrabold text-amber-900 dark:text-amber-200 flex items-center gap-1.5">
+            <i data-lucide="shield-alert" class="w-4 h-4 text-amber-600 shrink-0"></i>
+            <span>تفعيل مجلد التخزين المستقل (يحفظ الداتا حتى بعد حذف التطبيق)</span>
+          </div>
+          <p class="text-[11px] text-amber-800/90 dark:text-amber-300/90 leading-relaxed">
+            فعّل صلاحية الملفات لقراءة بياناتك السابقة من <span class="font-mono font-bold" dir="ltr">Documents/ElfaroukEgypt</span> بدون الكتابة عليها، وضمان عدم ضياع أي بيانات مستقبلاً.
+          </p>
+        </div>
+        <button onclick="hideStoragePermissionBanner()" class="text-amber-700 dark:text-amber-300 p-1"><i data-lucide="x" class="w-4 h-4"></i></button>
+      </div>
+      <div class="grid grid-cols-2 gap-2">
+        <button onclick="requestIndependentStorageAccess()" class="py-2 px-3 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-extrabold text-[11px]">
+          تفعيل صلاحية Documents
+        </button>
+        <button onclick="pickCustomExternalFolder()" class="py-2 px-3 rounded-xl bg-white dark:bg-zinc-900 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 font-bold text-[11px]">
+          أو اختيار مجلد يدوياً
+        </button>
+      </div>
+    </div>
+  </div>
+
   <!-- Toast Notification -->
-  <div id="toast" class="fixed top-20 left-1/2 -translate-x-1/2 z-[70] hidden bg-zinc-900/95 dark:bg-red-600 text-white text-xs font-bold px-4 py-2.5 rounded-2xl shadow-xl backdrop-blur-md animate-fade-up whitespace-nowrap"></div>
+  <div id="toast" class="fixed top-20 left-1/2 -translate-x-1/2 z-[75] hidden bg-zinc-900/95 dark:bg-red-600 text-white text-xs font-bold px-4 py-2.5 rounded-2xl shadow-xl backdrop-blur-md animate-fade-up max-w-[90vw] text-center"></div>
+
+  <!-- Media Upload / Video Processing Progress Overlay -->
+  <div id="mediaProgressOverlay" class="fixed bottom-24 left-1/2 -translate-x-1/2 z-[72] hidden w-[90vw] max-w-sm bg-zinc-900/95 text-white p-3.5 rounded-2xl shadow-2xl border border-white/10 space-y-2">
+    <div class="flex items-center justify-between text-xs font-bold">
+      <span id="mediaProgressLabel">جاري معالجة الملفات...</span>
+      <i data-lucide="loader-2" class="w-4 h-4 animate-spin text-red-400"></i>
+    </div>
+    <div class="w-full h-2 rounded-full bg-zinc-800 overflow-hidden">
+      <div id="mediaProgressBar" class="h-full bg-red-600 transition-all duration-150" style="width:10%"></div>
+    </div>
+  </div>
 
   <!-- Main Content -->
   <main class="flex-1 max-w-2xl w-full mx-auto px-3.5 py-3.5 space-y-3.5">
 
-    <!-- ==================== TAB 1: PRODUCTS (CLEAN TILE GRID + IN-PAGE DETAIL) ==================== -->
+    <!-- ==================== TAB 1: PRODUCTS ==================== -->
     <section id="tab-products" class="space-y-3">
       <div id="productsBrowseView" class="space-y-3">
-        <!-- Search + Add Bar -->
         <div class="flex items-center gap-2">
-          <div class="relative flex-1">
+          <div class="relative flex-1 min-w-0">
             <i data-lucide="search" class="w-4 h-4 text-zinc-400 absolute right-3 top-2.5"></i>
-            <input id="prodSearch" oninput="renderProductsGrid()" type="text" placeholder="ابحث عن منتج أو قسم..."
-              class="w-full pr-9 pl-3 py-2 text-sm bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl focus:outline-none focus:ring-2 focus:ring-red-600" />
+            <input id="prodSearch" oninput="debouncedRenderProducts()" type="text" placeholder="ابحث عن منتج أو قسم..."
+              class="w-full pr-9 pl-3 py-2 text-sm bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl" />
           </div>
-          <button onclick="openAddNodeModal()" class="bg-red-600 hover:bg-red-700 text-white px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1 shrink-0 shadow-sm">
+          <button onclick="openAddNodeModal()" class="bg-red-600 hover:bg-red-700 text-white px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1 shrink-0 shadow-sm active:scale-95 transition">
             <i data-lucide="plus" class="w-4 h-4"></i>
             إضافة هنا
           </button>
         </div>
 
-        <!-- Breadcrumb Navigation -->
         <div id="prodBreadcrumb" class="flex items-center flex-wrap gap-1.5 text-xs bg-white dark:bg-zinc-900 px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-800"></div>
-
-        <!-- Clean Grid of Tiles -->
         <div id="productsGrid" class="grid grid-cols-2 sm:grid-cols-3 gap-2.5"></div>
       </div>
 
-      <!-- In-Page Product View (Matches Sketch) -->
       <div id="productPageView" class="hidden space-y-3"></div>
     </section>
 
-    <!-- ==================== TAB 2: MATERIALS (TILE GRID + IN-PAGE DETAIL) ==================== -->
+    <!-- ==================== TAB 2: MATERIALS ==================== -->
     <section id="tab-materials" class="hidden space-y-3">
       <div id="materialsBrowseView" class="space-y-3">
         <div class="flex items-center gap-2">
-          <div class="relative flex-1">
+          <div class="relative flex-1 min-w-0">
             <i data-lucide="search" class="w-4 h-4 text-zinc-400 absolute right-3 top-2.5"></i>
-            <input id="matSearch" oninput="renderMaterials()" type="text" placeholder="ابحث في الماتيريالز..."
-              class="w-full pr-9 pl-3 py-2 text-sm bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl focus:outline-none focus:ring-2 focus:ring-red-600" />
+            <input id="matSearch" oninput="debouncedRenderMaterials()" type="text" placeholder="ابحث في الماتيريالز والمواصفات..."
+              class="w-full pr-9 pl-3 py-2 text-sm bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl" />
           </div>
-          <button onclick="openAddMaterialHere()" class="bg-red-600 hover:bg-red-700 text-white px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1 shrink-0 shadow-sm">
+          <button onclick="openAddMaterialHere()" class="bg-red-600 hover:bg-red-700 text-white px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1 shrink-0 shadow-sm active:scale-95 transition">
             <i data-lucide="plus" class="w-4 h-4"></i>
             إضافة هنا
           </button>
@@ -96,17 +126,16 @@
       <div id="materialPageView" class="hidden space-y-3"></div>
     </section>
 
-    <!-- ==================== TAB 3: PRICING HUB (GENERAL / CUSTOM / READY EXCEL) ==================== -->
+    <!-- ==================== TAB 3: PRICING HUB ==================== -->
     <section id="tab-calculator" class="hidden space-y-3">
-      <!-- Browse Grid View -->
       <div id="pricingBrowseView" class="space-y-3">
         <div class="flex items-center gap-2">
-          <div class="relative flex-1">
+          <div class="relative flex-1 min-w-0">
             <i data-lucide="search" class="w-4 h-4 text-zinc-400 absolute right-3 top-2.5"></i>
-            <input id="priceSearch" oninput="renderPricingGrid()" type="text" placeholder="ابحث في الأسعار أو الشيتات..."
-              class="w-full pr-9 pl-3 py-2 text-sm bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl focus:outline-none focus:ring-2 focus:ring-red-600" />
+            <input id="priceSearch" oninput="debouncedRenderPricing()" type="text" placeholder="ابحث في الأسعار أو الشيتات..."
+              class="w-full pr-9 pl-3 py-2 text-sm bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl" />
           </div>
-          <button id="priceAddBtn" onclick="openAddPricingHere()" class="hidden bg-red-600 hover:bg-red-700 text-white px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1 shrink-0 shadow-sm">
+          <button id="priceAddBtn" onclick="openAddPricingHere()" class="hidden bg-red-600 hover:bg-red-700 text-white px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1 shrink-0 shadow-sm active:scale-95 transition">
             <i data-lucide="plus" class="w-4 h-4"></i>
             إضافة هنا
           </button>
@@ -116,94 +145,102 @@
         <div id="pricingGrid" class="grid grid-cols-2 sm:grid-cols-3 gap-2.5"></div>
       </div>
 
-      <!-- In-Page Active Pricing Tool View (General Calc / Custom BOM / Excel Viewer) -->
       <div id="pricingPageView" class="hidden space-y-3"></div>
     </section>
 
-    <!-- ==================== TAB 4: CLIENTS CRM (CUSTOM STATUSES + MEDIA TRACKING) ==================== -->
+    <!-- ==================== TAB 4: CLIENTS CRM ==================== -->
     <section id="tab-clients" class="hidden space-y-3">
       <div id="clientsBrowseView" class="space-y-2.5">
         <div class="flex items-center gap-2">
-          <div class="relative flex-1">
+          <div class="relative flex-1 min-w-0">
             <i data-lucide="search" class="w-4 h-4 text-zinc-400 absolute right-3 top-2.5"></i>
-            <input id="clientSearch" oninput="renderClients()" type="text" placeholder="ابحث باسم العميل أو رقم الهاتف..."
+            <input id="clientSearch" oninput="debouncedRenderClients()" type="text" placeholder="ابحث باسم العميل أو الهاتف أو المنطقة..."
               class="w-full pr-9 pl-3 py-2 text-sm bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl" />
           </div>
           <button onclick="openManageStatusesModal()" title="إدارة حالات العملاء" class="p-2.5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-200 hover:border-red-500 shrink-0">
             <i data-lucide="tags" class="w-4 h-4"></i>
           </button>
-          <button onclick="openAddClientModal()" class="bg-red-600 hover:bg-red-700 text-white px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1 shrink-0 shadow-sm">
+          <button onclick="openAddClientModal()" class="bg-red-600 hover:bg-red-700 text-white px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1 shrink-0 shadow-sm active:scale-95 transition">
             <i data-lucide="user-plus" class="w-4 h-4"></i>
             عميل جديد
           </button>
         </div>
 
-        <!-- Status Shortcut Filter Pills -->
-        <div id="clientStatusPills" class="flex items-center gap-1.5 overflow-x-auto pb-1"></div>
-
-        <!-- Clients List (Newest First) -->
+        <div id="clientStatusPills" class="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar"></div>
         <div id="clientsList" class="space-y-2"></div>
       </div>
 
-      <!-- In-Page Client Tracking View -->
       <div id="clientDetail" class="hidden space-y-3"></div>
     </section>
 
-    <!-- ==================== TAB 5: PORTFOLIO (SMART GEO SEARCH + SHOWCASE) ==================== -->
+    <!-- ==================== TAB 5: PORTFOLIO ==================== -->
     <section id="tab-portfolio" class="hidden space-y-3">
       <div id="portfolioBrowseView" class="space-y-2.5">
-        <div class="bg-white dark:bg-zinc-900 rounded-2xl p-3 border border-zinc-200 dark:border-zinc-800 shadow-xs space-y-2.5">
+        <div class="bg-white dark:bg-zinc-900 rounded-2xl p-3 border border-zinc-200 dark:border-zinc-800 shadow-sm space-y-2.5">
           <div class="flex items-center gap-2">
-            <div class="relative flex-1">
+            <div class="relative flex-1 min-w-0">
               <i data-lucide="map-pin" class="w-4 h-4 text-red-600 absolute right-3 top-2.5"></i>
-              <input id="locSearch" oninput="renderPortfolio()" type="text" placeholder="ابحث بالمكان (التجمع الخامس، زايد، أكتوبر، الساحل...)"
+              <input id="locSearch" oninput="debouncedRenderPortfolio()" type="text" placeholder="ابحث بالمكان (التجمع الخامس، زايد، أكتوبر، الساحل...)"
                 class="w-full pr-9 pl-3 py-2 text-sm bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl" />
             </div>
-            <button onclick="openAddProjectModal()" class="bg-red-600 hover:bg-red-700 text-white px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1 shrink-0 shadow-sm">
+            <button onclick="openAddProjectModal()" class="bg-red-600 hover:bg-red-700 text-white px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1 shrink-0 shadow-sm active:scale-95 transition">
               <i data-lucide="plus" class="w-4 h-4"></i>
               عمل سابق
             </button>
           </div>
-          <div class="flex items-center gap-1.5 overflow-x-auto pb-0.5 text-[11px]">
+          <div id="portfolioQuickZones" class="flex items-center gap-1.5 overflow-x-auto pb-0.5 text-[11px] no-scrollbar">
             <button onclick="quickLoc('')" class="px-2.5 py-1 bg-zinc-900 dark:bg-zinc-700 text-white rounded-full font-bold shrink-0">الكل</button>
-            <button onclick="quickLoc('التجمع الخامس')" class="px-2.5 py-1 bg-zinc-100 dark:bg-zinc-800 rounded-full font-semibold shrink-0 hover:bg-red-50">التجمع الخامس</button>
-            <button onclick="quickLoc('أكتوبر')" class="px-2.5 py-1 bg-zinc-100 dark:bg-zinc-800 rounded-full font-semibold shrink-0 hover:bg-red-50">6 أكتوبر</button>
-            <button onclick="quickLoc('الشيخ زايد')" class="px-2.5 py-1 bg-zinc-100 dark:bg-zinc-800 rounded-full font-semibold shrink-0 hover:bg-red-50">الشيخ زايد</button>
-            <button onclick="quickLoc('مدينتي')" class="px-2.5 py-1 bg-zinc-100 dark:bg-zinc-800 rounded-full font-semibold shrink-0 hover:bg-red-50">مدينتي</button>
-            <button onclick="quickLoc('الساحل')" class="px-2.5 py-1 bg-zinc-100 dark:bg-zinc-800 rounded-full font-semibold shrink-0 hover:bg-red-50">الساحل</button>
+            <button onclick="quickLoc('التجمع الخامس')" class="px-2.5 py-1 bg-zinc-100 dark:bg-zinc-800 rounded-full font-semibold shrink-0 hover:bg-red-50 dark:hover:bg-red-950/50">التجمع الخامس</button>
+            <button onclick="quickLoc('أكتوبر')" class="px-2.5 py-1 bg-zinc-100 dark:bg-zinc-800 rounded-full font-semibold shrink-0 hover:bg-red-50 dark:hover:bg-red-950/50">6 أكتوبر</button>
+            <button onclick="quickLoc('الشيخ زايد')" class="px-2.5 py-1 bg-zinc-100 dark:bg-zinc-800 rounded-full font-semibold shrink-0 hover:bg-red-50 dark:hover:bg-red-950/50">الشيخ زايد</button>
+            <button onclick="quickLoc('مدينتي')" class="px-2.5 py-1 bg-zinc-100 dark:bg-zinc-800 rounded-full font-semibold shrink-0 hover:bg-red-50 dark:hover:bg-red-950/50">مدينتي</button>
+            <button onclick="quickLoc('الساحل')" class="px-2.5 py-1 bg-zinc-100 dark:bg-zinc-800 rounded-full font-semibold shrink-0 hover:bg-red-50 dark:hover:bg-red-950/50">الساحل</button>
+            <button onclick="quickLoc('السخنة')" class="px-2.5 py-1 bg-zinc-100 dark:bg-zinc-800 rounded-full font-semibold shrink-0 hover:bg-red-50 dark:hover:bg-red-950/50">السخنة</button>
           </div>
         </div>
         <div id="portfolioResults" class="space-y-2.5"></div>
       </div>
 
-      <!-- In-Page Portfolio Project Showcase View -->
       <div id="portfolioPageView" class="hidden space-y-3"></div>
     </section>
 
-    <!-- ==================== TAB 6: BACKUP & PERSISTENT STORAGE ==================== -->
+    <!-- ==================== TAB 6: BACKUP & INDEPENDENT STORAGE ==================== -->
     <section id="tab-backup" class="hidden space-y-3">
-      <div class="bg-white dark:bg-zinc-900 rounded-2xl p-4 border border-zinc-200 dark:border-zinc-800 shadow-xs space-y-3">
-        <div class="flex items-center justify-between">
+      <div class="bg-white dark:bg-zinc-900 rounded-2xl p-4 border border-zinc-200 dark:border-zinc-800 shadow-sm space-y-3.5">
+        <div class="flex items-center justify-between gap-2">
           <h2 class="text-sm font-extrabold font-display flex items-center gap-2">
             <i data-lucide="shield-check" class="w-5 h-5 text-red-600"></i>
-            النسخ الاحتياطي والحفظ الدائم
+            التخزين المستقل والنسخ الاحتياطي
           </h2>
-          <span id="fsStatusBadge" class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-zinc-100 dark:bg-zinc-800 text-zinc-500">محلي</span>
+          <span id="fsStatusBadge" class="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-zinc-100 dark:bg-zinc-800 text-zinc-500">محلي</span>
         </div>
 
-        <div class="bg-zinc-50 dark:bg-zinc-800/70 rounded-xl p-3 border border-zinc-200 dark:border-zinc-700 text-xs space-y-1">
-          <div class="font-bold">مسار الحفظ الدائم على الأندرويد:</div>
-          <div class="font-mono text-[11px] text-red-600 dark:text-red-400" dir="ltr">Documents/ElfaroukEgypt/records/ &amp; media/</div>
-          <div id="fsSyncInfo" class="text-[11px] text-zinc-500">يتم الحفظ التلقائي في المجلد الخارجي لضمان بقاء البيانات بعد حذف التطبيق.</div>
+        <div class="bg-zinc-50 dark:bg-zinc-800/70 rounded-xl p-3 border border-zinc-200 dark:border-zinc-700 text-xs space-y-1.5">
+          <div class="font-bold">مسار الحفظ المستقل (يبقى بعد حذف التطبيق):</div>
+          <div id="fsExternalPath" class="font-mono text-[11px] text-red-600 dark:text-red-400 break-all" dir="ltr">Documents/ElfaroukEgypt/</div>
+          <div id="fsSyncInfo" class="text-[11px] text-zinc-500 leading-relaxed">يقرأ التطبيق الداتا الموجودة في هذا المجلد تلقائياً بدون الكتابة عليها، ويحفظ التعديلات سطرياً والصور والفيديوهات كملفات حقيقية.</div>
+        </div>
+
+        <div id="fsStatsGrid" class="grid grid-cols-2 sm:grid-cols-4 gap-2"></div>
+
+        <div class="grid grid-cols-2 gap-2">
+          <button onclick="requestIndependentStorageAccess()" class="py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center justify-center gap-1.5">
+            <i data-lucide="folder-check" class="w-4 h-4"></i>
+            تفعيل/تأكيد الصلاحية
+          </button>
+          <button onclick="pickCustomExternalFolder()" class="py-2.5 px-3 rounded-xl bg-zinc-900 dark:bg-zinc-800 text-white text-xs font-bold flex items-center justify-center gap-1.5">
+            <i data-lucide="folder-open" class="w-4 h-4"></i>
+            اختيار مجلد خارجي
+          </button>
         </div>
 
         <button onclick="exportBackup()" class="w-full bg-red-600 hover:bg-red-700 text-white py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5">
           <i data-lucide="share-2" class="w-4 h-4"></i>
-          تصدير ومشاركة قاعدة البيانات (JSON)
+          تصدير ومشاركة نسخة كاملة للسجلات (JSON)
         </button>
 
         <div class="border-t border-zinc-100 dark:border-zinc-800 pt-3 space-y-2">
-          <div class="text-xs font-bold">استيراد نسخة احتياطية:</div>
+          <div class="text-xs font-bold">استيراد نسخة احتياطية من ملف JSON:</div>
           <div class="grid grid-cols-2 gap-2">
             <label class="bg-emerald-600 hover:bg-emerald-700 text-white py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer">
               <i data-lucide="git-merge" class="w-4 h-4"></i>
@@ -219,7 +256,7 @@
         </div>
 
         <div class="grid grid-cols-2 gap-2 pt-1">
-          <button onclick="restoreFromExternalFolder(true)" class="border border-zinc-300 dark:border-zinc-700 py-2 rounded-xl text-xs font-bold">استعادة من Documents</button>
+          <button onclick="restoreFromExternalFolder(true)" class="border border-zinc-300 dark:border-zinc-700 py-2 rounded-xl text-xs font-bold hover:border-emerald-500">قراءة من المجلد المستقل</button>
           <button onclick="resetDemoData()" class="border border-red-300 dark:border-red-900 text-red-600 dark:text-red-400 py-2 rounded-xl text-xs font-bold">إعادة الافتراضي</button>
         </div>
       </div>
@@ -227,26 +264,26 @@
   </main>
 
   <!-- Bottom 5-Tab Navigation -->
-  <nav class="fixed bottom-0 inset-x-0 bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md border-t border-zinc-200/90 dark:border-zinc-800 z-30 shadow-[0_-4px_20px_rgba(0,0,0,0.05)]">
+  <nav class="nav-safe-bottom fixed bottom-0 inset-x-0 bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md border-t border-zinc-200/90 dark:border-zinc-800 z-30 shadow-[0_-4px_20px_rgba(0,0,0,0.05)]">
     <div class="max-w-2xl mx-auto grid grid-cols-5 px-1.5 py-1.5">
       <button id="nav-products" onclick="openTab('products')" class="nav-item py-1 flex flex-col items-center gap-0.5 text-[11px] nav-active">
-        <span class="nav-pill px-3.5 py-1 rounded-full transition-colors"><i data-lucide="layout-grid" class="w-4 h-4"></i></span>
+        <span class="nav-pill px-3.5 py-1 rounded-full transition-all"><i data-lucide="layout-grid" class="w-4 h-4"></i></span>
         <span>المنتجات</span>
       </button>
       <button id="nav-materials" onclick="openTab('materials')" class="nav-item py-1 flex flex-col items-center gap-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">
-        <span class="nav-pill px-3.5 py-1 rounded-full transition-colors"><i data-lucide="layers" class="w-4 h-4"></i></span>
+        <span class="nav-pill px-3.5 py-1 rounded-full transition-all"><i data-lucide="layers" class="w-4 h-4"></i></span>
         <span>الماتيريالز</span>
       </button>
       <button id="nav-calculator" onclick="openTab('calculator')" class="nav-item py-1 flex flex-col items-center gap-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">
-        <span class="nav-pill px-3.5 py-1 rounded-full transition-colors"><i data-lucide="calculator" class="w-4 h-4"></i></span>
+        <span class="nav-pill px-3.5 py-1 rounded-full transition-all"><i data-lucide="calculator" class="w-4 h-4"></i></span>
         <span>الأسعار</span>
       </button>
-      <button id="nav-clients" onclick="openTab('clients')" class="nav-item py-1 flex flex-col items-center gap-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">
-        <span class="nav-pill px-3.5 py-1 rounded-full transition-colors"><i data-lucide="users" class="w-4 h-4"></i></span>
+      <button id="nav-clients" onclick="openTab('clients', true)" class="nav-item py-1 flex flex-col items-center gap-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+        <span class="nav-pill px-3.5 py-1 rounded-full transition-all"><i data-lucide="users" class="w-4 h-4"></i></span>
         <span>العملاء</span>
       </button>
       <button id="nav-portfolio" onclick="openTab('portfolio')" class="nav-item py-1 flex flex-col items-center gap-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">
-        <span class="nav-pill px-3.5 py-1 rounded-full transition-colors"><i data-lucide="map-pinned" class="w-4 h-4"></i></span>
+        <span class="nav-pill px-3.5 py-1 rounded-full transition-all"><i data-lucide="map-pinned" class="w-4 h-4"></i></span>
         <span>الأعمال</span>
       </button>
     </div>
@@ -254,26 +291,30 @@
 
   <!-- Modal -->
   <div id="modal" onclick="if(event.target===this) closeModal()" class="fixed inset-0 bg-black/60 backdrop-blur-[2px] z-50 hidden flex items-end sm:items-center justify-center p-3">
-    <div class="bg-white dark:bg-zinc-900 w-full max-w-lg rounded-3xl p-4 max-h-[86vh] overflow-y-auto space-y-3 shadow-2xl border border-zinc-200/80 dark:border-zinc-800 animate-fade-up">
+    <div class="bg-white dark:bg-zinc-900 w-full max-w-lg rounded-3xl p-4 max-h-[88vh] overflow-y-auto space-y-3 shadow-2xl border border-zinc-200/80 dark:border-zinc-800 animate-fade-up">
       <div class="flex items-center justify-between border-b border-zinc-100 dark:border-zinc-800 pb-2">
-        <h3 id="modalTitle" class="text-sm font-extrabold"></h3>
-        <button onclick="closeModal()" class="p-1 text-zinc-400 hover:text-red-600"><i data-lucide="x" class="w-5 h-5"></i></button>
+        <h3 id="modalTitle" class="text-sm font-extrabold font-display"></h3>
+        <button onclick="closeModal()" class="p-1.5 rounded-xl text-zinc-400 hover:text-red-600 hover:bg-zinc-100 dark:hover:bg-zinc-800"><i data-lucide="x" class="w-5 h-5"></i></button>
       </div>
       <div id="modalBody" class="space-y-3"></div>
     </div>
   </div>
 
-
   <!-- Fullscreen Media Lightbox -->
   <div id="lightbox" class="fixed inset-0 bg-black z-[60] hidden flex flex-col justify-between select-none">
-    <div class="flex items-center justify-between p-3 text-white bg-gradient-to-b from-black/80 to-transparent">
+    <div class="flex items-center justify-between p-3 text-white bg-gradient-to-b from-black/85 to-transparent gap-2">
       <div class="flex items-center gap-2">
         <button onclick="closeLightbox()" class="p-2 rounded-full bg-white/10 hover:bg-white/20"><i data-lucide="x" class="w-5 h-5"></i></button>
         <span id="lbCounter" class="text-xs font-bold">1 / 1</span>
       </div>
-      <button onclick="shareCurrentLightboxMedia()" class="bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 rounded-full text-xs font-bold flex items-center gap-1.5">
-        <i data-lucide="share-2" class="w-4 h-4"></i> مشاركة
-      </button>
+      <div class="flex items-center gap-1.5">
+        <button onclick="deleteCurrentLightboxMedia()" title="حذف هذا الملف" class="p-2 rounded-full bg-white/10 hover:bg-red-600 text-white">
+          <i data-lucide="trash-2" class="w-4 h-4"></i>
+        </button>
+        <button onclick="shareCurrentLightboxMedia()" class="bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 rounded-full text-xs font-bold flex items-center gap-1.5">
+          <i data-lucide="share-2" class="w-4 h-4"></i> مشاركة
+        </button>
+      </div>
     </div>
 
     <div id="lbStage" class="flex-1 flex items-center justify-center relative overflow-hidden px-2"
@@ -287,10 +328,11 @@
       </button>
     </div>
 
-    <div id="lbCaption" class="p-3 text-center text-xs text-zinc-300 bg-gradient-to-t from-black/80 to-transparent"></div>
+    <div id="lbCaption" class="p-3 text-center text-xs text-zinc-300 bg-gradient-to-t from-black/85 to-transparent"></div>
   </div>
 
-  <!-- Modular App Scripts (Easy to read & maintain in VSCode) -->
+  <!-- Modular App Scripts -->
+  <script src="js/utils.js"></script>
   <script src="js/data.js"></script>
   <script src="js/storage.js"></script>
   <script src="js/media.js"></script>

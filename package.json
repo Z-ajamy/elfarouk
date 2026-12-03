@@ -1,7 +1,7 @@
 {
   "name": "elfarouk-egypt-app",
-  "version": "2.1.0",
-  "description": "Elfarouk Egypt — High-Performance Offline Modular App (Capacitor 6)",
+  "version": "4.0.0",
+  "description": "Elfarouk Egypt — High-Performance Offline Modular App with Independent Storage (Capacitor 6)",
   "scripts": {
     "build:css": "npx tailwindcss -i www/css/input.css -o www/css/tailwind.min.css --minify",
     "cap:sync": "npx cap sync android"

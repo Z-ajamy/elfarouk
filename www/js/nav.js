@@ -14,7 +14,11 @@ function handleBackNavigation() {
   // 3. Products tab: Detail -> Subfolder -> Root
   if (activeTab === 'products') {
     const page = document.getElementById('productPageView');
-    if (page && !page.classList.contains('hidden')) { closeProductPage(); return true; }
+    if (page && !page.classList.contains('hidden')) {
+      closeProductPage();
+      renderProductsGrid();
+      return true;
+    }
     if (currentFolderId) {
       const cur = appData.nodes.find(n => n.id === currentFolderId);
       navigateFolder(cur ? cur.parentId : null);
@@ -25,14 +29,22 @@ function handleBackNavigation() {
   // 4. Materials tab: Detail -> Group -> Root
   if (activeTab === 'materials') {
     const page = document.getElementById('materialPageView');
-    if (page && !page.classList.contains('hidden')) { closeMaterialPage(); return true; }
+    if (page && !page.classList.contains('hidden')) {
+      closeMaterialPage();
+      renderMaterials();
+      return true;
+    }
     if (currentMatGroupId) { navigateMatGroup(null); return true; }
   }
 
   // 5. Pricing tab: Active tool -> Subfolder -> Root
   if (activeTab === 'calculator') {
     const page = document.getElementById('pricingPageView');
-    if (page && !page.classList.contains('hidden')) { closePricingPage(); renderPricingGrid(); return true; }
+    if (page && !page.classList.contains('hidden')) {
+      closePricingPage();
+      renderPricingGrid();
+      return true;
+    }
     if (currentPriceFolderId) {
       const cur = appData.pricingNodes.find(n => n.id === currentPriceFolderId);
       navigatePricingFolder(cur ? cur.parentId : null);
@@ -42,6 +54,7 @@ function handleBackNavigation() {
 
   // 6. Clients tab: Client detail -> List
   if (activeTab === 'clients' && activeClientId) {
+    if (typeof stopActiveVoiceRecorderIfAny === 'function') stopActiveVoiceRecorderIfAny(true);
     activeClientId = null;
     renderClients();
     return true;
@@ -50,7 +63,11 @@ function handleBackNavigation() {
   // 7. Portfolio tab: Project detail -> List
   if (activeTab === 'portfolio') {
     const page = document.getElementById('portfolioPageView');
-    if (page && !page.classList.contains('hidden')) { closePortfolioPage(); renderPortfolio(); return true; }
+    if (page && !page.classList.contains('hidden')) {
+      closePortfolioPage();
+      renderPortfolio();
+      return true;
+    }
   }
 
   // 8. If on another tab, return to Products root tab
@@ -72,14 +89,12 @@ function handleBackNavigation() {
 }
 
 function initBackButtonSupport() {
-  // Capacitor Native Android Hardware Back Button
   const capApp = getCapPlugin('App');
   if (capApp && capApp.addListener) {
     capApp.addListener('backButton', () => {
       handleBackNavigation();
     });
   }
-  // Browser / PWA popstate support
   try {
     history.pushState({ guard: true }, '');
     window.addEventListener('popstate', () => {

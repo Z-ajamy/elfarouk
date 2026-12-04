@@ -28,7 +28,10 @@ function navigatePricingFolder(id) {
   currentPriceFolderId = id;
   _priceLimit = 40;
   const s = document.getElementById('priceSearch');
-  if (s) s.value = '';
+  if (s) {
+    s.value = '';
+    if (typeof syncSearchClearBtnForInput === 'function') syncSearchClearBtnForInput(s);
+  }
   renderPricingGrid();
 }
 
@@ -64,13 +67,20 @@ function renderPricingGrid() {
     cur = node.parentId;
   }
   bcEl.innerHTML = `
-    <button onclick="navigatePricingFolder(null)" class="font-bold ${!currentPriceFolderId ? 'text-red-600 dark:text-red-400' : 'text-zinc-500'} flex items-center gap-1">
-      <i data-lucide="calculator" class="w-3.5 h-3.5"></i> الأسعار
-    </button>
-    ${path.map((n, idx) => `
-      <span class="text-zinc-400">/</span>
-      <button onclick="navigatePricingFolder('${escAttr(n.id)}')" class="font-bold ${idx === path.length - 1 ? 'text-red-600 dark:text-red-400' : 'text-zinc-500'}">${escHtml(n.emoji || '')} ${escHtml(n.name)}</button>
-    `).join('')}`;
+    <div class="flex items-center flex-wrap gap-1.5 flex-1 min-w-0">
+      <button onclick="navigatePricingFolder(null)" class="font-bold ${!currentPriceFolderId ? 'text-red-600 dark:text-red-400' : 'text-zinc-500'} flex items-center gap-1">
+        <i data-lucide="calculator" class="w-3.5 h-3.5"></i> الأسعار
+      </button>
+      ${path.map((n, idx) => `
+        <span class="text-zinc-400">/</span>
+        <button onclick="navigatePricingFolder('${escAttr(n.id)}')" class="font-bold ${idx === path.length - 1 ? 'text-red-600 dark:text-red-400' : 'text-zinc-500'}">${escHtml(n.emoji || '')} ${escHtml(n.name)}</button>
+      `).join('')}
+    </div>
+    ${currentPriceFolderId ? `
+      <button onclick="openEditPricingNodeModal('${escAttr(currentPriceFolderId)}')" title="تعديل المجلد الحالي"
+        class="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-zinc-100 dark:bg-zinc-800 hover:bg-red-50 hover:text-red-600 dark:hover:text-red-400 text-[11px] font-bold text-zinc-700 dark:text-zinc-200 transition">
+        <i data-lucide="pencil" class="w-3 h-3"></i> تعديل المجلد
+      </button>` : ''}`;
 
   let items = q
     ? appData.pricingNodes.filter(n => normalizeAr(`${n.name} ${n.desc || ''} ${n.fileName || ''}`).includes(q))
@@ -137,8 +147,9 @@ function renderPricingGrid() {
           ${n.desc ? `<div class="text-[10px] text-zinc-400 mt-0.5 line-clamp-1">${escHtml(n.desc)}</div>` : ''}
         </div>
 
-        <div class="w-full flex items-center justify-end pt-1.5 border-t border-zinc-100 dark:border-zinc-800 text-[10px]">
-          ${!isRoot ? `<button onclick="event.stopPropagation(); deletePricingNode('${escAttr(n.id)}')" class="text-zinc-400 hover:text-red-600"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>` : '<span></span>'}
+        <div class="w-full flex items-center justify-between pt-1.5 border-t border-zinc-100 dark:border-zinc-800 text-[10px]">
+          <button onclick="event.stopPropagation(); openEditPricingNodeModal('${escAttr(n.id)}')" class="text-zinc-600 dark:text-zinc-300 hover:text-red-600 font-bold">تعديل</button>
+          ${!isRoot ? `<button onclick="event.stopPropagation(); deletePricingNode('${escAttr(n.id)}')" class="text-zinc-400 hover:text-red-600 p-0.5"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>` : '<span class="text-[9px] text-zinc-400">قسم رئيسي</span>'}
         </div>
       </div>`;
   }).join('');
@@ -289,6 +300,103 @@ function saveNewCustomOrFolder() {
   saveData('pricingNodes'); closeModal();
   if (kind === 'custom_item') openCustomBuilder(newNode.id);
   else renderPricingGrid();
+}
+
+function getPricingNodeRootType(node) {
+  let cur = node;
+  const seen = new Set();
+  while (cur && !seen.has(cur.id)) {
+    seen.add(cur.id);
+    if (cur.rootType) return cur.rootType;
+    cur = (appData.pricingNodes || []).find(x => x.id === cur.parentId) || null;
+  }
+  return null;
+}
+
+function openEditPricingNodeModal(nid) {
+  const n = (appData.pricingNodes || []).find(x => x.id === nid);
+  if (!n) return;
+  const isRoot = n.parentId === null;
+  const rootType = getPricingNodeRootType(n);
+  const blocked = getDescendantNodeIds(appData.pricingNodes || [], nid);
+
+  let parentSelectHtml = '';
+  if (!isRoot && rootType) {
+    const validFolders = (appData.pricingNodes || []).filter(f =>
+      f.type === 'folder' && !blocked.has(f.id) && getPricingNodeRootType(f) === rootType
+    );
+    if (validFolders.length) {
+      parentSelectHtml = `
+        <div>
+          <label class="block text-[11px] font-bold text-zinc-500 mb-1">المجلد الأب (الموقع)</label>
+          ${renderCustomSelect({
+            id: 'epnParentId',
+            value: n.parentId || validFolders[0].id,
+            title: 'نقل إلى مجلد آخر',
+            searchable: validFolders.length > 6,
+            options: validFolders.map(f => ({ value: f.id, label: f.name, emoji: f.emoji || '📁' }))
+          })}
+        </div>`;
+    }
+  }
+
+  let prodLinkHtml = '';
+  if (n.type === 'custom_item' && typeof renderCatalogPickerField === 'function') {
+    prodLinkHtml = `
+      <div>
+        <label class="block text-[11px] font-bold text-zinc-500 mb-1">ربط بمنتج في الكتالوج (اختياري)</label>
+        ${renderCatalogPickerField({
+          id: 'epnLinkedProd',
+          value: n.linkedProductId || '',
+          title: 'اختيار المنتج المرتبط بالتسعيرة',
+          placeholder: 'اختر نوع المنتج من الكتالوج (مجلد بمجلد)...'
+        })}
+      </div>`;
+  }
+
+  const labelKind = n.type === 'folder' ? 'مجلد' : (n.type === 'excel_item' ? 'ملف إكسيل' : (n.type === 'custom_item' ? 'تسعيرة مخصصة' : 'حاسبة سعر'));
+  openModal(`تعديل ${labelKind}: ${n.name}`, `
+    <div class="space-y-2.5 text-xs">
+      <div class="grid grid-cols-4 gap-2">
+        <input id="epnEmoji" value="${escAttr(n.emoji || '📁')}" class="col-span-1 p-2.5 text-center text-lg bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
+        <input id="epnName" value="${escAttr(n.name)}" placeholder="الاسم" class="col-span-3 p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl font-bold" />
+      </div>
+      <textarea id="epnDesc" rows="2" placeholder="وصف مختصر (اختياري)" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl">${escHtml(n.desc || '')}</textarea>
+      ${parentSelectHtml}
+      ${prodLinkHtml}
+      <button onclick="saveEditedPricingNode('${escAttr(n.id)}')" class="w-full bg-red-600 hover:bg-red-700 text-white py-2.5 rounded-xl font-bold">حفظ التعديلات</button>
+      ${!isRoot ? `<button onclick="closeModal(); deletePricingNode('${escAttr(n.id)}')" class="w-full border border-red-300 dark:border-red-900 text-red-600 dark:text-red-400 py-2 rounded-xl font-bold">حذف من الأسعار</button>` : ''}
+    </div>`);
+}
+
+function saveEditedPricingNode(nid) {
+  const n = (appData.pricingNodes || []).find(x => x.id === nid);
+  if (!n) return;
+  const name = trimOf('epnName');
+  if (!name) return showToast('اكتب الاسم أولاً');
+  n.name = name;
+  n.emoji = trimOf('epnEmoji') || (n.type === 'folder' ? '📁' : '🏷️');
+  n.desc = trimOf('epnDesc');
+
+  const parentEl = document.getElementById('epnParentId');
+  if (parentEl && n.parentId !== null) {
+    const newParent = parentEl.value;
+    const blocked = getDescendantNodeIds(appData.pricingNodes || [], nid);
+    if (newParent && !blocked.has(newParent)) {
+      n.parentId = newParent;
+    } else if (newParent && blocked.has(newParent)) {
+      return showToast('لا يمكن نقل المجلد داخل نفسه أو مجلد فرعي منه');
+    }
+  }
+  const prodEl = document.getElementById('epnLinkedProd');
+  if (prodEl && n.type === 'custom_item') {
+    n.linkedProductId = prodEl.value || null;
+  }
+
+  saveData('pricingNodes');
+  closeModal();
+  renderPricingGrid();
+  showToast('تم حفظ تعديلات المجلد / العنصر');
 }
 
 /* ==================== 1. GENERAL PRICING CALCULATOR ==================== */
@@ -1152,6 +1260,8 @@ async function uploadExcelFile(ev) {
   } catch (err) {
     hideMediaProgress();
     showToast('تعذر قراءة ملف الإكسيل');
+  } finally {
+    if (ev && ev.target) ev.target.value = '';
   }
 }
 

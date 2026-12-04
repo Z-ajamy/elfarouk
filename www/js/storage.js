@@ -129,6 +129,40 @@ async function idbSetMeta(key, value) {
   } catch (e) { return false; }
 }
 
+async function idbReplaceTableRows(table, rows) {
+  try {
+    const db = await openCoreDB();
+    return await new Promise((res) => {
+      const tx = db.transaction(table, 'readwrite');
+      const store = tx.objectStore(table);
+      store.clear();
+      for (let i = 0; i < (rows || []).length; i++) {
+        const row = rows[i];
+        if (row && row.id) store.put(row);
+      }
+      tx.oncomplete = () => res(true);
+      tx.onerror = () => res(false);
+    });
+  } catch (e) { return false; }
+}
+
+async function idbPutBatch(table, rows) {
+  if (!rows || !rows.length) return true;
+  if (rows.length === 1) return idbPutRow(table, rows[0]);
+  try {
+    const db = await openCoreDB();
+    return await new Promise((res) => {
+      const tx = db.transaction(table, 'readwrite');
+      const store = tx.objectStore(table);
+      for (let i = 0; i < rows.length; i++) {
+        if (rows[i] && rows[i].id) store.put(rows[i]);
+      }
+      tx.oncomplete = () => res(true);
+      tx.onerror = () => res(false);
+    });
+  } catch (e) { return false; }
+}
+
 async function saveBlobToIDB(key, blob) {
   try {
     const db = await openCoreDB();
@@ -136,7 +170,13 @@ async function saveBlobToIDB(key, blob) {
       const tx = db.transaction('blobs', 'readwrite');
       tx.objectStore('blobs').put(blob, key);
       tx.oncomplete = () => res(true);
-      tx.onerror = () => res(false);
+      tx.onerror = (ev) => {
+        const err = ev && ev.target ? ev.target.error : null;
+        if (err && err.name === 'QuotaExceededError' && typeof showToast === 'function') {
+          showToast('مساحة تخزين المتصفح ممتلئة — يُنصح بالتخزين المستقل');
+        }
+        res(false);
+      };
     });
   } catch (e) { return false; }
 }
@@ -333,12 +373,32 @@ async function deleteRecordFromExternal(table, id) {
   return false;
 }
 
+function collectAppSettingsForBackup() {
+  let officeWaPhone = '';
+  try { officeWaPhone = localStorage.getItem('elfarouk_office_wa') || ''; } catch (e) {}
+  return { officeWaPhone };
+}
+
+function applyImportedSettings(settingsObj, overwriteExisting = false) {
+  if (!settingsObj || typeof settingsObj !== 'object') return;
+  if (settingsObj.officeWaPhone) {
+    try {
+      const cur = localStorage.getItem('elfarouk_office_wa') || '';
+      if (overwriteExisting || !cur) {
+        localStorage.setItem('elfarouk_office_wa', String(settingsObj.officeWaPhone).trim());
+        idbSetMeta('officeWaPhone', String(settingsObj.officeWaPhone).trim()).catch(() => {});
+      }
+    } catch (e) {}
+  }
+}
+
 async function writeExternalMetaMarker() {
   const meta = {
     schemaVersion: CURRENT_SCHEMA_VERSION,
     appId: 'com.elfaroukegypt.app',
     initialized: true,
-    updatedAt: Date.now()
+    updatedAt: Date.now(),
+    settings: collectAppSettingsForBackup()
   };
   const data = JSON.stringify(meta, null, 2);
   const native = getNativePlugin();
@@ -363,10 +423,7 @@ function snapshotRowHashes() {
 async function mirrorAppDataToIDB() {
   if (!appData) return;
   for (const t of TABLES) {
-    await idbClearTable(t);
-    for (const row of (appData[t] || [])) {
-      if (row && row.id) await idbPutRow(t, row);
-    }
+    await idbReplaceTableRows(t, appData[t] || []);
   }
 }
 
@@ -397,13 +454,21 @@ async function _performFlushDirtyRows(options = {}) {
     const prevMap = _rowHashes[t];
     const currList = appData[t] || [];
     const currIds = new Set();
+    const toPut = [];
 
     for (const row of currList) {
       if (!row || !row.id) continue;
       currIds.add(row.id);
       const serialized = JSON.stringify(row);
       if (prevMap.get(row.id) !== serialized) {
-        await idbPutRow(t, row);
+        toPut.push({ row, serialized });
+      }
+    }
+
+    if (toPut.length) {
+      await idbPutBatch(t, toPut.map(x => x.row));
+      for (let i = 0; i < toPut.length; i++) {
+        const { row, serialized } = toPut[i];
         if (canWriteExternal) await writeRecordToExternal(t, row);
         prevMap.set(row.id, serialized);
         changedCount++;
@@ -541,6 +606,19 @@ async function resolveExternalPathUrl(relPath) {
   return '';
 }
 
+const _MAX_OBJECT_URL_CACHE = 80;
+function cacheObjectUrl(key, url) {
+  if (!key || !url) return;
+  if (_objectUrlCache.size >= _MAX_OBJECT_URL_CACHE && !_objectUrlCache.has(key)) {
+    const oldestKey = _objectUrlCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      try { URL.revokeObjectURL(_objectUrlCache.get(oldestKey)); } catch (e) {}
+      _objectUrlCache.delete(oldestKey);
+    }
+  }
+  _objectUrlCache.set(key, url);
+}
+
 async function resolveMediaPlayableUrl(m, preferThumb = false) {
   if (!m) return { url: '', revoke: false };
 
@@ -554,7 +632,7 @@ async function resolveMediaPlayableUrl(m, preferThumb = false) {
       const tb = await getBlobFromIDB(m.thumbBlobKey);
       if (tb) {
         const u = URL.createObjectURL(tb);
-        _objectUrlCache.set(m.thumbBlobKey, u);
+        cacheObjectUrl(m.thumbBlobKey, u);
         return { url: u, revoke: false };
       }
     }
@@ -575,7 +653,7 @@ async function resolveMediaPlayableUrl(m, preferThumb = false) {
     const blob = await getBlobFromIDB(m.blobKey);
     if (blob) {
       const u = URL.createObjectURL(blob);
-      _objectUrlCache.set(m.blobKey, u);
+      cacheObjectUrl(m.blobKey, u);
       return { url: u, revoke: false };
     }
   }
@@ -661,10 +739,19 @@ function migrateData(parsed, isBrandNew = false) {
 
 function parseExternalScanResult(scanRes) {
   if (!scanRes || !scanRes.foundAny) return null;
+  if (scanRes.metaJson && scanRes.metaJson.trim()) {
+    try {
+      const meta = JSON.parse(scanRes.metaJson);
+      if (meta && meta.settings) applyImportedSettings(meta.settings, false);
+    } catch (e) {}
+  }
   if (scanRes.legacyDbJson && scanRes.legacyDbJson.trim()) {
     try {
       const leg = JSON.parse(scanRes.legacyDbJson);
-      if (leg && typeof leg === 'object') return migrateData(leg, false);
+      if (leg && typeof leg === 'object') {
+        if (leg.settings) applyImportedSettings(leg.settings, false);
+        return migrateData(leg, false);
+      }
     } catch (e) {}
   }
   const t = scanRes.tables || {};
@@ -1155,12 +1242,18 @@ async function updateStorageStatusUI(lastChangedCount = 0) {
 }
 
 /* ==================== EXPORT & IMPORT ==================== */
-async function exportBackup() {
+function getBackupDateStamp() {
+  if (typeof localDateStr === 'function') return localDateStr();
+  return new Date().toISOString().slice(0, 10);
+}
+
+async function exportBackup(saveLocalOnly = false) {
   showToast('جاري تجهيز النسخة الاحتياطية...');
   const payload = {
     app: 'ElfaroukEgypt',
     schemaVersion: CURRENT_SCHEMA_VERSION,
     exportedAt: new Date().toISOString(),
+    settings: collectAppSettingsForBackup(),
     nodes: appData.nodes || [],
     materialGroups: appData.materialGroups || [],
     pricingNodes: appData.pricingNodes || [],
@@ -1169,10 +1262,34 @@ async function exportBackup() {
     portfolio: appData.portfolio || []
   };
   const jsonStr = JSON.stringify(payload, null, 2);
-  const fileName = `elfarouk_backup_${new Date().toISOString().slice(0, 10)}.json`;
+  const stamp = getBackupDateStamp();
+  const fileName = saveLocalOnly
+    ? `elfarouk_backup_${stamp}_${Date.now().toString().slice(-4)}.json`
+    : `elfarouk_backup_${stamp}.json`;
 
   const native = getNativePlugin();
-  if (native) {
+  if (saveLocalOnly) {
+    if (native && _storageStatus.activeMode !== 'none') {
+      try {
+        const res = await native.writeExternalText({ relPath: `backups/${fileName}`, data: jsonStr });
+        if (res && res.ok) {
+          await writeExternalMetaMarker();
+          showToast(`تم حفظ النسخة في backups/${fileName}`);
+          return;
+        }
+      } catch (e) {}
+    } else if (_webDirHandle) {
+      const ok = await webFsWriteText(_webDirHandle, `backups/${fileName}`, jsonStr);
+      if (ok) {
+        await writeExternalMetaMarker();
+        showToast(`تم حفظ النسخة في backups/${fileName}`);
+        return;
+      }
+    }
+    // Fallback to normal download if no external folder is active
+  }
+
+  if (native && !saveLocalOnly) {
     try {
       await native.exportTextViaShare({ fileName, data: jsonStr, mimeType: 'application/json' });
       showToast('تم حفظ وتصدير النسخة الاحتياطية');
@@ -1182,7 +1299,7 @@ async function exportBackup() {
 
   const fs = getCapPlugin('Filesystem');
   const share = getCapPlugin('Share');
-  if (fs && share) {
+  if (fs && share && !saveLocalOnly) {
     try {
       const written = await fs.writeFile({ path: fileName, data: jsonStr, directory: 'CACHE', encoding: 'utf8' });
       await share.share({ title: fileName, url: written.uri, dialogTitle: 'مشاركة أو حفظ النسخة الاحتياطية' });
@@ -1192,7 +1309,7 @@ async function exportBackup() {
 
   const blob = new Blob([jsonStr], { type: 'application/json' });
   const file = new File([blob], fileName, { type: 'application/json' });
-  if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
+  if (!saveLocalOnly && navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
     try { await navigator.share({ title: fileName, files: [file] }); return; } catch (e) { if (e.name === 'AbortError') return; }
   }
 
@@ -1205,46 +1322,189 @@ async function exportBackup() {
   showToast('تم تصدير النسخة الاحتياطية');
 }
 
+async function exportClientsExcelReport() {
+  if (typeof XLSX === 'undefined') {
+    return showToast('مكتبة الإكسيل غير متاحة');
+  }
+  const clients = (appData && Array.isArray(appData.clients)) ? appData.clients : [];
+  if (!clients.length) return showToast('لا يوجد عملاء لتصديرهم');
+
+  showToast('جاري تجهيز تقرير العملاء والدفعات...');
+  const statusMap = new Map((appData.clientStatuses || []).map(st => [st.id, st.name]));
+
+  const summaryRows = [
+    ['اسم العميل', 'الهاتف', 'المنطقة', 'الحالة', 'المنتج / الموديل', 'المساحة', 'سعر المتر', 'الخصم', 'إجمالي الفاتورة', 'المدفوع', 'المتبقي', 'نسبة السداد %', 'عدد مراحل الدفع', 'رابط اللوكيشن']
+  ];
+  const paymentRows = [
+    ['اسم العميل', 'الهاتف', 'المرحلة', 'التاريخ', 'المبلغ', 'وسيلة الدفع', 'ملاحظة المرحلة']
+  ];
+
+  clients.forEach(c => {
+    const s = typeof getClientPaymentSummary === 'function'
+      ? getClientPaymentSummary(c)
+      : { hasInvoice: false, invoice: 0, totalPaid: 0, remaining: null, pct: 0, count: 0 };
+    const prodLabel = (c.productId && typeof getCatalogPathText === 'function')
+      ? (getCatalogPathText(c.productId) || c.model || '')
+      : (c.model || '');
+
+    summaryRows.push([
+      c.name || '',
+      c.phone || '',
+      c.area || '',
+      statusMap.get(c.statusId) || '',
+      prodLabel,
+      c.projectArea || '',
+      c.pricePerM2 || '',
+      c.discount || '',
+      s.hasInvoice ? s.invoice : (c.agreedPrice || ''),
+      s.totalPaid,
+      s.hasInvoice ? s.remaining : '',
+      s.hasInvoice ? s.pct : '',
+      s.count,
+      c.mapsUrl || ''
+    ]);
+
+    const chrono = [...(c.payments || [])].sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')) || (a.createdAt || 0) - (b.createdAt || 0));
+    chrono.forEach((p, idx) => {
+      paymentRows.push([
+        c.name || '',
+        c.phone || '',
+        idx + 1,
+        p.date || '',
+        Number(p.amount) || 0,
+        p.method || '',
+        p.note || ''
+      ]);
+    });
+  });
+
+  const wb = XLSX.utils.book_new();
+  wb.Workbook = { Views: [{ RTL: true }] };
+  const wsSummary = XLSX.utils.aoa_to_sheet(summaryRows);
+  wsSummary['!views'] = [{ rightToLeft: true }];
+  wsSummary['!cols'] = [
+    { wch: 24 }, { wch: 15 }, { wch: 16 }, { wch: 12 }, { wch: 22 },
+    { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 15 }, { wch: 14 },
+    { wch: 14 }, { wch: 12 }, { wch: 14 }, { wch: 28 }
+  ];
+  const wsPayments = XLSX.utils.aoa_to_sheet(paymentRows);
+  wsPayments['!views'] = [{ rightToLeft: true }];
+  wsPayments['!cols'] = [
+    { wch: 24 }, { wch: 15 }, { wch: 10 }, { wch: 13 }, { wch: 14 }, { wch: 18 }, { wch: 30 }
+  ];
+  XLSX.utils.book_append_sheet(wb, wsSummary, 'العملاء والحسابات');
+  XLSX.utils.book_append_sheet(wb, wsPayments, 'سجل الدفعات');
+
+  const stamp = getBackupDateStamp();
+  const fileName = `elfarouk_clients_payments_${stamp}.xlsx`;
+  const mime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  const native = getNativePlugin();
+
+  if (native && native.saveBase64Media && native.shareExternalFile) {
+    try {
+      const b64 = XLSX.write(wb, { type: 'base64', bookType: 'xlsx' });
+      const relPath = `backups/${fileName}`;
+      await native.saveBase64Media({ relPath, base64: b64 });
+      await native.shareExternalFile({ relPath, text: 'تقرير العملاء وسجل الدفعات — الفاروق إيجيبت', title: fileName, mimeType: mime });
+      showToast('تم تصدير تقرير Excel بنجاح');
+      return;
+    } catch (e) {}
+  }
+
+  XLSX.writeFile(wb, fileName);
+  showToast('تم تحميل تقرير العملاء والدفعات Excel');
+}
+
 function mergeById(existing, incoming) {
   const map = new Map((existing || []).map(x => [x.id, x]));
-  (incoming || []).forEach(item => { if (item && item.id) map.set(item.id, item); });
+  (incoming || []).forEach(item => {
+    if (!item || !item.id) return;
+    const prev = map.get(item.id);
+    if (prev && prev.updatedAt && item.updatedAt && Number(prev.updatedAt) > Number(item.updatedAt)) {
+      return; // Keep strictly newer local record during smart merge
+    }
+    map.set(item.id, item);
+  });
   return Array.from(map.values());
 }
 
+function summarizeBackupPayload(parsed) {
+  const prods = Array.isArray(parsed.nodes) ? parsed.nodes.length : 0;
+  const mats = Array.isArray(parsed.materialGroups)
+    ? parsed.materialGroups.reduce((acc, g) => acc + (g && Array.isArray(g.items) ? g.items.length : 0), 0)
+    : 0;
+  const pricing = Array.isArray(parsed.pricingNodes) ? parsed.pricingNodes.length : 0;
+  const clients = Array.isArray(parsed.clients) ? parsed.clients.length : 0;
+  const port = Array.isArray(parsed.portfolio) ? parsed.portfolio.length : 0;
+  const dt = parsed.exportedAt ? String(parsed.exportedAt).slice(0, 10) : 'غير مسجل';
+  return `تاريخ النسخة: ${dt}\n• الأقسام والمنتجات: ${prods}\n• الخامات: ${mats}\n• عناصر الأسعار: ${pricing}\n• العملاء: ${clients}\n• سابقة الأعمال: ${port}`;
+}
+
 function importBackup(ev, mode = 'replace') {
-  const file = ev.target.files[0];
+  const file = ev && ev.target && ev.target.files ? ev.target.files[0] : null;
   if (!file) return;
   const reader = new FileReader();
-  reader.onload = async () => {
+  reader.onload = () => {
     try {
       const parsed = JSON.parse(reader.result);
-      if (!parsed.nodes && !parsed.clients && !parsed.materialGroups && !parsed.portfolio) {
-        showToast('ملف غير صالح');
+      if (!parsed || typeof parsed !== 'object' || (!Array.isArray(parsed.nodes) && !Array.isArray(parsed.clients) && !Array.isArray(parsed.materialGroups) && !Array.isArray(parsed.portfolio))) {
+        showToast('ملف غير صالح: لا يحتوي على سجلات الفاروق إيجيبت');
         return;
       }
-      if (mode === 'merge') {
-        TABLES.forEach(t => {
-          if (Array.isArray(parsed[t])) appData[t] = mergeById(appData[t], parsed[t]);
-        });
-        showToast('تم دمج البيانات بنجاح');
-      } else {
-        appData = migrateData(parsed, false);
-        showToast('تم استبدال واستعادة النسخة بنجاح');
-      }
-      await flushDirtyRows({ markUserEdited: true });
-      refreshAllViewsAfterStorageChange();
+      const isMerge = mode === 'merge';
+      const summary = summarizeBackupPayload(parsed);
+      confirmAction(
+        isMerge ? 'تأكيد الدمج الذكي للنسخة' : 'تأكيد استبدال البيانات بالكامل',
+        `${summary}\n\n${isMerge
+          ? 'سيتم دمج السجلات الجديدة وإضافة المفقود مع الاحتفاظ بالأحدث.'
+          : 'تحذير: سيتم استبدال السجلات الحالية بمحتوى هذا الملف (الملفات والصور الخارجية تبقى كما هي).'}`,
+        async () => {
+          if (isMerge) {
+            TABLES.forEach(t => {
+              if (Array.isArray(parsed[t])) appData[t] = mergeById(appData[t], parsed[t]);
+            });
+            if (parsed.settings) applyImportedSettings(parsed.settings, false);
+            showToast('تم دمج البيانات بنجاح');
+          } else {
+            if (typeof _loadedExcelCache !== 'undefined' && _loadedExcelCache.clear) _loadedExcelCache.clear();
+            _streamUrlCache.clear();
+            appData = migrateData(parsed, false);
+            if (parsed.settings) applyImportedSettings(parsed.settings, true);
+            showToast('تم استبدال واستعادة النسخة بنجاح');
+          }
+          await flushDirtyRows({ markUserEdited: true });
+          await writeExternalMetaMarker();
+          refreshAllViewsAfterStorageChange();
+        },
+        { confirmText: isMerge ? 'تنفيذ الدمج' : 'تأكيد الاستبدال', tone: isMerge ? 'emerald' : 'red' }
+      );
     } catch (e) {
-      showToast('تعذر قراءة الملف');
+      showToast('تعذر قراءة ملف JSON — تأكد من سلامة الملف');
     }
   };
   reader.readAsText(file);
   ev.target.value = '';
 }
 
+function clearAppMemoryCaches() {
+  if (typeof _loadedExcelCache !== 'undefined' && _loadedExcelCache.clear) _loadedExcelCache.clear();
+  _streamUrlCache.clear();
+  for (const [, url] of _objectUrlCache.entries()) {
+    try { URL.revokeObjectURL(url); } catch (e) {}
+  }
+  _objectUrlCache.clear();
+  if (typeof invalidateCatalogIndex === 'function') invalidateCatalogIndex();
+  updateStorageStatusUI();
+  showToast('تم تنظيف ذاكرة المعاينة المؤقتة (بياناتك محفوظة بأمان)');
+}
+
 function resetDemoData() {
   confirmAction('إعادة البيانات الافتراضية', 'سيتم استبدال السجلات الحالية بالبيانات الافتراضية المبدئية. هل أنت متأكد تماماً؟', async () => {
+    if (typeof _loadedExcelCache !== 'undefined' && _loadedExcelCache.clear) _loadedExcelCache.clear();
+    _streamUrlCache.clear();
     appData = migrateData(null, true);
     await flushDirtyRows({ markUserEdited: true });
+    await writeExternalMetaMarker();
     refreshAllViewsAfterStorageChange();
     showToast('تمت إعادة البيانات الافتراضية');
   });

@@ -45,7 +45,10 @@ function navigateMatGroup(gid) {
   currentMatGroupId = gid;
   _matLimit = 40;
   const s = document.getElementById('matSearch');
-  if (s) s.value = '';
+  if (s) {
+    s.value = '';
+    if (typeof syncSearchClearBtnForInput === 'function') syncSearchClearBtnForInput(s);
+  }
   renderMaterials();
 }
 
@@ -72,10 +75,17 @@ function renderMaterials() {
   const activeGroup = currentMatGroupId ? appData.materialGroups.find(g => g.id === currentMatGroupId) : null;
 
   bcEl.innerHTML = `
-    <button onclick="navigateMatGroup(null)" class="font-bold ${!activeGroup ? 'text-red-600 dark:text-red-400' : 'text-zinc-500'} flex items-center gap-1">
-      <i data-lucide="layers" class="w-3.5 h-3.5"></i> الماتيريالز
-    </button>
-    ${activeGroup ? `<span class="text-zinc-400">/</span><span class="font-bold text-red-600 dark:text-red-400">${escHtml(activeGroup.emoji || '')} ${escHtml(activeGroup.name)}</span>` : ''}`;
+    <div class="flex items-center flex-wrap gap-1.5 flex-1 min-w-0">
+      <button onclick="navigateMatGroup(null)" class="font-bold ${!activeGroup ? 'text-red-600 dark:text-red-400' : 'text-zinc-500'} flex items-center gap-1">
+        <i data-lucide="layers" class="w-3.5 h-3.5"></i> الماتيريالز
+      </button>
+      ${activeGroup ? `<span class="text-zinc-400">/</span><span class="font-bold text-red-600 dark:text-red-400">${escHtml(activeGroup.emoji || '')} ${escHtml(activeGroup.name)}</span>` : ''}
+    </div>
+    ${activeGroup ? `
+      <button onclick="openEditMaterialGroupModal('${escAttr(activeGroup.id)}')" title="تعديل المجموعة الحالية"
+        class="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-zinc-100 dark:bg-zinc-800 hover:bg-red-50 hover:text-red-600 dark:hover:text-red-400 text-[11px] font-bold text-zinc-700 dark:text-zinc-200 transition">
+        <i data-lucide="pencil" class="w-3 h-3"></i> تعديل المجموعة
+      </button>` : ''}`;
 
   const grid = document.getElementById('materialsGrid');
 
@@ -332,31 +342,42 @@ function openMaterialSettingsModal(mid) {
     title: 'طريقة تسعير الخامة',
     options: matMethodOptions()
   });
+  const groupSelectHtml = renderCustomSelect({
+    id: 'emGroupId',
+    value: group.id,
+    title: 'المجموعة (المجلد)',
+    options: (appData.materialGroups || []).map(g => ({ value: g.id, label: g.name, emoji: g.emoji || '🧱' }))
+  });
   openModal(`إعدادات: ${item.name}`, `
     <div class="space-y-2.5 text-xs">
       <div class="grid grid-cols-4 gap-2">
-        <input id="emEmoji" value="${escAttr(item.emoji || '🧵')}" class="col-span-1 p-2.5 text-center text-lg bg-zinc-50 dark:bg-zinc-800 border rounded-lg" />
-        <input id="emName" value="${escAttr(item.name)}" class="col-span-3 p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-lg" />
+        <input id="emEmoji" value="${escAttr(item.emoji || '🧵')}" class="col-span-1 p-2.5 text-center text-lg bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
+        <input id="emName" value="${escAttr(item.name)}" class="col-span-3 p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl font-bold" />
+      </div>
+      <div>
+        <label class="block text-[11px] font-bold text-zinc-500 mb-1">مجموعة الخامة (المجلد)</label>
+        ${groupSelectHtml}
       </div>
       <div class="grid grid-cols-2 gap-2">
         <div>${methodSelectHtml}</div>
-        <input id="emCost" type="number" step="0.1" value="${escAttr(item.cost)}" placeholder="سعر الشراء بالسوق" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-lg" />
+        <input id="emCost" type="number" step="0.1" value="${escAttr(item.cost)}" placeholder="سعر الشراء بالسوق" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
       </div>
       <div class="grid grid-cols-2 gap-2">
-        <input id="emMfg" value="${escAttr(item.manufacturer || '')}" placeholder="الشركة المصنعة (اختياري)" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-lg" />
-        <input id="emOrigin" value="${escAttr(item.origin || '')}" placeholder="بلد المنشأ (اختياري)" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-lg" />
+        <input id="emMfg" value="${escAttr(item.manufacturer || '')}" placeholder="الشركة المصنعة (اختياري)" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
+        <input id="emOrigin" value="${escAttr(item.origin || '')}" placeholder="بلد المنشأ (اختياري)" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
       </div>
-      <input id="emWarranty" value="${escAttr(item.warranty || '')}" placeholder="الضمان (مثلاً: 5 سنوات)" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-lg" />
-      <textarea id="emNote" rows="2" placeholder="وصف / ملاحظات" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-lg">${escHtml(item.note || '')}</textarea>
+      <input id="emWarranty" value="${escAttr(item.warranty || '')}" placeholder="الضمان (مثلاً: 5 سنوات)" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
+      <textarea id="emNote" rows="2" placeholder="وصف / ملاحظات" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl">${escHtml(item.note || '')}</textarea>
       ${buildSpecInputsHtml(group.specType, item.specs)}
       <button onclick="saveMaterialEdits('${escAttr(item.id)}')" class="w-full bg-red-600 text-white py-2.5 rounded-xl font-bold">حفظ التعديلات</button>
-      <button onclick="deleteMaterialItem('${escAttr(group.id)}','${escAttr(item.id)}')" class="w-full border border-red-300 text-red-600 py-2 rounded-xl font-bold">حذف الخامة</button>
+      <button onclick="deleteMaterialItem('${escAttr(group.id)}','${escAttr(item.id)}')" class="w-full border border-red-300 dark:border-red-900 text-red-600 dark:text-red-400 py-2 rounded-xl font-bold">حذف الخامة</button>
     </div>`);
 }
 
 function saveMaterialEdits(mid) {
   const found = findMaterialGroupAndItem(mid);
   if (!found) return;
+  const oldGroup = found.group;
   const it = found.item;
   const name = document.getElementById('emName').value.trim();
   if (!name) return showToast('اكتب اسم الخامة أولاً');
@@ -369,6 +390,16 @@ function saveMaterialEdits(mid) {
   it.warranty = document.getElementById('emWarranty').value.trim() || '-';
   it.note = document.getElementById('emNote').value.trim();
   it.specs = collectSpecInputs();
+  const targetGroupId = valOf('emGroupId', oldGroup.id);
+  if (targetGroupId && targetGroupId !== oldGroup.id) {
+    const newGroup = (appData.materialGroups || []).find(g => g.id === targetGroupId);
+    if (newGroup) {
+      oldGroup.items = (oldGroup.items || []).filter(x => x.id !== mid);
+      newGroup.items = Array.isArray(newGroup.items) ? newGroup.items : [];
+      newGroup.items.push(it);
+      if (currentMatGroupId === oldGroup.id) currentMatGroupId = newGroup.id;
+    }
+  }
   saveData('materialGroups'); closeModal(); openMaterialDetail(mid); showToast('تم تحديث الخامة والمواصفات');
 }
 
@@ -431,7 +462,8 @@ function openEditMaterialGroupModal(gid) {
         <label class="block text-[11px] font-bold mb-1">قالب المواصفات الفنية:</label>
         ${specSelectHtml}
       </div>
-      <button onclick="saveEditedMaterialGroup('${escAttr(gid)}')" class="w-full bg-red-600 text-white py-2.5 rounded-xl font-bold">حفظ التعديلات</button>
+      <button onclick="saveEditedMaterialGroup('${escAttr(gid)}')" class="w-full bg-red-600 hover:bg-red-700 text-white py-2.5 rounded-xl font-bold">حفظ التعديلات</button>
+      <button onclick="deleteMaterialGroup('${escAttr(gid)}')" class="w-full border border-red-300 dark:border-red-900 text-red-600 dark:text-red-400 py-2 rounded-xl font-bold">حذف المجموعة</button>
     </div>`);
 }
 

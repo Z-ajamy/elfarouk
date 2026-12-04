@@ -1,31 +1,56 @@
 :root {
   --brand-red: #dc2626;
   --brand-red-hover: #b91c1c;
+  --surface-light: #f3f4f6;
+  --surface-dark: #09090b;
 }
 
 * { -webkit-tap-highlight-color: transparent; }
 
+html {
+  -webkit-text-size-adjust: 100%;
+  overscroll-behavior-y: contain;
+}
+
 body {
-  font-family: 'IBM Plex Sans Arabic', 'Cairo', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  font-family: 'Cairo', 'IBM Plex Sans Arabic', 'Noto Sans Arabic', Tahoma, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  line-height: 1.55;
   -webkit-font-smoothing: antialiased;
+  font-variant-numeric: tabular-nums;
   font-feature-settings: "tnum" 1;
-  padding-bottom: calc(5.5rem + env(safe-area-inset-bottom, 0px));
+  padding-bottom: calc(5.75rem + env(safe-area-inset-bottom, 0px));
 }
 
 h1, h2, h3, .font-display {
-  font-family: 'Cairo', 'IBM Plex Sans Arabic', system-ui, sans-serif;
+  font-family: 'Cairo', 'IBM Plex Sans Arabic', 'Noto Sans Arabic', system-ui, sans-serif;
+  letter-spacing: 0;
+}
+
+button, a, label, summary, [role="button"] {
+  touch-action: manipulation;
 }
 
 input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]),
 select, textarea {
   color: #18181b;
-  border-color: #e4e4e7;
+  border-color: #d4d4d8;
   transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
 }
 .dark input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]),
 .dark select, .dark textarea {
   color: #f4f4f5;
-  border-color: #27272a;
+  border-color: #3f3f46;
+}
+#modal input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]),
+#uiReminderOverlay input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]) {
+  min-height: 40px;
+}
+input::placeholder, textarea::placeholder {
+  color: #a1a1aa;
+  opacity: 1;
+}
+.dark input::placeholder, .dark textarea::placeholder {
+  color: #71717a;
 }
 .dark input[type="date"],
 .dark input[type="time"] {
@@ -35,7 +60,7 @@ input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):focus,
 select:focus, textarea:focus {
   outline: none !important;
   border-color: #dc2626 !important;
-  box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.16) !important;
+  box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.18) !important;
 }
 
 summary { list-style: none; }
@@ -51,13 +76,13 @@ summary::-webkit-details-marker { display: none; }
 .nav-item { position: relative; transition: all 0.18s ease; }
 .nav-active { color: #dc2626 !important; font-weight: 800; }
 .dark .nav-active { color: #f87171 !important; }
-.nav-active .nav-pill { background: #fef2f2; transform: translateY(-1px); }
-.dark .nav-active .nav-pill { background: rgba(239, 68, 68, 0.18); }
+.nav-active .nav-pill { background: #fee2e2; transform: translateY(-1px); box-shadow: 0 2px 8px rgba(220, 38, 38, 0.12); }
+.dark .nav-active .nav-pill { background: rgba(239, 68, 68, 0.22); box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35); }
 
 .tile-card {
   transition: transform 0.14s ease, box-shadow 0.18s ease, border-color 0.18s ease;
 }
-.tile-card:active { transform: scale(0.98); }
+.tile-card:active { transform: scale(0.985); }
 
 @keyframes fadeUp {
   from { opacity: 0; transform: translateY(10px) scale(0.98); }

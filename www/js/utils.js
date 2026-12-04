@@ -202,7 +202,8 @@ async function openWhatsAppBusiness(phoneRaw, text = '', mediaItem = null) {
               } else {
                 window.open(storeUrl, '_blank');
               }
-            }
+            },
+            { confirmText: 'فتح المتجر وتثبيته', tone: 'emerald' }
           );
         } else if (typeof showToast === 'function') {
           showToast('تطبيق WhatsApp Business غير مثبت على الهاتف');
@@ -369,4 +370,20 @@ async function openLocationTarget(targetObj, mode = 'maps') {
 
   const webTarget = mode === 'uber' ? (info.uberUrl || info.mapsUrl) : (info.mapsUrl || info.geoUri);
   if (webTarget) window.open(webTarget, '_blank');
+}
+
+function getDescendantNodeIds(list, rootId) {
+  const blocked = new Set([rootId]);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (let i = 0; i < (list || []).length; i++) {
+      const n = list[i];
+      if (n && blocked.has(n.parentId) && !blocked.has(n.id)) {
+        blocked.add(n.id);
+        changed = true;
+      }
+    }
+  }
+  return blocked;
 }

@@ -1181,6 +1181,12 @@ function renderCalendarTabBody(sec, permSt) {
       ${filterBtn('done', 'المكتملة', doneCount)}
     </div>
 
+    ${selectedCount > 0 ? `
+      <div class="bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900 rounded-2xl px-3 py-2 flex items-center justify-between gap-2 text-xs">
+        <span class="font-bold text-blue-800 dark:text-blue-200">زيارات يوم ${escHtml(formatDateFriendlyAr(_calSelectedDate))}: ${selectedCount}</span>
+        <button type="button" onclick="openDailyRouteTab('${escAttr(_calSelectedDate)}')" class="px-2.5 py-1 rounded-xl bg-blue-600 text-white text-[11px] font-extrabold shrink-0">عرض خط السير 🚗</button>
+      </div>` : ''}
+
     <div class="space-y-2.5">
       ${agendaHtml}
       ${remItems > 0 ? `<button type="button" onclick="loadMoreCalendarReminders()" class="w-full py-2.5 rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-xs font-extrabold text-red-600">عرض المزيد (متبقي ${remItems})</button>` : ''}

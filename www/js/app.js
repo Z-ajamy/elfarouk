@@ -72,12 +72,40 @@ function openTab(tab, resetToRoot = false) {
     renderLucide(byId('tab-backup'));
   }
   if (typeof updateHeaderCalendarBadge === 'function') updateHeaderCalendarBadge();
+  syncAllSearchClearButtons();
+}
+
+function syncSearchClearBtnForInput(inputEl) {
+  if (!inputEl || !inputEl.id) return;
+  const btn = document.querySelector(`[data-clear-for="${inputEl.id}"]`);
+  if (btn) btn.classList.toggle('hidden', !String(inputEl.value || '').length);
+}
+
+function syncAllSearchClearButtons() {
+  document.querySelectorAll('[data-clear-for]').forEach(btn => {
+    const id = btn.getAttribute('data-clear-for');
+    const inp = id ? document.getElementById(id) : null;
+    if (inp) btn.classList.toggle('hidden', !String(inp.value || '').length);
+  });
+}
+
+function clearSearchInput(inputId) {
+  const inp = document.getElementById(inputId);
+  if (!inp) return;
+  inp.value = '';
+  syncSearchClearBtnForInput(inp);
+  inp.dispatchEvent(new Event('input', { bubbles: true }));
+  inp.focus();
 }
 
 window.onload = async () => {
   initTheme();
   renderLucide(document.querySelector('header'));
   renderLucide(document.querySelector('nav'));
+  document.addEventListener('input', (e) => {
+    if (e.target && e.target.id) syncSearchClearBtnForInput(e.target);
+  });
+  syncAllSearchClearButtons();
   initMediaProgressListener();
   await initPersistentStorage();
   initBackButtonSupport();
@@ -133,14 +161,20 @@ window.onload = async () => {
 
 let _pendingConfirmFn = null;
 
-function confirmAction(title, message, onConfirm) {
+function confirmAction(title, message, onConfirm, opts = {}) {
   _pendingConfirmFn = onConfirm;
-  openModal(title || 'تأكيد الحذف', `
+  const confirmText = opts.confirmText || 'تأكيد الحذف';
+  const cancelText = opts.cancelText || 'إلغاء';
+  const tone = opts.tone || 'red';
+  const btnClass = tone === 'emerald'
+    ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+    : (tone === 'blue' ? 'bg-blue-600 hover:bg-blue-700 text-white' : 'bg-red-600 hover:bg-red-700 text-white');
+  openModal(title || 'تأكيد الإجراء', `
     <div class="space-y-4 text-xs">
-      <p class="text-zinc-600 dark:text-zinc-300 leading-relaxed">${escHtml(message || 'هل أنت متأكد من إتمام الحذف؟ لا يمكن التراجع عن هذه الخطوة.')}</p>
+      <p class="text-zinc-600 dark:text-zinc-300 leading-relaxed whitespace-pre-wrap">${escHtml(message || 'هل أنت متأكد من إتمام الإجراء؟ لا يمكن التراجع عن هذه الخطوة.')}</p>
       <div class="grid grid-cols-2 gap-2">
-        <button onclick="closeModal()" class="py-2.5 rounded-xl bg-zinc-100 dark:bg-zinc-800 font-bold">إلغاء</button>
-        <button onclick="executeConfirmedAction()" class="py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold">تأكيد الحذف</button>
+        <button onclick="closeModal()" class="py-2.5 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-zinc-800 dark:text-zinc-200 font-bold">${escHtml(cancelText)}</button>
+        <button onclick="executeConfirmedAction()" class="py-2.5 rounded-xl ${btnClass} font-bold">${escHtml(confirmText)}</button>
       </div>
     </div>`);
 }

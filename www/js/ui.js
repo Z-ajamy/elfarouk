@@ -7,7 +7,11 @@ function openModal(title, bodyHtml) {
   const bodyEl = byId('modalBody');
   if (titleEl) titleEl.textContent = title || '';
   if (bodyEl) bodyEl.innerHTML = bodyHtml || '';
-  if (mod) mod.classList.remove('hidden');
+  if (mod) {
+    mod.classList.remove('hidden');
+    const card = mod.firstElementChild;
+    if (card) card.scrollTop = 0;
+  }
   if (bodyEl) renderLucide(bodyEl);
 }
 
@@ -175,6 +179,8 @@ function openCustomSelect(key) {
 
   renderCustomSelectOptions();
   overlay.classList.remove('hidden');
+  const listEl = document.getElementById('uiSelectList');
+  if (listEl) listEl.scrollTop = 0;
   renderLucide(overlay);
   if (showSearch && searchInput && window.innerWidth >= 640) {
     setTimeout(() => { try { searchInput.focus(); } catch (e) {} }, 60);
@@ -415,6 +421,8 @@ function openCatalogPicker(key) {
   if (!overlay) return;
   renderCatalogPickerView();
   overlay.classList.remove('hidden');
+  const card = overlay.firstElementChild;
+  if (card) card.scrollTop = 0;
   renderLucide(overlay);
 }
 

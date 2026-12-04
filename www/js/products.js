@@ -34,13 +34,20 @@ function renderProductsGrid() {
     cur = node.parentId;
   }
   bcEl.innerHTML = `
-    <button onclick="navigateFolder(null)" class="font-bold ${!currentFolderId ? 'text-red-600 dark:text-red-400' : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'} flex items-center gap-1">
-      <i data-lucide="home" class="w-3.5 h-3.5"></i> الرئيسية
-    </button>
-    ${path.map((n, idx) => `
-      <span class="text-zinc-400">/</span>
-      <button onclick="navigateFolder('${escAttr(n.id)}')" class="font-bold ${idx === path.length - 1 ? 'text-red-600 dark:text-red-400' : 'text-zinc-500'}">${escHtml(n.emoji || '')} ${escHtml(n.name)}</button>
-    `).join('')}`;
+    <div class="flex items-center flex-wrap gap-1.5 flex-1 min-w-0">
+      <button onclick="navigateFolder(null)" class="font-bold ${!currentFolderId ? 'text-red-600 dark:text-red-400' : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'} flex items-center gap-1">
+        <i data-lucide="home" class="w-3.5 h-3.5"></i> الرئيسية
+      </button>
+      ${path.map((n, idx) => `
+        <span class="text-zinc-400">/</span>
+        <button onclick="navigateFolder('${escAttr(n.id)}')" class="font-bold ${idx === path.length - 1 ? 'text-red-600 dark:text-red-400' : 'text-zinc-500'}">${escHtml(n.emoji || '')} ${escHtml(n.name)}</button>
+      `).join('')}
+    </div>
+    ${currentFolderId ? `
+      <button onclick="openProductSettingsModal('${escAttr(currentFolderId)}')" title="تعديل المجلد الحالي"
+        class="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-zinc-100 dark:bg-zinc-800 hover:bg-red-50 hover:text-red-600 dark:hover:text-red-400 text-[11px] font-bold text-zinc-700 dark:text-zinc-200 transition">
+        <i data-lucide="pencil" class="w-3 h-3"></i> تعديل المجلد
+      </button>` : ''}`;
 
   let items = q
     ? appData.nodes.filter(n => normalizeAr(`${n.name} ${n.desc || ''}`).includes(q))
@@ -100,8 +107,11 @@ function renderProductsGrid() {
         </div>
 
         <div class="w-full flex items-center justify-between pt-1.5 border-t border-zinc-100 dark:border-zinc-800 text-[10px]">
-          <button onclick="openProductDetail('${escAttr(n.id)}')" class="text-zinc-500 hover:text-red-600 font-semibold">التفاصيل</button>
-          <button onclick="event.stopPropagation(); deleteNode('${escAttr(n.id)}')" class="text-zinc-400 hover:text-red-600"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
+          <div class="flex items-center gap-2">
+            <button onclick="event.stopPropagation(); openProductSettingsModal('${escAttr(n.id)}')" class="text-zinc-600 dark:text-zinc-300 hover:text-red-600 font-bold">تعديل</button>
+            <button onclick="event.stopPropagation(); openProductDetail('${escAttr(n.id)}')" class="text-zinc-400 hover:text-red-600 font-semibold">التفاصيل</button>
+          </div>
+          <button onclick="event.stopPropagation(); deleteNode('${escAttr(n.id)}')" class="text-zinc-400 hover:text-red-600 p-0.5"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
         </div>
       </div>`;
   }).join('');
@@ -125,7 +135,10 @@ function navigateFolder(id) {
   currentFolderId = id;
   _prodLimit = 40;
   const searchEl = document.getElementById('prodSearch');
-  if (searchEl) searchEl.value = '';
+  if (searchEl) {
+    searchEl.value = '';
+    if (typeof syncSearchClearBtnForInput === 'function') syncSearchClearBtnForInput(searchEl);
+  }
   renderProductsGrid();
 }
 
@@ -395,6 +408,25 @@ function linkPortfolioToProduct(wid, productId) {
 function openProductSettingsModal(pid) {
   const p = appData.nodes.find(n => n.id === pid);
   if (!p) return;
+  const blocked = getDescendantNodeIds(appData.nodes || [], pid);
+  const folderOpts = [
+    { value: '', label: 'القسم الرئيسي (الجذر)', emoji: '🏠' },
+    ...(appData.nodes || [])
+      .filter(n => n.type === 'folder' && !blocked.has(n.id))
+      .map(f => ({
+        value: f.id,
+        label: f.name,
+        sublabel: typeof getCatalogPathText === 'function' ? getCatalogPathText(f.id) : '',
+        emoji: f.emoji || '📁'
+      }))
+  ];
+  const epParentSelect = renderCustomSelect({
+    id: 'epParentId',
+    value: p.parentId || '',
+    title: 'نقل إلى مجلد آخر',
+    searchable: folderOpts.length > 6,
+    options: folderOpts
+  });
   const epTypeSelect = renderCustomSelect({
     id: 'epType',
     value: p.type === 'folder' ? 'folder' : 'product',
@@ -404,17 +436,26 @@ function openProductSettingsModal(pid) {
       { value: 'product', label: 'منتج نهائي', sublabel: 'صفحة منتج مباشر', emoji: '📦' }
     ]
   });
-  openModal(`إعدادات: ${p.name}`, `
+  openModal(`تعديل: ${p.name}`, `
     <div class="space-y-2.5 text-xs">
       <div class="grid grid-cols-4 gap-2">
-        <input id="epEmoji" value="${escAttr(p.emoji || '📦')}" class="col-span-1 p-2.5 text-center text-lg bg-zinc-50 dark:bg-zinc-800 border rounded-lg" />
-        <input id="epName" value="${escAttr(p.name)}" class="col-span-3 p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-lg" />
+        <input id="epEmoji" value="${escAttr(p.emoji || '📦')}" class="col-span-1 p-2.5 text-center text-lg bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
+        <input id="epName" value="${escAttr(p.name)}" placeholder="الاسم" class="col-span-3 p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl font-bold" />
       </div>
-      <div>${epTypeSelect}</div>
-      <textarea id="epDesc" rows="3" placeholder="وصف المنتج" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-lg">${escHtml(p.desc || '')}</textarea>
-      <button onclick="saveProductEdits('${escAttr(p.id)}')" class="w-full bg-red-600 text-white py-2.5 rounded-xl font-bold">حفظ التعديلات</button>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+        <div>
+          <label class="block text-[11px] font-bold text-zinc-500 mb-1">النوع</label>
+          ${epTypeSelect}
+        </div>
+        <div>
+          <label class="block text-[11px] font-bold text-zinc-500 mb-1">المجلد الأب (الموقع)</label>
+          ${epParentSelect}
+        </div>
+      </div>
+      <textarea id="epDesc" rows="3" placeholder="الوصف أو ملاحظات" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl">${escHtml(p.desc || '')}</textarea>
+      <button onclick="saveProductEdits('${escAttr(p.id)}')" class="w-full bg-red-600 hover:bg-red-700 text-white py-2.5 rounded-xl font-bold">حفظ التعديلات</button>
       <button onclick="openEditProductMaterials('${escAttr(p.id)}')" class="w-full bg-zinc-900 dark:bg-zinc-800 text-white py-2.5 rounded-xl font-bold">تعديل الخامات المرتبطة</button>
-      <button onclick="deleteNode('${escAttr(p.id)}')" class="w-full border border-red-300 text-red-600 py-2 rounded-xl font-bold">حذف من الكتالوج</button>
+      <button onclick="deleteNode('${escAttr(p.id)}')" class="w-full border border-red-300 dark:border-red-900 text-red-600 dark:text-red-400 py-2 rounded-xl font-bold">حذف من الكتالوج</button>
     </div>`);
 }
 
@@ -423,11 +464,25 @@ function saveProductEdits(pid) {
   if (!p) return;
   const name = document.getElementById('epName').value.trim();
   if (!name) return showToast('اكتب الاسم أولاً');
+  const blocked = getDescendantNodeIds(appData.nodes || [], pid);
+  const newParent = valOf('epParentId', '') || null;
+  if (newParent && blocked.has(newParent)) {
+    return showToast('لا يمكن نقل المجلد داخل نفسه أو أحد مجلداته الفرعية');
+  }
   p.name = name;
-  p.emoji = document.getElementById('epEmoji').value.trim() || '📦';
+  p.emoji = document.getElementById('epEmoji').value.trim() || (p.type === 'folder' ? '📁' : '📦');
   p.type = document.getElementById('epType').value || p.type;
+  p.parentId = newParent;
   p.desc = document.getElementById('epDesc').value.trim();
-  saveData('nodes'); closeModal(); openProductDetail(pid); showToast('تم حفظ التعديلات');
+  saveData('nodes');
+  closeModal();
+  const detailPage = document.getElementById('productPageView');
+  if (detailPage && !detailPage.classList.contains('hidden')) {
+    openProductDetail(pid);
+  } else {
+    renderProductsGrid();
+  }
+  showToast('تم حفظ التعديلات');
 }
 
 function openEditProductMaterials(pid) {

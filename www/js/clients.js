@@ -7,6 +7,7 @@ let recordTimer = null;
 let recordSeconds = 0;
 let _recordingCancelMode = false;
 let activeClientStatusFilter = 'all';
+let _clientSortBy = 'recent'; // 'recent' | 'remaining_desc' | 'name_asc'
 let _clientsLimit = 35;
 let _clientLogsLimit = 40;
 
@@ -131,6 +132,28 @@ function renderClients() {
   });
   pillsEl.innerHTML = pills.join('');
 
+  const sortWrap = document.getElementById('clientSortWrap');
+  if (sortWrap) {
+    sortWrap.innerHTML = renderCustomSelect({
+      id: 'clientSortSel',
+      value: _clientSortBy,
+      compact: true,
+      title: 'ترتيب قائمة العملاء',
+      options: [
+        { value: 'recent', label: 'الأحدث' },
+        { value: 'remaining_desc', label: 'الأعلى متبقي' },
+        { value: 'paid_desc', label: 'الأعلى سداداً' },
+        { value: 'name_asc', label: 'الاسم (أ-ي)' }
+      ],
+      onChange: (val) => {
+        _clientSortBy = val || 'recent';
+        _clientsLimit = 35;
+        renderClients();
+      }
+    });
+    renderLucide(sortWrap);
+  }
+
   const searchEl = document.getElementById('clientSearch');
   const q = normalizeAr(searchEl ? searchEl.value : '').replace(/\s+/g, '');
   let list = (appData.clients || []).filter(c => {
@@ -139,7 +162,25 @@ function renderClients() {
     const hay = normalizeAr(`${c.name || ''} ${c.phone || ''} ${c.area || ''} ${c.model || ''}`).replace(/\s+/g, '');
     return hay.includes(q);
   });
-  list.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  if (_clientSortBy === 'remaining_desc') {
+    list.sort((a, b) => {
+      const ra = getClientPaymentSummary(a).remaining || 0;
+      const rb = getClientPaymentSummary(b).remaining || 0;
+      if (rb !== ra) return rb - ra;
+      return (b.updatedAt || 0) - (a.updatedAt || 0);
+    });
+  } else if (_clientSortBy === 'paid_desc') {
+    list.sort((a, b) => {
+      const pa = getClientPaymentSummary(a).totalPaid || 0;
+      const pb = getClientPaymentSummary(b).totalPaid || 0;
+      if (pb !== pa) return pb - pa;
+      return (b.updatedAt || 0) - (a.updatedAt || 0);
+    });
+  } else if (_clientSortBy === 'name_asc') {
+    list.sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'ar'));
+  } else {
+    list.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  }
 
   const visible = list.slice(0, _clientsLimit);
   const rem = list.length - visible.length;

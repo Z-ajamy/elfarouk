@@ -71,7 +71,7 @@
   </div>
 
   <!-- Toast Notification -->
-  <div id="toast" class="fixed top-20 left-1/2 -translate-x-1/2 z-[75] hidden bg-zinc-900/95 dark:bg-red-600 text-white text-xs font-bold px-4 py-2.5 rounded-2xl shadow-xl backdrop-blur-md animate-fade-up max-w-[90vw] text-center"></div>
+  <div id="toast" class="pointer-events-none fixed top-20 left-1/2 -translate-x-1/2 z-[75] hidden bg-zinc-900/95 dark:bg-red-600 text-white text-xs font-bold px-4 py-2.5 rounded-2xl shadow-xl border border-white/15 backdrop-blur-md animate-fade-up max-w-[90vw] text-center"></div>
 
   <!-- Media Upload / Video Processing Progress Overlay -->
   <div id="mediaProgressOverlay" class="fixed bottom-24 left-1/2 -translate-x-1/2 z-[72] hidden w-[90vw] max-w-sm bg-zinc-900/95 text-white p-3.5 rounded-2xl shadow-2xl border border-white/10 space-y-2">
@@ -92,9 +92,10 @@
       <div id="productsBrowseView" class="space-y-3">
         <div class="flex items-center gap-2">
           <div class="relative flex-1 min-w-0">
-            <i data-lucide="search" class="w-4 h-4 text-zinc-400 absolute right-3 top-2.5"></i>
+            <i data-lucide="search" class="w-4 h-4 text-zinc-400 absolute right-3 top-2.5 pointer-events-none"></i>
             <input id="prodSearch" oninput="debouncedRenderProducts()" type="text" placeholder="ابحث عن منتج أو قسم..."
-              class="w-full pr-9 pl-3 py-2 text-sm bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl" />
+              class="w-full pr-9 pl-8 py-2 text-sm bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl" />
+            <button type="button" data-clear-for="prodSearch" onclick="clearSearchInput('prodSearch')" title="مسح البحث" class="hidden absolute left-2 top-1/2 -translate-y-1/2 p-1 rounded-lg text-zinc-400 hover:text-red-600"><i data-lucide="x" class="w-3.5 h-3.5"></i></button>
           </div>
           <button onclick="openAddNodeModal()" class="bg-red-600 hover:bg-red-700 text-white px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1 shrink-0 shadow-sm active:scale-95 transition">
             <i data-lucide="plus" class="w-4 h-4"></i>
@@ -102,7 +103,7 @@
           </button>
         </div>
 
-        <div id="prodBreadcrumb" class="flex items-center flex-wrap gap-1.5 text-xs bg-white dark:bg-zinc-900 px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-800"></div>
+        <div id="prodBreadcrumb" class="flex items-center justify-between flex-wrap gap-1.5 text-xs bg-white dark:bg-zinc-900 px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-800"></div>
         <div id="productsGrid" class="grid grid-cols-2 sm:grid-cols-3 gap-2.5"></div>
       </div>
 
@@ -114,9 +115,10 @@
       <div id="materialsBrowseView" class="space-y-3">
         <div class="flex items-center gap-2">
           <div class="relative flex-1 min-w-0">
-            <i data-lucide="search" class="w-4 h-4 text-zinc-400 absolute right-3 top-2.5"></i>
+            <i data-lucide="search" class="w-4 h-4 text-zinc-400 absolute right-3 top-2.5 pointer-events-none"></i>
             <input id="matSearch" oninput="debouncedRenderMaterials()" type="text" placeholder="ابحث في الماتيريالز والمواصفات..."
-              class="w-full pr-9 pl-3 py-2 text-sm bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl" />
+              class="w-full pr-9 pl-8 py-2 text-sm bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl" />
+            <button type="button" data-clear-for="matSearch" onclick="clearSearchInput('matSearch')" title="مسح البحث" class="hidden absolute left-2 top-1/2 -translate-y-1/2 p-1 rounded-lg text-zinc-400 hover:text-red-600"><i data-lucide="x" class="w-3.5 h-3.5"></i></button>
           </div>
           <button onclick="openAddMaterialHere()" class="bg-red-600 hover:bg-red-700 text-white px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1 shrink-0 shadow-sm active:scale-95 transition">
             <i data-lucide="plus" class="w-4 h-4"></i>
@@ -124,7 +126,7 @@
           </button>
         </div>
 
-        <div id="matBreadcrumb" class="flex items-center flex-wrap gap-1.5 text-xs bg-white dark:bg-zinc-900 px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-800"></div>
+        <div id="matBreadcrumb" class="flex items-center justify-between flex-wrap gap-1.5 text-xs bg-white dark:bg-zinc-900 px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-800"></div>
         <div id="materialsGrid" class="grid grid-cols-2 sm:grid-cols-3 gap-2.5"></div>
       </div>
 
@@ -136,9 +138,10 @@
       <div id="pricingBrowseView" class="space-y-3">
         <div class="flex items-center gap-2">
           <div class="relative flex-1 min-w-0">
-            <i data-lucide="search" class="w-4 h-4 text-zinc-400 absolute right-3 top-2.5"></i>
+            <i data-lucide="search" class="w-4 h-4 text-zinc-400 absolute right-3 top-2.5 pointer-events-none"></i>
             <input id="priceSearch" oninput="debouncedRenderPricing()" type="text" placeholder="ابحث في الأسعار أو الشيتات..."
-              class="w-full pr-9 pl-3 py-2 text-sm bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl" />
+              class="w-full pr-9 pl-8 py-2 text-sm bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl" />
+            <button type="button" data-clear-for="priceSearch" onclick="clearSearchInput('priceSearch')" title="مسح البحث" class="hidden absolute left-2 top-1/2 -translate-y-1/2 p-1 rounded-lg text-zinc-400 hover:text-red-600"><i data-lucide="x" class="w-3.5 h-3.5"></i></button>
           </div>
           <button id="priceAddBtn" onclick="openAddPricingHere()" class="hidden bg-red-600 hover:bg-red-700 text-white px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1 shrink-0 shadow-sm active:scale-95 transition">
             <i data-lucide="plus" class="w-4 h-4"></i>
@@ -146,7 +149,7 @@
           </button>
         </div>
 
-        <div id="priceBreadcrumb" class="flex items-center flex-wrap gap-1.5 text-xs bg-white dark:bg-zinc-900 px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-800"></div>
+        <div id="priceBreadcrumb" class="flex items-center justify-between flex-wrap gap-1.5 text-xs bg-white dark:bg-zinc-900 px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-800"></div>
         <div id="pricingGrid" class="grid grid-cols-2 sm:grid-cols-3 gap-2.5"></div>
       </div>
 
@@ -158,9 +161,10 @@
       <div id="clientsBrowseView" class="space-y-2.5">
         <div class="flex items-center gap-2">
           <div class="relative flex-1 min-w-0">
-            <i data-lucide="search" class="w-4 h-4 text-zinc-400 absolute right-3 top-2.5"></i>
+            <i data-lucide="search" class="w-4 h-4 text-zinc-400 absolute right-3 top-2.5 pointer-events-none"></i>
             <input id="clientSearch" oninput="debouncedRenderClients()" type="text" placeholder="ابحث باسم العميل أو الهاتف أو المنطقة..."
-              class="w-full pr-9 pl-3 py-2 text-sm bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl" />
+              class="w-full pr-9 pl-8 py-2 text-sm bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl" />
+            <button type="button" data-clear-for="clientSearch" onclick="clearSearchInput('clientSearch')" title="مسح البحث" class="hidden absolute left-2 top-1/2 -translate-y-1/2 p-1 rounded-lg text-zinc-400 hover:text-red-600"><i data-lucide="x" class="w-3.5 h-3.5"></i></button>
           </div>
           <button onclick="openDailyRouteTab()" title="خط سير الزيارات اليومية (Daily Route)" class="p-2.5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-200 hover:border-blue-500 shrink-0">
             <i data-lucide="navigation" class="w-4 h-4 text-blue-600"></i>
@@ -178,7 +182,10 @@
           </button>
         </div>
 
-        <div id="clientStatusPills" class="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar"></div>
+        <div class="flex items-center gap-2">
+          <div id="clientStatusPills" class="flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar"></div>
+          <div id="clientSortWrap" class="shrink-0"></div>
+        </div>
         <div id="clientsList" class="space-y-2"></div>
       </div>
 
@@ -191,9 +198,10 @@
         <div class="bg-white dark:bg-zinc-900 rounded-2xl p-3 border border-zinc-200 dark:border-zinc-800 shadow-sm space-y-2.5">
           <div class="flex items-center gap-2">
             <div class="relative flex-1 min-w-0">
-              <i data-lucide="map-pin" class="w-4 h-4 text-red-600 absolute right-3 top-2.5"></i>
+              <i data-lucide="map-pin" class="w-4 h-4 text-red-600 absolute right-3 top-2.5 pointer-events-none"></i>
               <input id="locSearch" oninput="debouncedRenderPortfolio()" type="text" placeholder="ابحث بالمكان (التجمع الخامس، زايد، أكتوبر، الساحل...)"
-                class="w-full pr-9 pl-3 py-2 text-sm bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl" />
+                class="w-full pr-9 pl-8 py-2 text-sm bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl" />
+              <button type="button" data-clear-for="locSearch" onclick="clearSearchInput('locSearch')" title="مسح البحث" class="hidden absolute left-2 top-1/2 -translate-y-1/2 p-1 rounded-lg text-zinc-400 hover:text-red-600"><i data-lucide="x" class="w-3.5 h-3.5"></i></button>
             </div>
             <button onclick="openAddProjectModal()" class="bg-red-600 hover:bg-red-700 text-white px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1 shrink-0 shadow-sm active:scale-95 transition">
               <i data-lucide="plus" class="w-4 h-4"></i>
@@ -249,30 +257,45 @@
           </button>
         </div>
 
-        <button onclick="exportBackup()" class="w-full bg-red-600 hover:bg-red-700 text-white py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5">
-          <i data-lucide="share-2" class="w-4 h-4"></i>
-          تصدير ومشاركة نسخة كاملة للسجلات (JSON)
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <button onclick="exportBackup(false)" class="bg-red-600 hover:bg-red-700 text-white py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shadow-sm">
+            <i data-lucide="share-2" class="w-4 h-4"></i>
+            تصدير ومشاركة نسخة JSON
+          </button>
+          <button onclick="exportBackup(true)" class="bg-zinc-900 dark:bg-zinc-800 hover:opacity-90 text-white py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5">
+            <i data-lucide="save" class="w-4 h-4"></i>
+            حفظ نسخة فورية بالمجلد
+          </button>
+        </div>
+
+        <button onclick="exportClientsExcelReport()" class="w-full bg-blue-600 hover:bg-blue-700 text-white py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shadow-sm">
+          <i data-lucide="file-spreadsheet" class="w-4 h-4"></i>
+          تصدير تقرير العملاء والدفعات (Excel .xlsx)
         </button>
 
         <div class="border-t border-zinc-100 dark:border-zinc-800 pt-3 space-y-2">
-          <div class="text-xs font-bold">استيراد نسخة احتياطية من ملف JSON:</div>
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-xs font-bold">استيراد نسخة احتياطية من ملف JSON:</span>
+            <span class="text-[10px] text-zinc-400">مع معاينة وتأكيد قبل التنفيذ</span>
+          </div>
           <div class="grid grid-cols-2 gap-2">
             <label class="bg-emerald-600 hover:bg-emerald-700 text-white py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer">
               <i data-lucide="git-merge" class="w-4 h-4"></i>
-              دمج مع الحالي
-              <input type="file" accept=".json" onchange="importBackup(event, 'merge')" class="hidden" />
+              دمج ذكي مع الحالي
+              <input type="file" accept=".json,application/json" onchange="importBackup(event, 'merge')" class="hidden" />
             </label>
             <label class="bg-zinc-800 dark:bg-zinc-700 text-white py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer">
               <i data-lucide="upload" class="w-4 h-4"></i>
               استبدال كامل
-              <input type="file" accept=".json" onchange="importBackup(event, 'replace')" class="hidden" />
+              <input type="file" accept=".json,application/json" onchange="importBackup(event, 'replace')" class="hidden" />
             </label>
           </div>
         </div>
 
-        <div class="grid grid-cols-2 gap-2 pt-1">
-          <button onclick="restoreFromExternalFolder(true)" class="border border-zinc-300 dark:border-zinc-700 py-2 rounded-xl text-xs font-bold hover:border-emerald-500">قراءة من المجلد المستقل</button>
-          <button onclick="resetDemoData()" class="border border-red-300 dark:border-red-900 text-red-600 dark:text-red-400 py-2 rounded-xl text-xs font-bold">إعادة الافتراضي</button>
+        <div class="grid grid-cols-3 gap-2 pt-1">
+          <button onclick="restoreFromExternalFolder(true)" class="border border-zinc-300 dark:border-zinc-700 py-2 px-1.5 rounded-xl text-[11px] font-bold hover:border-emerald-500">قراءة من المجلد</button>
+          <button onclick="clearAppMemoryCaches()" class="border border-zinc-300 dark:border-zinc-700 py-2 px-1.5 rounded-xl text-[11px] font-bold hover:border-blue-500">تنظيف الذاكرة المؤقتة</button>
+          <button onclick="resetDemoData()" class="border border-red-300 dark:border-red-900 text-red-600 dark:text-red-400 py-2 px-1.5 rounded-xl text-[11px] font-bold">إعادة الافتراضي</button>
         </div>
       </div>
     </section>

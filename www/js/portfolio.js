@@ -72,6 +72,7 @@ function loadMorePortfolio() {
 
 function renderPortfolio() {
   const searchEl = document.getElementById('locSearch');
+  if (searchEl && typeof syncSearchClearBtnForInput === 'function') syncSearchClearBtnForInput(searchEl);
   const rawQ = (searchEl ? searchEl.value : '').trim();
   const nq = normalizeAr(rawQ);
   const container = document.getElementById('portfolioResults');

@@ -1,5 +1,6 @@
 // Elfarouk Egypt — Portfolio & Offline Egypt Geo-Search Module
 let _portfolioLimit = 30;
+let _activePortfolioDetailId = null;
 
 const debouncedRenderPortfolio = debounce(() => {
   _portfolioLimit = 30;
@@ -54,6 +55,7 @@ function haversineKm(lat1, lng1, lat2, lng2) {
 }
 
 function closePortfolioPage() {
+  _activePortfolioDetailId = null;
   document.getElementById('portfolioPageView').classList.add('hidden');
   document.getElementById('portfolioBrowseView').classList.remove('hidden');
 }
@@ -141,7 +143,7 @@ function renderPortfolioCard(w, distKm) {
 
   return `
     <div onclick="openPortfolioDetail('${escAttr(w.id)}')" class="tile-card bg-white dark:bg-zinc-900 rounded-2xl p-3 border border-zinc-200 dark:border-zinc-800 shadow-[0_2px_8px_rgba(0,0,0,0.03)] hover:border-red-500 cursor-pointer flex items-start gap-3">
-      <div class="w-16 h-16 rounded-xl bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 overflow-hidden flex items-center justify-center shrink-0 relative">
+      <div class="w-20 h-20 rounded-xl bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 overflow-hidden flex items-center justify-center shrink-0 relative">
         ${renderHeroThumbContent(hero, `<i data-lucide="map-pinned" class="w-6 h-6 text-red-600"></i>`)}
       </div>
       <div class="flex-1 min-w-0 space-y-1">
@@ -159,6 +161,7 @@ function openPortfolioDetail(wid) {
   const w = appData.portfolio.find(x => x.id === wid);
   if (!w) return;
   if (!w.media) w.media = [];
+  _activePortfolioDetailId = wid;
 
   document.getElementById('portfolioBrowseView').classList.add('hidden');
   const page = document.getElementById('portfolioPageView');
@@ -175,10 +178,11 @@ function openPortfolioDetail(wid) {
       <span class="text-xs font-bold">اضغط لالتقاط صورة / تصوير فيديو / اختيار من المعرض</span>
     </button>`);
 
+  const backLbl = typeof getCurrentReturnBackLabel === 'function' ? getCurrentReturnBackLabel('رجوع') : 'رجوع';
   page.innerHTML = `
     <div class="flex items-center justify-between gap-2">
-      <button onclick="closePortfolioPage(); renderPortfolio();" class="text-xs font-bold text-zinc-600 dark:text-zinc-300 hover:text-red-600 flex items-center gap-1 bg-white dark:bg-zinc-900 px-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800">
-        <i data-lucide="arrow-right" class="w-4 h-4"></i> رجوع
+      <button onclick="goBackOrFallback(() => { closePortfolioPage(); renderPortfolio(); })" class="text-xs font-bold text-zinc-600 dark:text-zinc-300 hover:text-red-600 flex items-center gap-1 bg-white dark:bg-zinc-900 px-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800">
+        <i data-lucide="arrow-right" class="w-4 h-4"></i> ${escHtml(backLbl)}
       </button>
       <div class="flex items-center gap-1.5">
         <button onclick="openMediaCaptureModal('portfolio', '${escAttr(w.id)}')" class="bg-zinc-900 dark:bg-zinc-800 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1">
@@ -191,7 +195,7 @@ function openPortfolioDetail(wid) {
     </div>
 
     <div class="bg-white dark:bg-zinc-900 rounded-2xl p-3.5 border border-zinc-200 dark:border-zinc-800 shadow-sm flex items-start gap-3">
-      <div onclick="${hero ? `openLightbox('${escAttr(w.id)}', ${heroIdx}, 'portfolio')` : ''}" class="w-20 h-20 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 flex items-center justify-center overflow-hidden shrink-0 ${hero ? 'cursor-pointer' : ''} relative">
+      <div onclick="${hero ? `openLightbox('${escAttr(w.id)}', ${heroIdx}, 'portfolio')` : ''}" class="w-24 h-24 rounded-2xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 flex items-center justify-center overflow-hidden shrink-0 ${hero ? 'cursor-pointer' : ''} relative">
         ${renderHeroThumbContent(hero, `<i data-lucide="map-pinned" class="w-8 h-8 text-red-600"></i>`)}
       </div>
       <div class="flex-1 min-w-0 space-y-1">
@@ -224,7 +228,7 @@ function openPortfolioDetail(wid) {
 
     ${w.productId && appData.nodes.find(n => n.id === w.productId) ? (() => {
       const pr = appData.nodes.find(n => n.id === w.productId);
-      return `<button onclick="openTab('products'); openProductDetail('${escAttr(pr.id)}');" class="w-full bg-white dark:bg-zinc-900 rounded-2xl px-3.5 py-2.5 border border-zinc-200 dark:border-zinc-800 flex items-center justify-between text-xs font-bold hover:border-red-500">
+      return `<button onclick="if(typeof pushNavReturnContext==='function') pushNavReturnContext('رجوع للمشروع المنفذ'); openTab('products'); openProductDetail('${escAttr(pr.id)}');" class="w-full bg-white dark:bg-zinc-900 rounded-2xl px-3.5 py-2.5 border border-zinc-200 dark:border-zinc-800 flex items-center justify-between text-xs font-bold hover:border-red-500">
         <span class="flex items-center gap-2"><span class="text-base">${escHtml(pr.emoji || '📦')}</span> المنتج في الكتالوج: <strong class="text-red-600 dark:text-red-400">${escHtml(pr.name)}</strong></span>
         <i data-lucide="chevron-left" class="w-4 h-4 text-zinc-400"></i>
       </button>`;
@@ -241,8 +245,8 @@ function openPortfolioDetail(wid) {
           <strong class="text-sm font-extrabold text-red-600 dark:text-red-400">${escHtml(w.price || 'غير مسجل')}</strong>
         </div>
         <div class="flex flex-wrap gap-1.5 pt-1">
-          ${w.clientId && appData.clients.find(x => x.id === w.clientId) ? `<button onclick="openTab('clients'); openClient('${escAttr(w.clientId)}');" class="bg-zinc-900 dark:bg-zinc-800 text-white px-2.5 py-1.5 rounded-xl font-bold flex items-center gap-1"><i data-lucide="user" class="w-3.5 h-3.5"></i> بروفايل العميل</button>` : ''}
-          ${w.pricingId && appData.pricingNodes.find(x => x.id === w.pricingId) ? `<button onclick="openTab('calculator'); openCustomBuilder('${escAttr(w.pricingId)}');" class="bg-red-600 text-white px-2.5 py-1.5 rounded-xl font-bold flex items-center gap-1"><i data-lucide="calculator" class="w-3.5 h-3.5"></i> عرض السعر المخصص</button>` : ''}
+          ${w.clientId && appData.clients.find(x => x.id === w.clientId) ? `<button onclick="if(typeof pushNavReturnContext==='function') pushNavReturnContext('رجوع للمشروع المنفذ'); openTab('clients'); openClient('${escAttr(w.clientId)}', '${escAttr(w.projectId || '')}');" class="bg-zinc-900 dark:bg-zinc-800 text-white px-2.5 py-1.5 rounded-xl font-bold flex items-center gap-1"><i data-lucide="user" class="w-3.5 h-3.5"></i> بروفايل العميل</button>` : ''}
+          ${w.pricingId && appData.pricingNodes.find(x => x.id === w.pricingId) ? `<button onclick="if(typeof pushNavReturnContext==='function') pushNavReturnContext('رجوع للمشروع المنفذ'); openTab('calculator'); openCustomBuilder('${escAttr(w.pricingId)}');" class="bg-red-600 text-white px-2.5 py-1.5 rounded-xl font-bold flex items-center gap-1"><i data-lucide="calculator" class="w-3.5 h-3.5"></i> عرض السعر المخصص</button>` : ''}
         </div>
       </div>
     </details>

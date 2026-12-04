@@ -375,8 +375,10 @@ async function deleteRecordFromExternal(table, id) {
 
 function collectAppSettingsForBackup() {
   let officeWaPhone = '';
+  let theme = 'light';
   try { officeWaPhone = localStorage.getItem('elfarouk_office_wa') || ''; } catch (e) {}
-  return { officeWaPhone };
+  try { theme = localStorage.getItem(THEME_KEY) || 'light'; } catch (e) {}
+  return { officeWaPhone, theme };
 }
 
 function applyImportedSettings(settingsObj, overwriteExisting = false) {
@@ -385,8 +387,20 @@ function applyImportedSettings(settingsObj, overwriteExisting = false) {
     try {
       const cur = localStorage.getItem('elfarouk_office_wa') || '';
       if (overwriteExisting || !cur) {
-        localStorage.setItem('elfarouk_office_wa', String(settingsObj.officeWaPhone).trim());
-        idbSetMeta('officeWaPhone', String(settingsObj.officeWaPhone).trim()).catch(() => {});
+        const cleanWa = String(settingsObj.officeWaPhone).trim();
+        localStorage.setItem('elfarouk_office_wa', cleanWa);
+        idbSetMeta('officeWaPhone', cleanWa).catch(() => {});
+      }
+    } catch (e) {}
+  }
+  if (settingsObj.theme === 'dark' || settingsObj.theme === 'light') {
+    try {
+      const curTheme = localStorage.getItem(THEME_KEY);
+      if (overwriteExisting || !curTheme) {
+        localStorage.setItem(THEME_KEY, settingsObj.theme);
+        const isDark = settingsObj.theme === 'dark';
+        document.documentElement.classList.toggle('dark', isDark);
+        if (typeof updateThemeIcon === 'function') updateThemeIcon(isDark);
       }
     } catch (e) {}
   }
@@ -537,7 +551,7 @@ async function saveMediaBinary(key, blob, ext = 'jpg', subFolder = 'media') {
       const b64 = await blobToBase64(blob);
       const res = await native.saveBase64Media({ relPath, base64: b64 });
       if (res && res.ok) {
-        if (res.streamUrl) _streamUrlCache.set(relPath, res.streamUrl);
+        if (res.streamUrl) cacheStreamUrl(relPath, res.streamUrl);
         return { filePath: relPath, blobKey: key, size: res.size || blob.size || 0 };
       }
     } catch (e) {}
@@ -577,15 +591,37 @@ async function deleteMediaBinaryFiles(m) {
   }
 }
 
+const _MAX_STREAM_URL_CACHE = 400;
+function cacheStreamUrl(relPath, url) {
+  if (!relPath || !url) return;
+  if (_streamUrlCache.has(relPath)) _streamUrlCache.delete(relPath);
+  if (_streamUrlCache.size >= _MAX_STREAM_URL_CACHE) {
+    const oldestKey = _streamUrlCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      const oldVal = _streamUrlCache.get(oldestKey);
+      if (typeof oldVal === 'string' && oldVal.startsWith('blob:')) {
+        try { URL.revokeObjectURL(oldVal); } catch (e) {}
+      }
+      _streamUrlCache.delete(oldestKey);
+    }
+  }
+  _streamUrlCache.set(relPath, url);
+}
+
 async function resolveExternalPathUrl(relPath) {
   if (!relPath) return '';
-  if (_streamUrlCache.has(relPath)) return _streamUrlCache.get(relPath);
+  if (_streamUrlCache.has(relPath)) {
+    const cachedUrl = _streamUrlCache.get(relPath);
+    _streamUrlCache.delete(relPath);
+    _streamUrlCache.set(relPath, cachedUrl);
+    return cachedUrl;
+  }
   const native = getNativePlugin();
   if (native) {
     try {
       const res = await native.getMediaStreamUrl({ relPath });
       if (res && res.url) {
-        _streamUrlCache.set(relPath, res.url);
+        cacheStreamUrl(relPath, res.url);
         return res.url;
       }
     } catch (e) {}
@@ -599,7 +635,7 @@ async function resolveExternalPathUrl(relPath) {
       const fh = await dir.getFileHandle(fname, { create: false });
       const file = await fh.getFile();
       const u = URL.createObjectURL(file);
-      _streamUrlCache.set(relPath, u);
+      cacheStreamUrl(relPath, u);
       return u;
     } catch (e) {}
   }
@@ -811,14 +847,12 @@ async function resolveExternalConflict(choice) {
   if (!ctx) return;
 
   if (choice === 'merge') {
-    const merged = {};
-    TABLES.forEach(t => { merged[t] = mergeById(ctx.extData[t], ctx.localData[t]); });
-    appData = migrateData(merged, false);
+    appData = mergeAppDatasets(ctx.extData, ctx.localData);
     snapshotRowHashes();
     // Mark only items missing/newer vs external as dirty
     await idbSetMeta('pendingExternalSync', false);
     await flushDirtyRows({ markUserEdited: true });
-    showToast('تم دمج البيانات مع الحفاظ على السجلات الموجودة');
+    showToast('تم دمج البيانات بذكاء مع الحفاظ على السجلات والمشاريع والمواد');
   } else {
     appData = ctx.extData;
     await mirrorAppDataToIDB();
@@ -832,11 +866,12 @@ async function resolveExternalConflict(choice) {
 
 function refreshAllViewsAfterStorageChange() {
   if (typeof invalidateCatalogIndex === 'function') invalidateCatalogIndex();
+  if (typeof clearNavReturnStack === 'function') clearNavReturnStack();
   currentFolderId = null;
   currentMatGroupId = null;
   currentPriceFolderId = null;
   activeClientId = null;
-  if (typeof openTab === 'function') openTab(activeTab || 'products');
+  if (typeof openTab === 'function') openTab(activeTab || 'home');
   updateStorageStatusUI();
   if (typeof syncAllScheduledReminders === 'function') syncAllScheduledReminders();
 }
@@ -1107,6 +1142,14 @@ async function restoreFromExternalFolder(manual = false) {
     const scanRes = await native.scanExternalAll();
     const extData = parseExternalScanResult(scanRes);
     if (extData) {
+      if (manual && appData) {
+        const localEdited = !!(await idbGetMeta('localUserEdited'));
+        const pendingSync = !!(await idbGetMeta('pendingExternalSync'));
+        if (localEdited && pendingSync) {
+          showExternalConflictModal(extData, appData);
+          return true;
+        }
+      }
       appData = extData;
       await mirrorAppDataToIDB();
       await idbSetMeta('localUserEdited', false);
@@ -1242,13 +1285,41 @@ async function updateStorageStatusUI(lastChangedCount = 0) {
 }
 
 /* ==================== EXPORT & IMPORT ==================== */
+function clearStreamUrlCache() {
+  for (const val of _streamUrlCache.values()) {
+    if (typeof val === 'string' && val.startsWith('blob:')) {
+      try { URL.revokeObjectURL(val); } catch (e) {}
+    }
+  }
+  _streamUrlCache.clear();
+}
+
 function getBackupDateStamp() {
   if (typeof localDateStr === 'function') return localDateStr();
   return new Date().toISOString().slice(0, 10);
 }
 
 async function exportBackup(saveLocalOnly = false) {
+  const native = getNativePlugin();
+  if (saveLocalOnly && native && _storageStatus.activeMode === 'none') {
+    showToast('فعّل صلاحية مجلد Documents أو اختر مجلداً خارجياً أولاً للحفظ بداخله');
+    requestIndependentStorageAccess();
+    return;
+  }
+
   showToast('جاري تجهيز النسخة الاحتياطية...');
+  const excelPayloads = {};
+  const pricingList = (appData && Array.isArray(appData.pricingNodes)) ? appData.pricingNodes : [];
+  for (let i = 0; i < pricingList.length; i++) {
+    const pn = pricingList[i];
+    if (pn && pn.type === 'excel_item' && pn.id) {
+      try {
+        const sheets = await loadExcelPayload(pn);
+        if (Array.isArray(sheets) && sheets.length) excelPayloads[pn.id] = sheets;
+      } catch (e) {}
+    }
+  }
+
   const payload = {
     app: 'ElfaroukEgypt',
     schemaVersion: CURRENT_SCHEMA_VERSION,
@@ -1257,6 +1328,7 @@ async function exportBackup(saveLocalOnly = false) {
     nodes: appData.nodes || [],
     materialGroups: appData.materialGroups || [],
     pricingNodes: appData.pricingNodes || [],
+    excelPayloads,
     clientStatuses: appData.clientStatuses || [],
     clients: appData.clients || [],
     portfolio: appData.portfolio || []
@@ -1267,7 +1339,6 @@ async function exportBackup(saveLocalOnly = false) {
     ? `elfarouk_backup_${stamp}_${Date.now().toString().slice(-4)}.json`
     : `elfarouk_backup_${stamp}.json`;
 
-  const native = getNativePlugin();
   if (saveLocalOnly) {
     if (native && _storageStatus.activeMode !== 'none') {
       try {
@@ -1286,7 +1357,6 @@ async function exportBackup(saveLocalOnly = false) {
         return;
       }
     }
-    // Fallback to normal download if no external folder is active
   }
 
   if (native && !saveLocalOnly) {
@@ -1322,6 +1392,79 @@ async function exportBackup(saveLocalOnly = false) {
   showToast('تم تصدير النسخة الاحتياطية');
 }
 
+async function shareOrDownloadWorkbook(wb, fileName, shareTitle, shareText) {
+  const mime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  const native = getNativePlugin();
+  if (native && native.saveBase64Media && native.shareExternalFile) {
+    try {
+      const b64 = XLSX.write(wb, { type: 'base64', bookType: 'xlsx' });
+      const relPath = `backups/${fileName}`;
+      await native.saveBase64Media({ relPath, base64: b64 });
+      await native.shareExternalFile({ relPath, text: shareText || shareTitle || fileName, title: shareTitle || fileName, mimeType: mime });
+      showToast('تم تصدير ملف Excel بنجاح');
+      return true;
+    } catch (e) {}
+  }
+  XLSX.writeFile(wb, fileName);
+  showToast('تم تحميل ملف Excel بنجاح');
+  return true;
+}
+
+async function exportCatalogExcelReport() {
+  if (typeof XLSX === 'undefined') {
+    return showToast('مكتبة الإكسيل غير متاحة');
+  }
+  const nodes = (appData && Array.isArray(appData.nodes)) ? appData.nodes : [];
+  const groups = (appData && Array.isArray(appData.materialGroups)) ? appData.materialGroups : [];
+  if (!nodes.length && !groups.length) return showToast('لا توجد منتجات أو خامات لتصديرها');
+
+  showToast('جاري تجهيز كتالوج المنتجات والماتيريالز...');
+  const prodRows = [['الاسم', 'النوع', 'المسار في الكتالوج', 'عدد الخامات المرتبطة', 'عدد المرفقات', 'الوصف']];
+  nodes.forEach(n => {
+    const pathTxt = typeof getCatalogPathText === 'function' ? getCatalogPathText(n.id) : n.name;
+    prodRows.push([
+      n.name || '',
+      n.type === 'folder' ? 'مجلد' : 'منتج',
+      pathTxt || '',
+      Array.isArray(n.materialIds) ? n.materialIds.length : 0,
+      Array.isArray(n.media) ? n.media.length : 0,
+      n.desc || ''
+    ]);
+  });
+
+  const matRows = [['المجلد / المسار', 'اسم الخامة', 'وحدة التسعير', 'السعر المبدئي', 'الشركة المصنعة', 'المنشأ', 'الضمان', 'ملاحظات']];
+  groups.forEach(g => {
+    const gPath = typeof getMaterialGroupPathText === 'function' ? getMaterialGroupPathText(g.id) : (g.name || '');
+    (g.items || []).forEach(it => {
+      const mLbl = typeof matUnitLabel === 'function' ? matUnitLabel(it.priceMethod) : (it.priceMethod || '');
+      matRows.push([
+        gPath || g.name || '',
+        it.name || '',
+        mLbl,
+        Number(it.cost) || 0,
+        it.manufacturer || '',
+        it.origin || '',
+        it.warranty || '',
+        it.note || ''
+      ]);
+    });
+  });
+
+  const wb = XLSX.utils.book_new();
+  wb.Workbook = { Views: [{ RTL: true }] };
+  const wsProd = XLSX.utils.aoa_to_sheet(prodRows);
+  wsProd['!views'] = [{ rightToLeft: true }];
+  wsProd['!cols'] = [{ wch: 24 }, { wch: 10 }, { wch: 34 }, { wch: 14 }, { wch: 12 }, { wch: 36 }];
+  const wsMat = XLSX.utils.aoa_to_sheet(matRows);
+  wsMat['!views'] = [{ rightToLeft: true }];
+  wsMat['!cols'] = [{ wch: 26 }, { wch: 24 }, { wch: 14 }, { wch: 14 }, { wch: 18 }, { wch: 14 }, { wch: 14 }, { wch: 32 }];
+  XLSX.utils.book_append_sheet(wb, wsProd, 'المنتجات والأقسام');
+  XLSX.utils.book_append_sheet(wb, wsMat, 'الماتيريالز');
+
+  const stamp = getBackupDateStamp();
+  await shareOrDownloadWorkbook(wb, `elfarouk_catalog_${stamp}.xlsx`, `elfarouk_catalog_${stamp}.xlsx`, 'تقرير الكتالوج والماتيريالز — الفاروق إيجيبت');
+}
+
 async function exportClientsExcelReport() {
   if (typeof XLSX === 'undefined') {
     return showToast('مكتبة الإكسيل غير متاحة');
@@ -1333,29 +1476,26 @@ async function exportClientsExcelReport() {
   const statusMap = new Map((appData.clientStatuses || []).map(st => [st.id, st.name]));
 
   const summaryRows = [
-    ['اسم العميل', 'الهاتف', 'المنطقة', 'الحالة', 'المنتج / الموديل', 'المساحة', 'سعر المتر', 'الخصم', 'إجمالي الفاتورة', 'المدفوع', 'المتبقي', 'نسبة السداد %', 'عدد مراحل الدفع', 'رابط اللوكيشن']
+    ['اسم العميل', 'الهاتف', 'المنطقة', 'الحالة', 'عدد المشاريع', 'المنتجات / الموديلات', 'إجمالي الفواتير', 'المدفوع', 'المتبقي', 'نسبة السداد %', 'عدد مراحل الدفع', 'رابط اللوكيشن']
   ];
   const paymentRows = [
-    ['اسم العميل', 'الهاتف', 'المرحلة', 'التاريخ', 'المبلغ', 'وسيلة الدفع', 'ملاحظة المرحلة']
+    ['اسم العميل', 'الهاتف', 'المشروع', 'المرحلة', 'التاريخ', 'المبلغ', 'وسيلة الدفع', 'ملاحظة المرحلة']
   ];
 
   clients.forEach(c => {
     const s = typeof getClientPaymentSummary === 'function'
       ? getClientPaymentSummary(c)
-      : { hasInvoice: false, invoice: 0, totalPaid: 0, remaining: null, pct: 0, count: 0 };
-    const prodLabel = (c.productId && typeof getCatalogPathText === 'function')
-      ? (getCatalogPathText(c.productId) || c.model || '')
-      : (c.model || '');
+      : { hasInvoice: false, invoice: 0, totalPaid: 0, remaining: 0, pct: 0, count: 0 };
+    const projs = Array.isArray(c.projects) ? c.projects : [];
+    const projModels = projs.length ? projs.map(p => p.name || p.model).filter(Boolean).join(' + ') : (c.model || '');
 
     summaryRows.push([
       c.name || '',
       c.phone || '',
       c.area || '',
       statusMap.get(c.statusId) || '',
-      prodLabel,
-      c.projectArea || '',
-      c.pricePerM2 || '',
-      c.discount || '',
+      projs.length || (c.model || c.agreedPrice ? 1 : 0),
+      projModels,
       s.hasInvoice ? s.invoice : (c.agreedPrice || ''),
       s.totalPaid,
       s.hasInvoice ? s.remaining : '',
@@ -1364,18 +1504,37 @@ async function exportClientsExcelReport() {
       c.mapsUrl || ''
     ]);
 
-    const chrono = [...(c.payments || [])].sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')) || (a.createdAt || 0) - (b.createdAt || 0));
-    chrono.forEach((p, idx) => {
-      paymentRows.push([
-        c.name || '',
-        c.phone || '',
-        idx + 1,
-        p.date || '',
-        Number(p.amount) || 0,
-        p.method || '',
-        p.note || ''
-      ]);
-    });
+    if (projs.length) {
+      projs.forEach(proj => {
+        const chrono = [...(proj.payments || [])].sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')) || (a.createdAt || 0) - (b.createdAt || 0));
+        chrono.forEach((p, idx) => {
+          paymentRows.push([
+            c.name || '',
+            c.phone || '',
+            proj.name || '',
+            idx + 1,
+            p.date || '',
+            Number(p.amount) || 0,
+            p.method || '',
+            p.note || ''
+          ]);
+        });
+      });
+    } else {
+      const chrono = [...(c.payments || [])].sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')) || (a.createdAt || 0) - (b.createdAt || 0));
+      chrono.forEach((p, idx) => {
+        paymentRows.push([
+          c.name || '',
+          c.phone || '',
+          c.model || 'المشروع الأساسي',
+          idx + 1,
+          p.date || '',
+          Number(p.amount) || 0,
+          p.method || '',
+          p.note || ''
+        ]);
+      });
+    }
   });
 
   const wb = XLSX.utils.book_new();
@@ -1383,49 +1542,150 @@ async function exportClientsExcelReport() {
   const wsSummary = XLSX.utils.aoa_to_sheet(summaryRows);
   wsSummary['!views'] = [{ rightToLeft: true }];
   wsSummary['!cols'] = [
-    { wch: 24 }, { wch: 15 }, { wch: 16 }, { wch: 12 }, { wch: 22 },
-    { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 15 }, { wch: 14 },
-    { wch: 14 }, { wch: 12 }, { wch: 14 }, { wch: 28 }
+    { wch: 24 }, { wch: 15 }, { wch: 16 }, { wch: 12 }, { wch: 12 },
+    { wch: 28 }, { wch: 15 }, { wch: 14 }, { wch: 14 }, { wch: 12 }, { wch: 14 }, { wch: 28 }
   ];
   const wsPayments = XLSX.utils.aoa_to_sheet(paymentRows);
   wsPayments['!views'] = [{ rightToLeft: true }];
   wsPayments['!cols'] = [
-    { wch: 24 }, { wch: 15 }, { wch: 10 }, { wch: 13 }, { wch: 14 }, { wch: 18 }, { wch: 30 }
+    { wch: 24 }, { wch: 15 }, { wch: 20 }, { wch: 10 }, { wch: 13 }, { wch: 14 }, { wch: 18 }, { wch: 30 }
   ];
   XLSX.utils.book_append_sheet(wb, wsSummary, 'العملاء والحسابات');
   XLSX.utils.book_append_sheet(wb, wsPayments, 'سجل الدفعات');
 
   const stamp = getBackupDateStamp();
   const fileName = `elfarouk_clients_payments_${stamp}.xlsx`;
-  const mime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
-  const native = getNativePlugin();
-
-  if (native && native.saveBase64Media && native.shareExternalFile) {
-    try {
-      const b64 = XLSX.write(wb, { type: 'base64', bookType: 'xlsx' });
-      const relPath = `backups/${fileName}`;
-      await native.saveBase64Media({ relPath, base64: b64 });
-      await native.shareExternalFile({ relPath, text: 'تقرير العملاء وسجل الدفعات — الفاروق إيجيبت', title: fileName, mimeType: mime });
-      showToast('تم تصدير تقرير Excel بنجاح');
-      return;
-    } catch (e) {}
-  }
-
-  XLSX.writeFile(wb, fileName);
-  showToast('تم تحميل تقرير العملاء والدفعات Excel');
+  await shareOrDownloadWorkbook(wb, fileName, fileName, 'تقرير العملاء وسجل الدفعات — الفاروق إيجيبت');
 }
 
 function mergeById(existing, incoming) {
-  const map = new Map((existing || []).map(x => [x.id, x]));
+  const map = new Map((existing || []).filter(x => x && x.id).map(x => [x.id, x]));
   (incoming || []).forEach(item => {
     if (!item || !item.id) return;
     const prev = map.get(item.id);
     if (prev && prev.updatedAt && item.updatedAt && Number(prev.updatedAt) > Number(item.updatedAt)) {
-      return; // Keep strictly newer local record during smart merge
+      return;
     }
     map.set(item.id, item);
   });
   return Array.from(map.values());
+}
+
+function mergeUniqueStrings(arrA, arrB) {
+  return Array.from(new Set([...(Array.isArray(arrA) ? arrA : []), ...(Array.isArray(arrB) ? arrB : [])].filter(Boolean)));
+}
+
+function mergeMaterialGroupsSmart(existingGroups, incomingGroups) {
+  const map = new Map();
+  (existingGroups || []).forEach(g => {
+    if (!g || !g.id) return;
+    map.set(g.id, { ...g, items: Array.isArray(g.items) ? [...g.items] : [] });
+  });
+  (incomingGroups || []).forEach(inc => {
+    if (!inc || !inc.id) return;
+    const prev = map.get(inc.id);
+    if (!prev) {
+      map.set(inc.id, { ...inc, items: Array.isArray(inc.items) ? [...inc.items] : [] });
+      return;
+    }
+    const mergedItems = mergeById(prev.items, inc.items);
+    const keepPrev = prev.updatedAt && inc.updatedAt && Number(prev.updatedAt) > Number(inc.updatedAt);
+    const base = keepPrev ? { ...inc, ...prev } : { ...prev, ...inc };
+    base.items = mergedItems;
+    map.set(inc.id, base);
+  });
+  return Array.from(map.values());
+}
+
+function mergeProjectsSmart(existingProjs, incomingProjs) {
+  const map = new Map();
+  (existingProjs || []).forEach(p => {
+    if (p && p.id) map.set(p.id, { ...p });
+  });
+  (incomingProjs || []).forEach(inc => {
+    if (!inc || !inc.id) return;
+    const prev = map.get(inc.id);
+    if (!prev) {
+      map.set(inc.id, { ...inc });
+      return;
+    }
+    const keepPrev = prev.updatedAt && inc.updatedAt && Number(prev.updatedAt) > Number(inc.updatedAt);
+    const base = keepPrev ? { ...inc, ...prev } : { ...prev, ...inc };
+    base.payments = mergeById(prev.payments, inc.payments);
+    base.pricingIds = mergeUniqueStrings(prev.pricingIds, inc.pricingIds);
+    base.portfolioIds = mergeUniqueStrings(prev.portfolioIds, inc.portfolioIds);
+    const paidSum = base.payments.reduce((acc, x) => acc + Math.max(0, Number(x && x.amount) || 0), 0);
+    if (base.invoiceAmount !== null && base.invoiceAmount !== undefined && Number.isFinite(Number(base.invoiceAmount))) {
+      const inv = Number(base.invoiceAmount);
+      if (paidSum > inv) base.invoiceAmount = paidSum;
+    } else if (paidSum > 0) {
+      base.invoiceAmount = paidSum;
+    }
+    map.set(inc.id, base);
+  });
+  return Array.from(map.values());
+}
+
+function mergeClientsSmart(existingClients, incomingClients) {
+  const map = new Map();
+  (existingClients || []).forEach(c => {
+    if (c && c.id) map.set(c.id, { ...c });
+  });
+  (incomingClients || []).forEach(inc => {
+    if (!inc || !inc.id) return;
+    const prev = map.get(inc.id);
+    if (!prev) {
+      map.set(inc.id, { ...inc });
+      return;
+    }
+    const keepPrev = prev.updatedAt && inc.updatedAt && Number(prev.updatedAt) > Number(inc.updatedAt);
+    const base = keepPrev ? { ...inc, ...prev } : { ...prev, ...inc };
+    base.logs = mergeById(prev.logs, inc.logs);
+    base.pricingIds = mergeUniqueStrings(prev.pricingIds, inc.pricingIds);
+    if (Array.isArray(prev.projects) || Array.isArray(inc.projects)) {
+      base.projects = mergeProjectsSmart(prev.projects, inc.projects);
+    }
+    if (!Array.isArray(base.projects) || !base.projects.length) {
+      base.payments = mergeById(prev.payments, inc.payments);
+    }
+    map.set(inc.id, base);
+  });
+  return Array.from(map.values());
+}
+
+function mergeAppDatasets(baseData, incomingData) {
+  const b = baseData || {};
+  const inc = incomingData || {};
+  const merged = {
+    nodes: mergeById(b.nodes, inc.nodes),
+    materialGroups: mergeMaterialGroupsSmart(b.materialGroups, inc.materialGroups),
+    pricingNodes: mergeById(b.pricingNodes, inc.pricingNodes),
+    clientStatuses: mergeById(b.clientStatuses, inc.clientStatuses),
+    clients: mergeClientsSmart(b.clients, inc.clients),
+    portfolio: mergeById(b.portfolio, inc.portfolio)
+  };
+  return migrateData(merged, false);
+}
+
+async function restoreExcelPayloadsFromBackup(parsed) {
+  const payloads = (parsed && parsed.excelPayloads && typeof parsed.excelPayloads === 'object') ? parsed.excelPayloads : {};
+  const list = (appData && Array.isArray(appData.pricingNodes)) ? appData.pricingNodes : [];
+  for (let i = 0; i < list.length; i++) {
+    const pn = list[i];
+    if (!pn || pn.type !== 'excel_item' || !pn.id) continue;
+    const sh = Array.isArray(payloads[pn.id]) && payloads[pn.id].length
+      ? payloads[pn.id]
+      : (Array.isArray(pn.sheets) && pn.sheets.length ? pn.sheets : null);
+    if (sh) {
+      try {
+        const savedPaths = await saveExcelPayload(pn.id, sh, null, pn.fileName || (pn.name + '.xlsx'));
+        pn.excelRelPath = savedPaths.excelRelPath;
+        pn.sheetsBlobKey = savedPaths.sheetsBlobKey;
+        if (typeof _loadedExcelCache !== 'undefined') _loadedExcelCache.set(pn.id, sh);
+        if (Array.isArray(pn.sheets) && pn.id !== 'pr_xl_sample') delete pn.sheets;
+      } catch (e) {}
+    }
+  }
 }
 
 function summarizeBackupPayload(parsed) {
@@ -1440,47 +1700,88 @@ function summarizeBackupPayload(parsed) {
   return `تاريخ النسخة: ${dt}\n• الأقسام والمنتجات: ${prods}\n• الخامات: ${mats}\n• عناصر الأسعار: ${pricing}\n• العملاء: ${clients}\n• سابقة الأعمال: ${port}`;
 }
 
+async function triggerImportBackup(mode = 'replace') {
+  const native = getNativePlugin();
+  if (native && native.pickBackupJson) {
+    try {
+      const res = await native.pickBackupJson();
+      if (!res || res.cancelled || !res.data) return;
+      confirmAndProcessBackupText(res.data, mode);
+      return;
+    } catch (e) {
+      showToast((e && e.message) ? e.message : 'تعذر قراءة ملف النسخة الاحتياطية');
+      return;
+    }
+  }
+  const inp = document.getElementById('backupImportFileInput');
+  if (inp) {
+    inp.dataset.mode = mode;
+    inp.value = '';
+    inp.click();
+  }
+}
+
+function handleBackupFileInputChange(ev) {
+  const inp = ev && ev.target;
+  const mode = (inp && inp.dataset && inp.dataset.mode) ? inp.dataset.mode : 'replace';
+  importBackup(ev, mode);
+}
+
+function confirmAndProcessBackupText(rawText, mode = 'replace') {
+  try {
+    const parsed = JSON.parse(String(rawText || ''));
+    if (!parsed || typeof parsed !== 'object' || (!Array.isArray(parsed.nodes) && !Array.isArray(parsed.clients) && !Array.isArray(parsed.materialGroups) && !Array.isArray(parsed.portfolio) && !Array.isArray(parsed.pricingNodes))) {
+      showToast('ملف غير صالح: لا يحتوي على سجلات الفاروق إيجيبت');
+      return;
+    }
+    const isMerge = mode === 'merge';
+    const summary = summarizeBackupPayload(parsed);
+    confirmAction(
+      isMerge ? 'تأكيد الدمج الذكي للنسخة' : 'تأكيد استبدال البيانات بالكامل',
+      `${summary}\n\n${isMerge
+        ? 'سيتم دمج السجلات والمشاريع والدفعات والمواد بذكاء مع الاحتفاظ بالأحدث.'
+        : 'تحذير: سيتم استبدال السجلات الحالية بمحتوى هذا الملف (الملفات والصور الخارجية تبقى كما هي).'}`,
+      async () => {
+        if (typeof _loadedExcelCache !== 'undefined' && _loadedExcelCache.clear) _loadedExcelCache.clear();
+        if (isMerge) {
+          const incomingNormalized = {
+            nodes: Array.isArray(parsed.nodes) ? parsed.nodes : [],
+            materialGroups: Array.isArray(parsed.materialGroups) ? parsed.materialGroups : [],
+            pricingNodes: Array.isArray(parsed.pricingNodes) ? parsed.pricingNodes : [],
+            clientStatuses: Array.isArray(parsed.clientStatuses) ? parsed.clientStatuses : [],
+            clients: Array.isArray(parsed.clients) ? parsed.clients : [],
+            portfolio: Array.isArray(parsed.portfolio) ? parsed.portfolio : []
+          };
+          appData = mergeAppDatasets(appData, incomingNormalized);
+          if (parsed.settings) applyImportedSettings(parsed.settings, false);
+          showToast('تم دمج البيانات والمشاريع بنجاح');
+        } else {
+          clearStreamUrlCache();
+          appData = migrateData(parsed, false);
+          if (parsed.settings) applyImportedSettings(parsed.settings, true);
+          showToast('تم استبدال واستعادة النسخة بنجاح');
+        }
+        await restoreExcelPayloadsFromBackup(parsed);
+        await flushDirtyRows({ markUserEdited: true });
+        await writeExternalMetaMarker();
+        refreshAllViewsAfterStorageChange();
+      },
+      { confirmText: isMerge ? 'تنفيذ الدمج' : 'تأكيد الاستبدال', tone: isMerge ? 'emerald' : 'red' }
+    );
+  } catch (e) {
+    showToast('تعذر قراءة ملف JSON — تأكد من سلامة الملف');
+  }
+}
+
 function importBackup(ev, mode = 'replace') {
   const file = ev && ev.target && ev.target.files ? ev.target.files[0] : null;
   if (!file) return;
   const reader = new FileReader();
   reader.onload = () => {
-    try {
-      const parsed = JSON.parse(reader.result);
-      if (!parsed || typeof parsed !== 'object' || (!Array.isArray(parsed.nodes) && !Array.isArray(parsed.clients) && !Array.isArray(parsed.materialGroups) && !Array.isArray(parsed.portfolio))) {
-        showToast('ملف غير صالح: لا يحتوي على سجلات الفاروق إيجيبت');
-        return;
-      }
-      const isMerge = mode === 'merge';
-      const summary = summarizeBackupPayload(parsed);
-      confirmAction(
-        isMerge ? 'تأكيد الدمج الذكي للنسخة' : 'تأكيد استبدال البيانات بالكامل',
-        `${summary}\n\n${isMerge
-          ? 'سيتم دمج السجلات الجديدة وإضافة المفقود مع الاحتفاظ بالأحدث.'
-          : 'تحذير: سيتم استبدال السجلات الحالية بمحتوى هذا الملف (الملفات والصور الخارجية تبقى كما هي).'}`,
-        async () => {
-          if (isMerge) {
-            TABLES.forEach(t => {
-              if (Array.isArray(parsed[t])) appData[t] = mergeById(appData[t], parsed[t]);
-            });
-            if (parsed.settings) applyImportedSettings(parsed.settings, false);
-            showToast('تم دمج البيانات بنجاح');
-          } else {
-            if (typeof _loadedExcelCache !== 'undefined' && _loadedExcelCache.clear) _loadedExcelCache.clear();
-            _streamUrlCache.clear();
-            appData = migrateData(parsed, false);
-            if (parsed.settings) applyImportedSettings(parsed.settings, true);
-            showToast('تم استبدال واستعادة النسخة بنجاح');
-          }
-          await flushDirtyRows({ markUserEdited: true });
-          await writeExternalMetaMarker();
-          refreshAllViewsAfterStorageChange();
-        },
-        { confirmText: isMerge ? 'تنفيذ الدمج' : 'تأكيد الاستبدال', tone: isMerge ? 'emerald' : 'red' }
-      );
-    } catch (e) {
-      showToast('تعذر قراءة ملف JSON — تأكد من سلامة الملف');
-    }
+    confirmAndProcessBackupText(reader.result, mode);
+  };
+  reader.onerror = () => {
+    showToast('تعذر قراءة الملف المختار');
   };
   reader.readAsText(file);
   ev.target.value = '';
@@ -1488,7 +1789,7 @@ function importBackup(ev, mode = 'replace') {
 
 function clearAppMemoryCaches() {
   if (typeof _loadedExcelCache !== 'undefined' && _loadedExcelCache.clear) _loadedExcelCache.clear();
-  _streamUrlCache.clear();
+  clearStreamUrlCache();
   for (const [, url] of _objectUrlCache.entries()) {
     try { URL.revokeObjectURL(url); } catch (e) {}
   }
@@ -1501,7 +1802,7 @@ function clearAppMemoryCaches() {
 function resetDemoData() {
   confirmAction('إعادة البيانات الافتراضية', 'سيتم استبدال السجلات الحالية بالبيانات الافتراضية المبدئية. هل أنت متأكد تماماً؟', async () => {
     if (typeof _loadedExcelCache !== 'undefined' && _loadedExcelCache.clear) _loadedExcelCache.clear();
-    _streamUrlCache.clear();
+    clearStreamUrlCache();
     appData = migrateData(null, true);
     await flushDirtyRows({ markUserEdited: true });
     await writeExternalMetaMarker();

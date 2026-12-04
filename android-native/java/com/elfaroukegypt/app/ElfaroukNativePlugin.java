@@ -95,10 +95,10 @@ public class ElfaroukNativePlugin extends Plugin {
     private final ExecutorService ioExecutor = Executors.newFixedThreadPool(3);
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Map<String, Uri> safUriCache = Collections.synchronizedMap(
-        new LinkedHashMap<String, Uri>(64, 0.75f, true) {
+        new LinkedHashMap<String, Uri>(128, 0.75f, true) {
             @Override
             protected boolean removeEldestEntry(Map.Entry<String, Uri> eldest) {
-                return size() > 128;
+                return size() > 400;
             }
         }
     );
@@ -119,6 +119,36 @@ public class ElfaroukNativePlugin extends Plugin {
         if (getActivity() != null) {
             captureReminderTapFromIntent(getActivity().getIntent(), false);
         }
+        ioExecutor.execute(this::cleanupStaleCacheFiles);
+    }
+
+    private void cleanupStaleCacheFiles() {
+        long cutoff = System.currentTimeMillis() - (6L * 60L * 60L * 1000L);
+        for (String dirName : new String[]{"cam_tmp", "exports"}) {
+            File dir = new File(getContext().getCacheDir(), dirName);
+            File[] files = dir.listFiles();
+            if (files == null) continue;
+            for (File f : files) {
+                if (f != null && f.isFile() && f.lastModified() < cutoff) {
+                    f.delete();
+                }
+            }
+        }
+    }
+
+    private static boolean isBlockedMediaForDocumentPicker(String mime, String name) {
+        String m = mime != null ? mime.toLowerCase(Locale.US) : "";
+        if (m.startsWith("image/") || m.startsWith("video/") || m.startsWith("audio/")) {
+            // Allow CAD vectors if ever tagged as image/vnd.dwg or image/vnd.dxf
+            if (!m.contains("dwg") && !m.contains("dxf")) return true;
+        }
+        if (name == null) return false;
+        String low = name.toLowerCase(Locale.US);
+        return isVideoExt(low) || low.endsWith(".jpg") || low.endsWith(".jpeg")
+            || low.endsWith(".png") || low.endsWith(".webp") || low.endsWith(".gif")
+            || low.endsWith(".heic") || low.endsWith(".heif") || low.endsWith(".bmp")
+            || low.endsWith(".mp3") || low.endsWith(".m4a") || low.endsWith(".wav")
+            || low.endsWith(".aac") || low.endsWith(".ogg") || low.endsWith(".opus");
     }
 
     @Override
@@ -895,9 +925,8 @@ public class ElfaroukNativePlugin extends Plugin {
 
         Uri dataUri = (result.getData() != null) ? result.getData().getData() : null;
         ioExecutor.execute(() -> {
+            File workFile = temp;
             try {
-                File workFile = temp;
-                boolean needDeleteWork = true;
                 if (workFile == null || !workFile.exists() || workFile.length() == 0) {
                     if (dataUri != null) {
                         workFile = copyUriToTempFile(dataUri, "jpg");
@@ -916,12 +945,13 @@ public class ElfaroukNativePlugin extends Plugin {
                     return;
                 }
                 JSObject item = processAndSaveImageFile(workFile, "camera_" + System.currentTimeMillis() + ".jpg");
-                if (needDeleteWork && workFile.exists()) workFile.delete();
                 item.put("cancelled", false);
                 call.resolve(item);
             } catch (Exception e) {
-                if (temp != null && temp.exists()) temp.delete();
                 call.reject("فشل معالجة الصورة: " + e.getMessage());
+            } finally {
+                if (workFile != null && workFile.exists()) workFile.delete();
+                if (temp != null && temp != workFile && temp.exists()) temp.delete();
             }
         });
     }
@@ -979,10 +1009,9 @@ public class ElfaroukNativePlugin extends Plugin {
 
         Uri fallbackUri = (result.getData() != null) ? result.getData().getData() : null;
         ioExecutor.execute(() -> {
+            File sourceFile = null;
             try {
                 emitProgress(10, "جاري حفظ الفيديو المصوّر...");
-                File sourceFile = null;
-
                 if (temp != null && temp.exists() && temp.length() > 0) {
                     sourceFile = temp;
                 } else if (fallbackUri != null) {
@@ -995,14 +1024,14 @@ public class ElfaroukNativePlugin extends Plugin {
                 }
 
                 JSObject item = processAndSaveVideoFile(sourceFile, "video_" + System.currentTimeMillis() + ".mp4");
-                if (sourceFile.exists()) sourceFile.delete();
-                if (temp != null && temp != sourceFile && temp.exists()) temp.delete();
                 emitProgress(100, "تم حفظ الفيديو بنجاح");
                 item.put("cancelled", false);
                 call.resolve(item);
             } catch (Exception e) {
-                if (temp != null && temp.exists()) temp.delete();
                 call.reject("فشل حفظ الفيديو: " + e.getMessage());
+            } finally {
+                if (sourceFile != null && sourceFile.exists()) sourceFile.delete();
+                if (temp != null && temp != sourceFile && temp.exists()) temp.delete();
             }
         });
     }
@@ -1073,10 +1102,14 @@ public class ElfaroukNativePlugin extends Plugin {
                     if (mime.startsWith("video/") || isVideoExt(name)) {
                         items.put(processAndSaveVideoFromUri(uri, name));
                     } else {
-                        File tmpImg = copyUriToTempFile(uri, "jpg");
-                        if (tmpImg != null && tmpImg.length() > 0) {
-                            items.put(processAndSaveImageFile(tmpImg, name));
-                            tmpImg.delete();
+                        File tmpImg = null;
+                        try {
+                            tmpImg = copyUriToTempFile(uri, "jpg");
+                            if (tmpImg != null && tmpImg.length() > 0) {
+                                items.put(processAndSaveImageFile(tmpImg, name));
+                            }
+                        } finally {
+                            if (tmpImg != null && tmpImg.exists()) tmpImg.delete();
                         }
                     }
                 } catch (Exception ignored) {
@@ -1092,14 +1125,46 @@ public class ElfaroukNativePlugin extends Plugin {
 
     @PluginMethod
     public void pickDocument(PluginCall call) {
+        boolean multiple = Boolean.TRUE.equals(call.getBoolean("multiple", true));
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple);
         intent.setType("*/*");
+        intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+            "application/pdf",
+            "application/msword",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "application/vnd.ms-excel",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "application/vnd.ms-powerpoint",
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            "text/plain",
+            "text/csv",
+            "application/rtf",
+            "application/json",
+            "application/zip",
+            "application/x-zip-compressed",
+            "application/x-rar-compressed",
+            "application/vnd.rar",
+            "application/x-7z-compressed",
+            "application/acad",
+            "application/x-acad",
+            "application/dwg",
+            "application/dxf"
+        });
         startActivityForResult(call, intent, "onDocumentPicked");
     }
 
+    @PluginMethod
+    public void pickBackupJson(PluginCall call) {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        startActivityForResult(call, intent, "onBackupJsonPicked");
+    }
+
     @ActivityCallback
-    private void onDocumentPicked(PluginCall call, ActivityResult result) {
+    private void onBackupJsonPicked(PluginCall call, ActivityResult result) {
         if (call == null) return;
         if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null || result.getData().getData() == null) {
             JSObject ret = new JSObject();
@@ -1112,23 +1177,110 @@ public class ElfaroukNativePlugin extends Plugin {
             try {
                 String name = queryFileName(uri);
                 String mime = getContext().getContentResolver().getType(uri);
-                if (mime == null) mime = LocalMediaServer.guessMimeType(name);
-                String ext = extractExt(name, "bin");
-                String key = "doc_" + System.currentTimeMillis() + "_" + shortRand();
-                String relPath = "media/" + key + "." + ext;
-
-                long bytesCopied = streamUriToStorage(uri, relPath, mime);
-                ensureServerRunning();
-
+                if (mime == null) mime = "";
+                if (isBlockedMediaForDocumentPicker(mime, name)) {
+                    call.reject("ملف غير صالح: اختر ملف نسخة احتياطية بصيغة JSON");
+                    return;
+                }
+                long fileSize = -1;
+                try (Cursor c = getContext().getContentResolver().query(uri, new String[]{ OpenableColumns.SIZE }, null, null, null)) {
+                    if (c != null && c.moveToFirst() && !c.isNull(0)) fileSize = c.getLong(0);
+                } catch (Exception ignored) {}
+                if (fileSize > 64L * 1024L * 1024L) {
+                    call.reject("حجم ملف النسخة الاحتياطية كبير جداً للقراءة دفعة واحدة");
+                    return;
+                }
+                String text = readSafText(getContext().getContentResolver(), uri);
+                if (text == null || text.trim().isEmpty()) {
+                    call.reject("الملف المختار فارغ أو تعذر قراءته");
+                    return;
+                }
                 JSObject ret = new JSObject();
                 ret.put("cancelled", false);
                 ret.put("name", name);
-                ret.put("filePath", relPath);
-                ret.put("size", bytesCopied);
-                ret.put("mimeType", mime);
-                ret.put("streamUrl", mediaServer.buildUrl(relPath));
+                ret.put("data", text);
                 call.resolve(ret);
             } catch (Exception e) {
+                call.reject("تعذر قراءة ملف النسخة الاحتياطية: " + e.getMessage());
+            }
+        });
+    }
+
+    @ActivityCallback
+    private void onDocumentPicked(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null) {
+            JSObject ret = new JSObject();
+            ret.put("cancelled", true);
+            call.resolve(ret);
+            return;
+        }
+        Intent data = result.getData();
+        List<Uri> uris = new ArrayList<>();
+        ClipData clip = data.getClipData();
+        if (clip != null) {
+            for (int i = 0; i < clip.getItemCount(); i++) {
+                Uri u = clip.getItemAt(i).getUri();
+                if (u != null) uris.add(u);
+            }
+        } else if (data.getData() != null) {
+            uris.add(data.getData());
+        }
+        if (uris.isEmpty()) {
+            JSObject ret = new JSObject();
+            ret.put("cancelled", true);
+            call.resolve(ret);
+            return;
+        }
+
+        ioExecutor.execute(() -> {
+            try {
+                JSArray items = new JSArray();
+                JSObject firstDoc = null;
+                int rejectedMediaCount = 0;
+                int total = uris.size();
+                for (int i = 0; i < total; i++) {
+                    Uri uri = uris.get(i);
+                    String name = queryFileName(uri);
+                    String mime = getContext().getContentResolver().getType(uri);
+                    if (mime == null) mime = LocalMediaServer.guessMimeType(name);
+                    if (isBlockedMediaForDocumentPicker(mime, name)) {
+                        rejectedMediaCount++;
+                        continue;
+                    }
+                    int basePct = Math.round(((float) i / total) * 100f);
+                    emitProgress(Math.max(10, basePct), "جاري إرفاق الملف (" + (i + 1) + "/" + total + ")...");
+                    String ext = extractExt(name, "bin");
+                    String key = "doc_" + System.currentTimeMillis() + "_" + shortRand();
+                    String relPath = "media/" + key + "." + ext;
+                    long bytesCopied = streamUriToStorage(uri, relPath, mime);
+                    ensureServerRunning();
+
+                    JSObject docObj = new JSObject();
+                    docObj.put("name", name);
+                    docObj.put("filePath", relPath);
+                    docObj.put("size", bytesCopied);
+                    docObj.put("mimeType", mime);
+                    docObj.put("streamUrl", mediaServer.buildUrl(relPath));
+                    items.put(docObj);
+                    if (firstDoc == null) firstDoc = docObj;
+                }
+                emitProgress(100, "اكتمل إرفاق الملفات");
+
+                JSObject ret = new JSObject();
+                ret.put("cancelled", false);
+                ret.put("items", items);
+                ret.put("rejectedMediaCount", rejectedMediaCount);
+                if (firstDoc != null) {
+                    ret.put("name", firstDoc.getString("name"));
+                    ret.put("filePath", firstDoc.getString("filePath"));
+                    ret.put("size", firstDoc.getLong("size"));
+                    ret.put("mimeType", firstDoc.getString("mimeType"));
+                    ret.put("streamUrl", firstDoc.getString("streamUrl"));
+                }
+                call.resolve(ret);
+            } catch (Exception e) {
+                emitProgress(100, "");
                 call.reject("فشل استيراد الملف: " + e.getMessage());
             }
         });
@@ -1198,7 +1350,8 @@ public class ElfaroukNativePlugin extends Plugin {
 
     @PluginMethod
     public void exportTextViaShare(PluginCall call) {
-        String fileName = call.getString("fileName", "elfarouk_backup.json");
+        String rawName = call.getString("fileName", "elfarouk_backup.json");
+        String fileName = sanitizeExportFileName(rawName, "elfarouk_backup.json");
         String text = call.getString("data", "");
         String mimeType = call.getString("mimeType", "application/json");
         ioExecutor.execute(() -> {
@@ -1212,7 +1365,7 @@ public class ElfaroukNativePlugin extends Plugin {
                 if (!expDir.exists()) expDir.mkdirs();
                 File outFile = new File(expDir, fileName);
                 try (FileOutputStream fos = new FileOutputStream(outFile)) {
-                    fos.write(text.getBytes(StandardCharsets.UTF_8));
+                    fos.write((text != null ? text : "").getBytes(StandardCharsets.UTF_8));
                 }
                 Uri uri = FileProvider.getUriForFile(getContext(), getContext().getPackageName() + ".fileprovider", outFile);
                 Intent intent = new Intent(Intent.ACTION_SEND);
@@ -1342,6 +1495,15 @@ public class ElfaroukNativePlugin extends Plugin {
         return obj;
     }
 
+    private static String sanitizeExportFileName(String rawName, String fallback) {
+        String s = (rawName != null) ? rawName.trim() : "";
+        int slash = Math.max(s.lastIndexOf('/'), s.lastIndexOf('\\'));
+        if (slash >= 0) s = s.substring(slash + 1);
+        s = s.replaceAll("[^a-zA-Z0-9._-]", "_");
+        while (s.startsWith(".")) s = s.substring(1);
+        return s.isEmpty() ? fallback : s;
+    }
+
     private Uri resolveShareableUri(String relPath) {
         if (relPath == null || relPath.isEmpty()) return null;
         String mode = getActiveStorageMode();
@@ -1354,7 +1516,26 @@ public class ElfaroukNativePlugin extends Plugin {
         } else if ("saf".equals(mode)) {
             Uri treeUri = getPersistedSafTreeUri();
             Uri u = findOrCreateSafPath(treeUri, relPath, false, false, null);
-            if (u != null) return u;
+            if (u != null) {
+                // Stage SAF document to cache/exports so external apps always receive a FileProvider Uri without SecurityException
+                try {
+                    File expDir = new File(getContext().getCacheDir(), "exports");
+                    if (!expDir.exists()) expDir.mkdirs();
+                    String safeName = sanitizeExportFileName(relPath, "shared_" + System.currentTimeMillis());
+                    File outFile = new File(expDir, safeName);
+                    try (InputStream is = getContext().getContentResolver().openInputStream(u);
+                         FileOutputStream fos = new FileOutputStream(outFile)) {
+                        if (is != null) {
+                            byte[] buf = new byte[65536];
+                            int r;
+                            while ((r = is.read(buf)) > 0) fos.write(buf, 0, r);
+                            fos.flush();
+                            return FileProvider.getUriForFile(getContext(), getContext().getPackageName() + ".fileprovider", outFile);
+                        }
+                    }
+                } catch (Exception ignored) {}
+                return u;
+            }
         }
         File fb = new File(getInternalFallbackRoot(), relPath);
         if (fb.exists()) {

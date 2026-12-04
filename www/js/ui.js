@@ -12,7 +12,10 @@ function openModal(title, bodyHtml) {
     const card = mod.firstElementChild;
     if (card) card.scrollTop = 0;
   }
-  if (bodyEl) renderLucide(bodyEl);
+  if (bodyEl) {
+    renderLucide(bodyEl);
+    if (typeof hydrateAllVisibleThumbs === 'function') hydrateAllVisibleThumbs(bodyEl);
+  }
 }
 
 /* ==================== CUSTOM STYLED DROPDOWN ==================== */
@@ -346,10 +349,12 @@ function renderCatalogPickerTriggerContent(nodeId, cfg) {
 
   const path = getCatalogNodePath(node.id);
   const parentTrail = path.slice(0, -1).map(p => p.name).join(' › ');
+  const hero = typeof getHeroMediaInfo === 'function' ? getHeroMediaInfo(node).item : null;
+  const heroSpec = hero && typeof getMediaThumbSpec === 'function' ? getMediaThumbSpec(hero) : { hasVisual: false };
   return `
     <div class="flex items-center gap-2.5 min-w-0 flex-1 text-right">
-      <div class="w-8 h-8 rounded-xl bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-900 flex items-center justify-center text-base shrink-0">
-        ${escHtml(node.emoji || (node.type === 'folder' ? '📁' : '📦'))}
+      <div class="w-10 h-10 rounded-xl bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-900 flex items-center justify-center text-base shrink-0 overflow-hidden relative">
+        ${heroSpec.hasVisual ? buildMediaThumbImgTag(hero, 'w-full h-full object-cover transition-opacity') : escHtml(node.emoji || (node.type === 'folder' ? '📁' : '📦'))}
       </div>
       <div class="min-w-0 flex-1">
         ${parentTrail ? `<div class="text-[10px] text-zinc-400 truncate">${escHtml(parentTrail)}</div>` : ''}
@@ -395,6 +400,7 @@ function updateCatalogPickerDisplay(key) {
   if (btnEl) {
     btnEl.innerHTML = renderCatalogPickerTriggerContent(val, cfg);
     renderLucide(btnEl);
+    if (typeof hydrateAllVisibleThumbs === 'function') hydrateAllVisibleThumbs(btnEl);
   }
 }
 
@@ -509,13 +515,15 @@ function renderCatalogPickerView() {
     const isFolder = n.type === 'folder';
     const subCount = isFolder ? (childCountMap.get(n.id) || 0) : 0;
     const isSelected = String(cfg.value || '') === String(n.id);
+    const nHero = typeof getHeroMediaInfo === 'function' ? getHeroMediaInfo(n).item : null;
+    const nHeroSpec = nHero && typeof getMediaThumbSpec === 'function' ? getMediaThumbSpec(nHero) : { hasVisual: false };
     if (isFolder) {
       return `
         <button type="button" onclick="navigateCatalogPickFolder('${escAttr(n.id)}')"
           class="w-full text-right p-3 rounded-2xl border ${isSelected ? 'border-red-500 bg-red-50/70 dark:bg-red-950/40' : 'border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-800/60 hover:border-red-400'} flex items-center justify-between gap-2.5 transition active:scale-[0.99]">
           <div class="flex items-center gap-2.5 min-w-0 flex-1">
-            <div class="w-10 h-10 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 flex items-center justify-center text-xl shrink-0">
-              ${escHtml(n.emoji || '📁')}
+            <div class="w-12 h-12 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 flex items-center justify-center text-xl shrink-0 overflow-hidden relative">
+              ${nHeroSpec.hasVisual ? buildMediaThumbImgTag(nHero, 'w-full h-full object-cover transition-opacity') : escHtml(n.emoji || '📁')}
             </div>
             <div class="min-w-0 flex-1">
               <div class="text-xs font-extrabold text-zinc-900 dark:text-white truncate">${escHtml(n.name)}</div>
@@ -533,8 +541,8 @@ function renderCatalogPickerView() {
       <button type="button" onclick="selectCatalogPickNode('${escAttr(n.id)}')"
         class="w-full text-right p-3 rounded-2xl border ${isSelected ? 'border-red-500 bg-red-50 dark:bg-red-950/50 ring-1 ring-red-500/30' : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:border-red-500'} flex items-center justify-between gap-2.5 transition active:scale-[0.99]">
         <div class="flex items-center gap-2.5 min-w-0 flex-1">
-          <div class="w-10 h-10 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200/80 dark:border-red-900 flex items-center justify-center text-xl shrink-0">
-            ${escHtml(n.emoji || '📦')}
+          <div class="w-12 h-12 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200/80 dark:border-red-900 flex items-center justify-center text-xl shrink-0 overflow-hidden relative">
+            ${nHeroSpec.hasVisual ? buildMediaThumbImgTag(nHero, 'w-full h-full object-cover transition-opacity') : escHtml(n.emoji || '📦')}
           </div>
           <div class="min-w-0 flex-1">
             <div class="text-xs font-extrabold text-zinc-900 dark:text-white truncate">${escHtml(n.name)}</div>
@@ -563,6 +571,7 @@ function renderCatalogPickerView() {
       ${itemsHtml}
     </div>`;
   renderLucide(body);
+  if (typeof hydrateAllVisibleThumbs === 'function') hydrateAllVisibleThumbs(body);
 }
 
 function closeCatalogPicker() {

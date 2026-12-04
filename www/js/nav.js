@@ -1,6 +1,104 @@
-// Elfarouk Egypt — Navigation & Android Hardware Back Button Handler
-let activeTab = 'products';
+// Elfarouk Egypt — Navigation, Return Context Stack & Android Hardware Back Button Handler
+let activeTab = 'home';
 let lastBackPressTime = 0;
+let _navReturnStack = [];
+
+function clearNavReturnStack() {
+  _navReturnStack = [];
+}
+
+function switchRootTab(tab) {
+  clearNavReturnStack();
+  if (typeof openTab === 'function') openTab(tab, tab === 'clients');
+}
+
+function getDefaultReturnLabel() {
+  if (activeTab === 'home') return 'رجوع للرئيسية';
+  if (activeTab === 'clients' && typeof activeClientId !== 'undefined' && activeClientId) return 'رجوع لملف العميل';
+  if (activeTab === 'products' && !byId('productPageView')?.classList.contains('hidden')) return 'رجوع للمنتج';
+  if (activeTab === 'materials' && !byId('materialPageView')?.classList.contains('hidden')) return 'رجوع للخامة';
+  if (activeTab === 'calculator' && !byId('pricingPageView')?.classList.contains('hidden')) return 'رجوع للتسعيرة';
+  if (activeTab === 'portfolio' && !byId('portfolioPageView')?.classList.contains('hidden')) return 'رجوع للمشروع المنفذ';
+  if (activeTab === 'calendar') {
+    return (typeof _calViewMode !== 'undefined' && _calViewMode === 'route') ? 'رجوع لخط السير' : 'رجوع للتقويم';
+  }
+  return 'رجوع';
+}
+
+function pushNavReturnContext(customLabel = '') {
+  const isProdDet = !!(byId('productPageView') && !byId('productPageView').classList.contains('hidden'));
+  const isMatDet = !!(byId('materialPageView') && !byId('materialPageView').classList.contains('hidden'));
+  const isPriceDet = !!(byId('pricingPageView') && !byId('pricingPageView').classList.contains('hidden'));
+  const isPortDet = !!(byId('portfolioPageView') && !byId('portfolioPageView').classList.contains('hidden'));
+
+  const snap = {
+    label: customLabel || getDefaultReturnLabel(),
+    tab: activeTab,
+    scrollY: window.scrollY || 0,
+    activeClientId: typeof activeClientId !== 'undefined' ? activeClientId : null,
+    activeClientProjectId: typeof _activeClientProjectId !== 'undefined' ? _activeClientProjectId : 'all',
+    clientLogFilter: typeof _clientLogFilter !== 'undefined' ? _clientLogFilter : 'all',
+    clientLogsLimit: typeof _clientLogsLimit !== 'undefined' ? _clientLogsLimit : 40,
+    currentFolderId: typeof currentFolderId !== 'undefined' ? currentFolderId : null,
+    productDetailId: isProdDet && typeof _activeProductDetailId !== 'undefined' ? _activeProductDetailId : null,
+    currentMatGroupId: typeof currentMatGroupId !== 'undefined' ? currentMatGroupId : null,
+    materialDetailId: isMatDet && typeof _activeMaterialDetailId !== 'undefined' ? _activeMaterialDetailId : null,
+    currentPriceFolderId: typeof currentPriceFolderId !== 'undefined' ? currentPriceFolderId : null,
+    pricingDetailMode: isPriceDet && typeof _activePricingDetailMode !== 'undefined' ? _activePricingDetailMode : null,
+    pricingDetailId: isPriceDet && typeof _activePricingDetailId !== 'undefined' ? _activePricingDetailId : null,
+    excelSheetIdx: typeof activeExcelSheetIdx !== 'undefined' ? activeExcelSheetIdx : 0,
+    portfolioDetailId: isPortDet && typeof _activePortfolioDetailId !== 'undefined' ? _activePortfolioDetailId : null,
+    calViewMode: typeof _calViewMode !== 'undefined' ? _calViewMode : 'calendar',
+    calSelectedDate: typeof _calSelectedDate !== 'undefined' ? _calSelectedDate : ''
+  };
+  if (_navReturnStack.length >= 16) _navReturnStack.shift();
+  _navReturnStack.push(snap);
+}
+
+function getCurrentReturnBackLabel(fallback = 'رجوع') {
+  if (!_navReturnStack.length) return fallback;
+  return _navReturnStack[_navReturnStack.length - 1].label || fallback;
+}
+
+function popNavReturnContext() {
+  if (!_navReturnStack.length) return false;
+  const snap = _navReturnStack.pop();
+  if (typeof stopActiveVoiceRecorderIfAny === 'function') stopActiveVoiceRecorderIfAny(true);
+
+  if (typeof currentFolderId !== 'undefined') currentFolderId = snap.currentFolderId;
+  if (typeof currentMatGroupId !== 'undefined') currentMatGroupId = snap.currentMatGroupId;
+  if (typeof currentPriceFolderId !== 'undefined') currentPriceFolderId = snap.currentPriceFolderId;
+  if (typeof activeClientId !== 'undefined') activeClientId = snap.tab === 'clients' ? snap.activeClientId : null;
+  if (typeof _activeClientProjectId !== 'undefined' && snap.tab === 'clients') _activeClientProjectId = snap.activeClientProjectId || 'all';
+  if (typeof _clientLogFilter !== 'undefined' && snap.tab === 'clients') _clientLogFilter = snap.clientLogFilter || 'all';
+  if (typeof _clientLogsLimit !== 'undefined' && snap.tab === 'clients') _clientLogsLimit = snap.clientLogsLimit || 40;
+  if (typeof _calViewMode !== 'undefined' && snap.tab === 'calendar') _calViewMode = snap.calViewMode || 'calendar';
+  if (typeof _calSelectedDate !== 'undefined' && snap.tab === 'calendar') _calSelectedDate = snap.calSelectedDate || '';
+
+  openTab(snap.tab, false);
+
+  if (snap.tab === 'products' && snap.productDetailId && typeof openProductDetail === 'function') {
+    openProductDetail(snap.productDetailId);
+  } else if (snap.tab === 'materials' && snap.materialDetailId && typeof openMaterialDetail === 'function') {
+    openMaterialDetail(snap.materialDetailId);
+  } else if (snap.tab === 'portfolio' && snap.portfolioDetailId && typeof openPortfolioDetail === 'function') {
+    openPortfolioDetail(snap.portfolioDetailId);
+  } else if (snap.tab === 'calculator' && snap.pricingDetailMode && snap.pricingDetailId) {
+    if (snap.pricingDetailMode === 'custom' && typeof openCustomBuilder === 'function') openCustomBuilder(snap.pricingDetailId);
+    else if (snap.pricingDetailMode === 'general' && typeof openGeneralCalc === 'function') openGeneralCalc(snap.pricingDetailId);
+    else if (snap.pricingDetailMode === 'excel' && typeof openExcelViewer === 'function') openExcelViewer(snap.pricingDetailId, snap.excelSheetIdx || 0);
+  }
+
+  requestAnimationFrame(() => {
+    try { window.scrollTo(0, snap.scrollY || 0); } catch (e) {}
+  });
+  return true;
+}
+
+function goBackOrFallback(fallbackFn) {
+  if (popNavReturnContext()) return;
+  if (typeof fallbackFn === 'function') fallbackFn();
+}
 
 function handleBackNavigation() {
   // 0. Close Active Alarm Ring Overlay
@@ -25,10 +123,11 @@ function handleBackNavigation() {
   const mod = document.getElementById('modal');
   if (mod && !mod.classList.contains('hidden')) { closeModal(); return true; }
 
-  // 3. Products tab: Detail -> Subfolder -> Root
+  // 3. Products tab: Detail -> Return Stack -> Subfolder -> Root
   if (activeTab === 'products') {
     const page = document.getElementById('productPageView');
     if (page && !page.classList.contains('hidden')) {
+      if (popNavReturnContext()) return true;
       closeProductPage();
       renderProductsGrid();
       return true;
@@ -40,21 +139,27 @@ function handleBackNavigation() {
     }
   }
 
-  // 4. Materials tab: Detail -> Group -> Root
+  // 4. Materials tab: Detail -> Return Stack -> Parent Group -> Root
   if (activeTab === 'materials') {
     const page = document.getElementById('materialPageView');
     if (page && !page.classList.contains('hidden')) {
+      if (popNavReturnContext()) return true;
       closeMaterialPage();
       renderMaterials();
       return true;
     }
-    if (currentMatGroupId) { navigateMatGroup(null); return true; }
+    if (currentMatGroupId) {
+      const cur = (appData.materialGroups || []).find(g => g.id === currentMatGroupId);
+      navigateMatGroup(cur ? (cur.parentId || null) : null);
+      return true;
+    }
   }
 
-  // 5. Pricing tab: Active tool -> Subfolder -> Root
+  // 5. Pricing tab: Active tool -> Return Stack -> Subfolder -> Root
   if (activeTab === 'calculator') {
     const page = document.getElementById('pricingPageView');
     if (page && !page.classList.contains('hidden')) {
+      if (popNavReturnContext()) return true;
       closePricingPage();
       renderPricingGrid();
       return true;
@@ -66,31 +171,38 @@ function handleBackNavigation() {
     }
   }
 
-  // 6. Clients tab: Client detail -> List
+  // 6. Clients tab: Client detail -> Return Stack -> List
   if (activeTab === 'clients' && activeClientId) {
     if (typeof stopActiveVoiceRecorderIfAny === 'function') stopActiveVoiceRecorderIfAny(true);
+    if (popNavReturnContext()) return true;
     activeClientId = null;
     renderClients();
     return true;
   }
 
-  // 7. Portfolio tab: Project detail -> List
+  // 7. Portfolio tab: Project detail -> Return Stack -> List
   if (activeTab === 'portfolio') {
     const page = document.getElementById('portfolioPageView');
     if (page && !page.classList.contains('hidden')) {
+      if (popNavReturnContext()) return true;
       closePortfolioPage();
       renderPortfolio();
       return true;
     }
   }
 
-  // 8. If on another tab, return to Products root tab
-  if (activeTab !== 'products') {
-    openTab('products');
+  // 8. If on another tab with return stack (e.g. Calendar/Route opened from Client), pop stack first
+  if (_navReturnStack.length > 0 && popNavReturnContext()) {
     return true;
   }
 
-  // 9. Already at root: double-tap to exit
+  // 9. If on another tab, return to Home root tab
+  if (activeTab !== 'home') {
+    openTab('home');
+    return true;
+  }
+
+  // 10. Already at root: double-tap to exit
   const now = Date.now();
   if (now - lastBackPressTime < 2000) {
     const capApp = getCapPlugin('App');

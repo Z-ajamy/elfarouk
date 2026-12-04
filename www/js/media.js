@@ -156,11 +156,30 @@ function hydrateAllVisibleThumbs(rootEl) {
   });
 }
 
+const _MEDIA_GRID_PAGE_SIZE = 36;
+const _mediaGridLimits = new Map();
+
+function mediaGridLimitKey(sourceType, targetId) {
+  return `${sourceType || 'node'}:${targetId || ''}`;
+}
+
+function getMediaGridLimit(sourceType, targetId) {
+  return _mediaGridLimits.get(mediaGridLimitKey(sourceType, targetId)) || _MEDIA_GRID_PAGE_SIZE;
+}
+
+function loadMoreEntityMedia(sourceType, targetId) {
+  const key = mediaGridLimitKey(sourceType, targetId);
+  _mediaGridLimits.set(key, getMediaGridLimit(sourceType, targetId) + _MEDIA_GRID_PAGE_SIZE);
+  rerenderMediaOwner(sourceType, targetId);
+}
+
 function renderMediaGridHtml(entity, sourceType, targetId, emptyHtml) {
   const sorted = getSortedMedia(entity);
   if (!sorted.length) return emptyHtml || '';
 
-  return sorted.map((m, sortedPos) => {
+  const limit = getMediaGridLimit(sourceType, targetId);
+  const visible = sorted.slice(0, limit);
+  const itemsHtml = visible.map((m, sortedPos) => {
     const isVid = m.kind === 'video';
     const spec = getMediaThumbSpec(m);
     const durLbl = isVid ? fmtDuration(m.durationMs) : '';
@@ -200,6 +219,18 @@ function renderMediaGridHtml(entity, sourceType, targetId, emptyHtml) {
         </button>
       </div>`;
   }).join('');
+
+  const rem = sorted.length - visible.length;
+  const moreHtml = rem > 0 ? `
+    <div class="col-span-3 pt-1">
+      <button type="button" onclick="loadMoreEntityMedia('${escAttr(sourceType)}', '${escAttr(targetId)}')"
+        class="w-full py-2.5 px-3 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800/80 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-xs font-bold text-zinc-700 dark:text-zinc-200 flex items-center justify-center gap-1.5 transition">
+        <i data-lucide="chevron-down" class="w-4 h-4"></i>
+        <span>عرض المزيد من الوسائط (متبقي ${rem})</span>
+      </button>
+    </div>` : '';
+
+  return itemsHtml + moreHtml;
 }
 
 function findMediaEntity(sourceType, targetId) {
@@ -322,7 +353,7 @@ async function handleMediaPickOrCapture(sourceType, targetId, action, kind = 'al
         return;
       }
       if (action === 'gallery') {
-        const res = await native.pickMedia({ kind, multiple: sourceType !== 'client' });
+        const res = await native.pickMedia({ kind, multiple: true });
         hideMediaProgress();
         if (!res || res.cancelled || !Array.isArray(res.items) || !res.items.length) return;
         await appendCapturedItemsToEntity(sourceType, targetId, res.items);
@@ -352,7 +383,7 @@ async function handleMediaPickOrCapture(sourceType, targetId, action, kind = 'al
     input.setAttribute('capture', 'environment');
   } else {
     input.accept = kind === 'video' ? 'video/*' : (kind === 'image' ? 'image/*' : 'image/*,video/*');
-    input.multiple = sourceType !== 'client';
+    input.multiple = true;
   }
   input.onchange = async (ev) => {
     const files = Array.from(ev.target.files || []);
@@ -363,9 +394,10 @@ async function handleMediaPickOrCapture(sourceType, targetId, action, kind = 'al
 }
 
 async function appendCapturedItemsToEntity(sourceType, targetId, items) {
+  if (!Array.isArray(items) || !items.length) return;
   const formatted = items.map(it => {
-    if (it.streamUrl && it.filePath) _streamUrlCache.set(it.filePath, it.streamUrl);
-    if (it.thumbStreamUrl && it.thumbPath) _streamUrlCache.set(it.thumbPath, it.thumbStreamUrl);
+    if (it.streamUrl && it.filePath) cacheStreamUrl(it.filePath, it.streamUrl);
+    if (it.thumbStreamUrl && it.thumbPath) cacheStreamUrl(it.thumbPath, it.thumbStreamUrl);
     return {
       id: uid(it.kind === 'video' ? 'mvid' : 'mimg'),
       kind: it.kind === 'video' ? 'video' : 'image',
@@ -387,19 +419,27 @@ async function appendCapturedItemsToEntity(sourceType, targetId, items) {
   if (sourceType === 'client') {
     const noteEl = document.getElementById('logText');
     const noteTxtBase = noteEl ? noteEl.value.trim() : '';
+    const projEl = document.getElementById('logProjectId');
+    const selectedProjId = (projEl && projEl.value)
+      ? projEl.value
+      : ((typeof _activeClientProjectId !== 'undefined' && _activeClientProjectId !== 'all') ? _activeClientProjectId : null);
     const draftReminders = typeof consumeDraftRemindersForClient === 'function' ? consumeDraftRemindersForClient(targetId) : [];
     formatted.forEach((mObj, i) => {
       if (typeof appendClientLogEntry === 'function') {
         appendClientLogEntry(targetId, {
           type: mObj.kind,
+          projectId: selectedProjId,
           createdAt: Date.now() + i,
           text: noteTxtBase || (mObj.kind === 'video' ? 'فيديو متابعة/معاينة' : 'صورة متابعة/معاينة'),
           media: mObj,
+          deferSave: true,
           reminders: i === 0 ? draftReminders : []
-        }, '', i < formatted.length - 1);
+        }, '', true);
       }
     });
     if (noteEl) noteEl.value = '';
+    saveData('clients');
+    if (typeof renderClientDetail === 'function') renderClientDetail(targetId);
     showToast(formatted.length > 1 ? `تم حفظ ${formatted.length} ملفات` : (formatted[0].kind === 'video' ? 'تم حفظ الفيديو' : 'تم حفظ الصورة'));
     return;
   }

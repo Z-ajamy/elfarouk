@@ -1,5 +1,9 @@
 // Elfarouk Egypt — Clients CRM Module (Zero-Bloat Media/Voice/Files + Safe Escaping + Large-Data Pagination)
 let activeClientId = null;
+let _activeClientProjectId = 'all';
+const _expandedClientProjects = new Set();
+let _clientLogFilter = 'all'; // 'all' | 'media' | 'files' | 'audio' | 'reminders'
+let _clientFilterByActiveProj = false;
 let mediaRecorder = null;
 let audioStream = null;
 let audioChunks = [];
@@ -7,7 +11,7 @@ let recordTimer = null;
 let recordSeconds = 0;
 let _recordingCancelMode = false;
 let activeClientStatusFilter = 'all';
-let _clientSortBy = 'recent'; // 'recent' | 'remaining_desc' | 'name_asc'
+let _clientSortBy = 'recent'; // 'recent' | 'remaining_desc' | 'paid_desc' | 'name_asc'
 let _clientsLimit = 35;
 let _clientLogsLimit = 40;
 
@@ -26,25 +30,104 @@ const PAYMENT_METHODS = [
   'أخرى'
 ];
 
-function getClientPaymentSummary(c) {
-  const client = c || {};
+function ensureClientProjects(c) {
+  if (!c) return [];
+  if (Array.isArray(c.projects)) {
+    for (let i = 0; i < c.projects.length; i++) {
+      const p = c.projects[i];
+      if (!p) continue;
+      if (!Array.isArray(p.payments)) p.payments = [];
+      if (!Array.isArray(p.pricingIds)) p.pricingIds = [];
+      if (!Array.isArray(p.portfolioIds)) p.portfolioIds = [];
+    }
+    return c.projects;
+  }
+  const hasLegacy = !!(
+    c.model || c.productId || c.projectArea || c.pricePerM2 || c.discount ||
+    c.agreedPrice || Number(c.invoiceAmount) > 0 ||
+    (Array.isArray(c.payments) && c.payments.length) ||
+    (Array.isArray(c.pricingIds) && c.pricingIds.length)
+  );
+  if (hasLegacy) {
+    const parsedInv = (c.invoiceAmount !== undefined && c.invoiceAmount !== null && c.invoiceAmount !== '')
+      ? Number(c.invoiceAmount)
+      : parseMoneyAmount(c.agreedPrice);
+    const inv = Number.isFinite(parsedInv) && parsedInv > 0 ? parsedInv : null;
+    c.projects = [{
+      id: uid('proj'),
+      name: (c.model || 'المشروع الأساسي').trim(),
+      statusId: c.statusId || '',
+      productId: c.productId || null,
+      model: c.model || '',
+      projectArea: c.projectArea || '',
+      pricePerM2: c.pricePerM2 || '',
+      discount: c.discount || '',
+      agreedPrice: c.agreedPrice || (inv ? formatMoneyEgp(inv) : ''),
+      invoiceAmount: inv,
+      payments: Array.isArray(c.payments) ? [...c.payments] : [],
+      pricingIds: Array.isArray(c.pricingIds) ? [...c.pricingIds] : [],
+      portfolioIds: [],
+      notes: '',
+      createdAt: c.updatedAt || Date.now(),
+      updatedAt: c.updatedAt || Date.now()
+    }];
+  } else {
+    c.projects = [];
+  }
+  return c.projects;
+}
+
+function getClientProjects(c) {
+  return ensureClientProjects(c);
+}
+
+function findClientProject(c, projectId) {
+  const projs = ensureClientProjects(c);
+  if (!projectId) return projs[0] || null;
+  return projs.find(p => p.id === projectId) || null;
+}
+
+function syncClientAggregates(c) {
+  if (!c) return;
+  const projs = ensureClientProjects(c);
+  let totalInv = 0;
+  const names = [];
+  const pIds = new Set();
+  projs.forEach(p => {
+    const ps = getProjectPaymentSummary(p);
+    if (ps.hasInvoice) totalInv += ps.invoice;
+    if (p.model || p.name) names.push(p.name || p.model);
+    (p.pricingIds || []).forEach(id => pIds.add(id));
+  });
+  c.invoiceAmount = totalInv > 0 ? totalInv : null;
+  c.agreedPrice = totalInv > 0 ? formatMoneyEgp(totalInv) : '';
+  if (projs.length) {
+    c.model = names.join(' + ');
+    c.productId = projs[0].productId || null;
+    c.pricingIds = Array.from(pIds);
+  }
+  c.updatedAt = Date.now();
+}
+
+function getProjectPaymentSummary(proj) {
+  const p = proj || {};
   let invoice = NaN;
-  if (client.invoiceAmount !== undefined && client.invoiceAmount !== null && client.invoiceAmount !== '') {
-    const parsedInv = Number(client.invoiceAmount);
+  if (p.invoiceAmount !== undefined && p.invoiceAmount !== null && p.invoiceAmount !== '') {
+    const parsedInv = Number(p.invoiceAmount);
     if (Number.isFinite(parsedInv)) invoice = parsedInv;
   }
-  if (!Number.isFinite(invoice) && client.agreedPrice) {
-    const parsedAgreed = parseMoneyAmount(client.agreedPrice);
+  if (!Number.isFinite(invoice) && p.agreedPrice) {
+    const parsedAgreed = parseMoneyAmount(p.agreedPrice);
     if (Number.isFinite(parsedAgreed)) invoice = parsedAgreed;
   }
   const hasInvoice = Number.isFinite(invoice) && invoice > 0;
-  const rawPayments = Array.isArray(client.payments) ? client.payments : [];
+  const rawPayments = Array.isArray(p.payments) ? p.payments : [];
   let totalPaid = 0;
   for (let i = 0; i < rawPayments.length; i++) {
     const amt = parseMoneyAmount(rawPayments[i] ? rawPayments[i].amount : 0);
     if (Number.isFinite(amt) && amt > 0) totalPaid += amt;
   }
-  const remaining = hasInvoice ? (invoice - totalPaid) : null;
+  const remaining = hasInvoice ? Math.max(0, invoice - totalPaid) : 0;
   const pct = hasInvoice ? Math.min(100, Math.max(0, Math.round((totalPaid / invoice) * 100))) : 0;
   return {
     invoice: hasInvoice ? invoice : 0,
@@ -54,6 +137,30 @@ function getClientPaymentSummary(c) {
     pct,
     count: rawPayments.length
   };
+}
+
+function getClientPaymentSummary(c, projectId = null) {
+  const client = c || {};
+  if (Array.isArray(client.projects)) {
+    const projs = projectId ? client.projects.filter(x => x.id === projectId) : client.projects;
+    let totalInvoice = 0;
+    let totalPaid = 0;
+    let count = 0;
+    let hasInvoice = false;
+    for (let i = 0; i < projs.length; i++) {
+      const s = getProjectPaymentSummary(projs[i]);
+      if (s.hasInvoice) {
+        hasInvoice = true;
+        totalInvoice += s.invoice;
+      }
+      totalPaid += s.totalPaid;
+      count += s.count;
+    }
+    const remaining = hasInvoice ? Math.max(0, totalInvoice - totalPaid) : 0;
+    const pct = (hasInvoice && totalInvoice > 0) ? Math.min(100, Math.max(0, Math.round((totalPaid / totalInvoice) * 100))) : 0;
+    return { invoice: totalInvoice, hasInvoice, totalPaid, remaining, pct, count };
+  }
+  return getProjectPaymentSummary(client);
 }
 
 function openClientWhatsAppBusiness(cid, customText = '') {
@@ -159,7 +266,7 @@ function renderClients() {
   let list = (appData.clients || []).filter(c => {
     if (activeClientStatusFilter !== 'all' && c.statusId !== activeClientStatusFilter) return false;
     if (!q) return true;
-    const hay = normalizeAr(`${c.name || ''} ${c.phone || ''} ${c.area || ''} ${c.model || ''}`).replace(/\s+/g, '');
+    const hay = normalizeAr(`${c.name || ''} ${c.phone || ''} ${c.area || ''} ${c.model || ''} ${(c.projects || []).map(p => `${p.name || ''} ${p.model || ''}`).join(' ')}`).replace(/\s+/g, '');
     return hay.includes(q);
   });
   if (_clientSortBy === 'remaining_desc') {
@@ -193,6 +300,7 @@ function renderClients() {
     }
     const paySum = getClientPaymentSummary(c);
     const hasMaps = !!safeExternalUrl(c.mapsUrl);
+    const projCount = Array.isArray(c.projects) ? c.projects.length : ((c.model || c.agreedPrice || c.productId) ? 1 : 0);
     let payPill = '';
     if (paySum.hasInvoice || paySum.count > 0) {
       if (paySum.hasInvoice && paySum.remaining <= 0 && paySum.totalPaid > 0) {
@@ -208,8 +316,9 @@ function renderClients() {
         <div class="flex items-start justify-between gap-2">
           <div class="min-w-0">
             <div class="text-sm font-extrabold font-display truncate">${escHtml(c.name)}</div>
-            <div class="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 flex items-center gap-1 flex-wrap">
+            <div class="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 flex items-center gap-1.5 flex-wrap">
               <span>${escHtml(c.phone || 'بدون رقم')} • ${escHtml(c.area || 'غير محدد')}</span>
+              ${projCount > 1 ? `<span class="text-[10px] font-extrabold text-purple-600 dark:text-purple-400">${projCount} مشاريع</span>` : ''}
               ${hasMaps ? '<span class="text-[10px] font-bold text-blue-600 dark:text-blue-400">📍 لوكيشن</span>' : ''}
             </div>
           </div>
@@ -232,9 +341,14 @@ function renderClients() {
   if (typeof updateHeaderCalendarBadge === 'function') updateHeaderCalendarBadge();
 }
 
-function openClient(id) {
+function openClient(id, projectId = null) {
   activeClientId = id;
+  _activeClientProjectId = projectId || 'all';
+  _clientLogFilter = 'all';
+  _clientFilterByActiveProj = false;
   _clientLogsLimit = 40;
+  _expandedClientProjects.clear();
+  if (projectId) _expandedClientProjects.add(projectId);
   renderClientDetail(id);
 }
 
@@ -253,13 +367,63 @@ async function hydrateClientAudioElements(rootEl) {
   }
 }
 
+function selectClientProjectView(cid, projId) {
+  _activeClientProjectId = projId || 'all';
+  if (_activeClientProjectId !== 'all') {
+    _expandedClientProjects.add(_activeClientProjectId);
+  }
+  _clientLogsLimit = 40;
+  renderClientDetail(cid);
+}
+
+function toggleClientProjectExpand(cid, projId) {
+  if (_expandedClientProjects.has(projId)) _expandedClientProjects.delete(projId);
+  else _expandedClientProjects.add(projId);
+  renderClientDetail(cid);
+}
+
+function setClientLogFilter(cid, filterKey) {
+  _clientLogFilter = filterKey || 'all';
+  _clientLogsLimit = 40;
+  renderClientDetail(cid);
+}
+
+function toggleClientFilterByActiveProj(cid) {
+  _clientFilterByActiveProj = !_clientFilterByActiveProj;
+  _clientLogsLimit = 40;
+  renderClientDetail(cid);
+}
+
+function openProductFromClient(productId) {
+  if (!productId) return;
+  if (typeof pushNavReturnContext === 'function') pushNavReturnContext('رجوع لملف العميل');
+  openTab('products');
+  openProductDetail(productId);
+}
+
+function openCustomPricingFromClient(pricingId) {
+  if (!pricingId) return;
+  if (typeof pushNavReturnContext === 'function') pushNavReturnContext('رجوع لملف العميل');
+  openTab('calculator');
+  openCustomBuilder(pricingId);
+}
+
 function renderClientDetail(id) {
   const c = appData.clients.find(x => x.id === id);
   if (!c) { activeClientId = null; return renderClients(); }
+  ensureClientProjects(c);
   if (typeof ensureDraftRemindersForClient === 'function') ensureDraftRemindersForClient(id);
   document.getElementById('clientsBrowseView').classList.add('hidden');
   const el = document.getElementById('clientDetail');
   el.classList.remove('hidden');
+
+  const projects = c.projects || [];
+  if (_activeClientProjectId !== 'all' && !projects.some(p => p.id === _activeClientProjectId)) {
+    _activeClientProjectId = 'all';
+  }
+  if (projects.length === 1 && !_expandedClientProjects.size && _activeClientProjectId === 'all') {
+    // Keep 1-project view compact unless toggled or focused, or auto-focus if desired
+  }
 
   const statusSelectHtml = renderCustomSelect({
     id: 'clientDetailStatus',
@@ -270,8 +434,9 @@ function renderClientDetail(id) {
     options: (appData.clientStatuses || []).map(st => ({ value: st.id, label: st.name, color: st.color })),
     onChange: (val) => changeClientStatus(c.id, val)
   });
-  const linkedProdNode = (c.productId && typeof getCatalogNodeById === 'function') ? getCatalogNodeById(c.productId) : null;
-  const linkedProdPath = linkedProdNode && typeof getCatalogPathText === 'function' ? getCatalogPathText(linkedProdNode.id) : '';
+
+  const projMap = new Map(projects.map(p => [p.id, p]));
+  const statusMap = new Map((appData.clientStatuses || []).map(st => [st.id, st]));
 
   const sortedLogs = [...(c.logs || [])].sort((a, b) => {
     if (!!a.starred !== !!b.starred) return a.starred ? -1 : 1;
@@ -279,8 +444,34 @@ function renderClientDetail(id) {
   });
 
   const mediaLogs = getSortedClientMediaLogs(c);
-  const visibleLogs = sortedLogs.slice(0, _clientLogsLimit);
-  const remLogs = sortedLogs.length - visibleLogs.length;
+  const logCounts = { all: 0, media: 0, files: 0, audio: 0, reminders: 0 };
+  const filteredLogs = [];
+  for (let i = 0; i < sortedLogs.length; i++) {
+    const l = sortedLogs[i];
+    if (_clientFilterByActiveProj && _activeClientProjectId !== 'all' && l.projectId !== _activeClientProjectId) {
+      continue;
+    }
+    logCounts.all++;
+    const hasMedia = !!l.media;
+    const hasFile = !!l.file;
+    const hasAudio = !!(l.audioMedia || l.audio);
+    const hasRem = !!(Array.isArray(l.reminders) && l.reminders.length);
+    if (hasMedia) logCounts.media++;
+    if (hasFile) logCounts.files++;
+    if (hasAudio) logCounts.audio++;
+    if (hasRem) logCounts.reminders++;
+
+    const matchType =
+      _clientLogFilter === 'all' ||
+      (_clientLogFilter === 'media' && hasMedia) ||
+      (_clientLogFilter === 'files' && hasFile) ||
+      (_clientLogFilter === 'audio' && hasAudio) ||
+      (_clientLogFilter === 'reminders' && hasRem);
+    if (matchType) filteredLogs.push(l);
+  }
+
+  const visibleLogs = filteredLogs.slice(0, _clientLogsLimit);
+  const remLogs = filteredLogs.length - visibleLogs.length;
 
   const logsHtml = visibleLogs.map(l => {
     const mediaIdx = l.media ? mediaLogs.findIndex(x => x.id === l.id) : -1;
@@ -325,11 +516,14 @@ function renderClientDetail(id) {
         </div>`;
     }
 
+    const logProj = l.projectId ? projMap.get(l.projectId) : null;
+
     return `
       <div id="clientLog_${escAttr(l.id)}" class="bg-white dark:bg-zinc-900 p-3.5 rounded-2xl border ${l.starred ? 'border-amber-400 ring-1 ring-amber-400/40' : 'border-zinc-200 dark:border-zinc-800'} shadow-sm space-y-1.5 transition">
         <div class="flex items-center justify-between gap-2">
-          <div class="flex items-center gap-1.5">
+          <div class="flex items-center gap-1.5 flex-wrap">
             <span class="text-[11px] font-extrabold text-red-600 dark:text-red-400">${escHtml(l.date)}</span>
+            ${logProj ? `<button type="button" onclick="selectClientProjectView('${escAttr(c.id)}', '${escAttr(logProj.id)}')" class="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-purple-50 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-900">📁 ${escHtml(logProj.name)}</button>` : ''}
             ${l.starred ? '<span class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300">مثبت</span>' : ''}
           </div>
           <div class="flex items-center gap-1">
@@ -353,93 +547,89 @@ function renderClientDetail(id) {
         ${fileBlock}
         ${typeof renderLogRemindersHtml === 'function' ? renderLogRemindersHtml(c.id, l) : ''}
       </div>`;
-  }).join('') || '<div class="text-center text-xs text-zinc-400 py-8 bg-white dark:bg-zinc-900 rounded-2xl border border-dashed border-zinc-300 dark:border-zinc-700">لا توجد متابعات مسجلة لهذا العميل بعد</div>';
+  }).join('') || '<div class="text-center text-xs text-zinc-400 py-8 bg-white dark:bg-zinc-900 rounded-2xl border border-dashed border-zinc-300 dark:border-zinc-700">لا توجد متابعات مطابقة للعرض الحالي</div>';
 
   const phoneNorm = normalizeEgyptPhone(c.phone || '');
-  const locationSectionHtml = renderClientLocationSection(c);
-  const paymentSectionHtml = renderClientPaymentLogSection(c);
+  const backLbl = typeof getCurrentReturnBackLabel === 'function' ? getCurrentReturnBackLabel('رجوع') : 'رجوع';
+  const totalSummary = getClientPaymentSummary(c);
+  const locationCompactHtml = renderClientLocationSection(c);
+  const projectsSectionHtml = renderClientProjectsSection(c, statusMap);
+
+  const composerProjSelectHtml = projects.length ? renderCustomSelect({
+    id: 'logProjectId',
+    value: (_activeClientProjectId !== 'all') ? _activeClientProjectId : '',
+    compact: true,
+    allowEmpty: false,
+    title: 'ربط الملاحظة بمشروع معين',
+    options: [
+      { value: '', label: 'عام للعميل', emoji: '👤' },
+      ...projects.map(p => ({ value: p.id, label: p.name, emoji: '📁' }))
+    ]
+  }) : '';
+
+  const logFilterPill = (key, label, count) => {
+    const act = _clientLogFilter === key;
+    return `<button type="button" onclick="setClientLogFilter('${escAttr(c.id)}', '${key}')" class="px-2.5 py-1 rounded-full text-[11px] font-bold shrink-0 border transition ${act ? 'bg-red-600 text-white border-transparent' : 'bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 border-zinc-200 dark:border-zinc-800'}">${label} (${count})</button>`;
+  };
 
   el.innerHTML = `
     <div class="flex items-center justify-between gap-2 flex-wrap">
-      <button onclick="stopActiveVoiceRecorderIfAny(true); activeClientId=null; renderClients();" class="text-xs font-bold text-zinc-600 dark:text-zinc-300 hover:text-red-600 flex items-center gap-1 bg-white dark:bg-zinc-900 px-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800">
-        <i data-lucide="arrow-right" class="w-4 h-4"></i> رجوع
+      <button onclick="stopActiveVoiceRecorderIfAny(true); goBackOrFallback(() => { activeClientId=null; renderClients(); })" class="text-xs font-bold text-zinc-600 dark:text-zinc-300 hover:text-red-600 flex items-center gap-1 bg-white dark:bg-zinc-900 px-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800">
+        <i data-lucide="arrow-right" class="w-4 h-4"></i> ${escHtml(backLbl)}
       </button>
       <div class="flex items-center gap-1.5 flex-wrap">
         ${phoneNorm.tel ? `<a href="tel:${escAttr(phoneNorm.tel)}" class="bg-zinc-900 dark:bg-zinc-800 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1"><i data-lucide="phone" class="w-3.5 h-3.5"></i> اتصال</a>` : ''}
         ${phoneNorm.wa ? `<button type="button" onclick="openClientWhatsAppBusiness('${escAttr(c.id)}')" title="فتح في واتساب بيزنس فقط" class="bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1"><i data-lucide="message-circle" class="w-3.5 h-3.5"></i> واتساب بيزنس</button>` : ''}
-        <button type="button" onclick="openOfficeQuoteRequestModal('${escAttr(c.id)}')" class="bg-blue-600 hover:bg-blue-700 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1 shadow-sm">
+        <button type="button" onclick="openOfficeQuoteRequestModal('${escAttr(c.id)}', '${escAttr(_activeClientProjectId !== 'all' ? _activeClientProjectId : '')}')" class="bg-blue-600 hover:bg-blue-700 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1 shadow-sm">
           <i data-lucide="file-spreadsheet" class="w-3.5 h-3.5"></i> طلب تسعير للمكتب
         </button>
       </div>
     </div>
 
-    <div class="bg-white dark:bg-zinc-900 rounded-2xl p-3.5 border border-zinc-200 dark:border-zinc-800 shadow-sm flex items-start gap-3">
-      <div class="w-14 h-14 rounded-2xl bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-900 flex items-center justify-center text-xl font-extrabold text-red-600 dark:text-red-400 shrink-0 font-display">
-        ${escHtml((c.name || 'ع').trim().charAt(0))}
-      </div>
-      <div class="flex-1 min-w-0 space-y-1.5">
-        <h2 class="text-base font-extrabold font-display truncate">${escHtml(c.name)}</h2>
-        <div class="text-xs text-zinc-500 dark:text-zinc-400">${escHtml(c.phone || 'بدون رقم')} • ${escHtml(c.area || 'غير محدد')}</div>
-        <div class="flex flex-wrap items-center gap-2 pt-0.5">
-          ${statusSelectHtml}
-          ${c.agreedPrice ? `<span class="text-xs font-extrabold text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/50 px-2.5 py-1 rounded-xl border border-red-200 dark:border-red-900">الاتفاق: ${escHtml(c.agreedPrice)}</span>` : ''}
+    <div class="bg-white dark:bg-zinc-900 rounded-2xl p-3.5 border border-zinc-200 dark:border-zinc-800 shadow-sm space-y-2.5">
+      <div class="flex items-start gap-3">
+        <div class="w-12 h-12 rounded-2xl bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-900 flex items-center justify-center text-lg font-extrabold text-red-600 dark:text-red-400 shrink-0 font-display">
+          ${escHtml((c.name || 'ع').trim().charAt(0))}
         </div>
-      </div>
-      <button onclick="openClientSettingsModal('${escAttr(c.id)}')" title="إعدادات العميل" class="p-2 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 hover:bg-red-50 hover:text-red-600 shrink-0">
-        <i data-lucide="settings" class="w-4 h-4"></i>
-      </button>
-    </div>
-
-    <div class="bg-white dark:bg-zinc-900 rounded-2xl p-3 border border-zinc-200 dark:border-zinc-800 shadow-sm grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-      <div class="bg-zinc-50 dark:bg-zinc-800/70 p-2 rounded-xl">
-        <div class="text-[10px] text-zinc-400">الموديل / المنتج</div>
-        <div class="font-bold truncate mt-0.5">${escHtml(c.model || (linkedProdNode ? linkedProdNode.name : '—'))}</div>
-        ${linkedProdNode ? `<button type="button" onclick="openTab('products'); openProductDetail('${escAttr(linkedProdNode.id)}');" class="text-[10px] text-red-600 dark:text-red-400 font-bold truncate max-w-full block mt-0.5 hover:underline">${escHtml(linkedProdPath)}</button>` : ''}
-      </div>
-      <div class="bg-zinc-50 dark:bg-zinc-800/70 p-2 rounded-xl">
-        <div class="text-[10px] text-zinc-400">المساحة</div>
-        <div class="font-bold truncate mt-0.5">${escHtml(c.projectArea || '—')}</div>
-      </div>
-      <div class="bg-zinc-50 dark:bg-zinc-800/70 p-2 rounded-xl">
-        <div class="text-[10px] text-zinc-400">سعر المتر</div>
-        <div class="font-bold text-red-600 dark:text-red-400 truncate mt-0.5">${escHtml(c.pricePerM2 || '—')}</div>
-      </div>
-      <div class="bg-zinc-50 dark:bg-zinc-800/70 p-2 rounded-xl">
-        <div class="text-[10px] text-zinc-400">الخصم</div>
-        <div class="font-bold text-emerald-600 dark:text-emerald-400 truncate mt-0.5">${escHtml(c.discount || '—')}</div>
-      </div>
-    </div>
-
-    ${locationSectionHtml}
-
-    ${paymentSectionHtml}
-
-    <div class="bg-white dark:bg-zinc-900 rounded-2xl p-3 border border-zinc-200 dark:border-zinc-800 shadow-sm space-y-2.5 text-xs">
-      <div class="flex items-center justify-between gap-2 flex-wrap">
-        <span class="font-extrabold font-display flex items-center gap-1.5"><i data-lucide="link" class="w-3.5 h-3.5 text-red-600"></i> عروض الأسعار وسابقة الأعمال</span>
-        <div class="flex items-center gap-2">
-          <button onclick="openLinkClientPricingModal('${escAttr(c.id)}')" class="text-[11px] font-bold text-red-600 dark:text-red-400 hover:underline">+ ربط عرض سعر</button>
-          <button onclick="convertClientToPortfolio('${escAttr(c.id)}')" class="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 hover:underline">+ تسليم لسابقة الأعمال</button>
+        <div class="flex-1 min-w-0 space-y-1">
+          <h2 class="text-base font-extrabold font-display truncate">${escHtml(c.name)}</h2>
+          <div class="text-xs text-zinc-500 dark:text-zinc-400">${escHtml(c.phone || 'بدون رقم')} • ${escHtml(c.area || 'غير محدد')}</div>
+          <div class="flex flex-wrap items-center gap-1.5 pt-0.5">${statusSelectHtml}</div>
         </div>
+        <button onclick="openClientSettingsModal('${escAttr(c.id)}')" title="إعدادات العميل" class="p-2 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 hover:bg-red-50 hover:text-red-600 shrink-0">
+          <i data-lucide="settings" class="w-4 h-4"></i>
+        </button>
       </div>
-      <div class="flex flex-wrap gap-1.5">
-        ${(c.pricingIds || []).map(pid => {
-          const pn = appData.pricingNodes.find(x => x.id === pid);
-          if (!pn) return '';
-          return `<div class="inline-flex items-center gap-1 bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 px-2.5 py-1 rounded-xl font-bold">
-            <button onclick="openTab('calculator'); openCustomBuilder('${escAttr(pn.id)}');" class="flex items-center gap-1"><i data-lucide="calculator" class="w-3 h-3"></i> ${escHtml(pn.name)}</button>
-            <button onclick="unlinkClientPricing('${escAttr(c.id)}','${escAttr(pn.id)}')" title="فك الربط" class="text-red-400 hover:text-red-700 mr-1">×</button>
-          </div>`;
-        }).join('')}
-        ${appData.portfolio.filter(w => w.clientId === c.id).map(w => `
-          <button onclick="openPortfolioFromAnywhere('${escAttr(w.id)}')" class="inline-flex items-center gap-1 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-900 text-emerald-700 dark:text-emerald-300 px-2.5 py-1 rounded-xl font-bold">
-            <i data-lucide="map-pinned" class="w-3 h-3"></i> عمل منفذ: ${escHtml(w.title)}
-          </button>`).join('')}
-        ${(!(c.pricingIds && c.pricingIds.length) && !appData.portfolio.some(w => w.clientId === c.id)) ? '<span class="text-[11px] text-zinc-400">لا توجد روابط</span>' : ''}
-      </div>
+
+      ${(totalSummary.hasInvoice || totalSummary.totalPaid > 0) ? `
+        <div class="grid grid-cols-3 gap-1.5 pt-1 border-t border-zinc-100 dark:border-zinc-800 text-center text-[11px]">
+          <div class="bg-zinc-50 dark:bg-zinc-800/70 rounded-xl px-2 py-1.5">
+            <div class="text-[9px] text-zinc-400">إجمالي الفواتير (${projects.length})</div>
+            <div class="font-extrabold truncate">${escHtml(formatMoneyEgp(totalSummary.invoice))}</div>
+          </div>
+          <div class="bg-emerald-50/70 dark:bg-emerald-950/30 rounded-xl px-2 py-1.5">
+            <div class="text-[9px] text-emerald-700 dark:text-emerald-400">المدفوع</div>
+            <div class="font-extrabold text-emerald-700 dark:text-emerald-300 truncate">${escHtml(formatMoneyEgp(totalSummary.totalPaid))}</div>
+          </div>
+          <div class="bg-zinc-50 dark:bg-zinc-800/70 rounded-xl px-2 py-1.5">
+            <div class="text-[9px] text-zinc-400">المتبقي عليه</div>
+            <div class="font-extrabold ${totalSummary.remaining <= 0 && totalSummary.hasInvoice ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'} truncate">
+              ${totalSummary.hasInvoice ? (totalSummary.remaining <= 0 ? 'خالص ✓' : escHtml(formatMoneyEgp(totalSummary.remaining))) : '—'}
+            </div>
+          </div>
+        </div>` : ''}
+
+      ${locationCompactHtml}
     </div>
+
+    ${projectsSectionHtml}
 
     <div class="bg-white dark:bg-zinc-900 p-3.5 rounded-2xl border border-zinc-200 dark:border-zinc-800 shadow-sm space-y-2.5">
+      ${composerProjSelectHtml ? `
+        <div class="flex items-center justify-between gap-2 text-[11px]">
+          <span class="font-bold text-zinc-500">ربط الملاحظة بمشروع:</span>
+          <div>${composerProjSelectHtml}</div>
+        </div>` : ''}
       <textarea id="logText" rows="2" placeholder="اكتب تفاصيل الاتفاق أو المتابعة مع العميل..." class="w-full p-2.5 text-xs bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl"></textarea>
       <div id="draftRemindersStrip" class="hidden"></div>
       <button type="button" onclick="openDraftReminderModal()" class="w-full py-2 px-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/80 text-amber-800 dark:text-amber-300 text-xs font-extrabold flex items-center justify-center gap-1.5 hover:border-amber-400 transition">
@@ -461,12 +651,23 @@ function renderClientDetail(id) {
           <i data-lucide="video" class="w-3.5 h-3.5 text-red-600"></i> فيديو
         </button>
         <button onclick="triggerAttachClientFile('${escAttr(c.id)}')" class="bg-zinc-100 dark:bg-zinc-800 text-zinc-800 dark:text-zinc-200 py-2 px-2 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 border border-zinc-200 dark:border-zinc-700">
-          <i data-lucide="paperclip" class="w-3.5 h-3.5 text-red-600"></i> ملف
+          <i data-lucide="paperclip" class="w-3.5 h-3.5 text-red-600"></i> ملفات
         </button>
       </div>
     </div>
 
     <div class="space-y-2">
+      <div class="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
+        ${logFilterPill('all', 'الكل', logCounts.all)}
+        ${logFilterPill('media', 'صور وفيديو', logCounts.media)}
+        ${logFilterPill('files', 'ملفات 📄', logCounts.files)}
+        ${logFilterPill('audio', 'صوت 🎙️', logCounts.audio)}
+        ${logFilterPill('reminders', 'منبهات ⏰', logCounts.reminders)}
+        ${(_activeClientProjectId !== 'all') ? `
+          <button type="button" onclick="toggleClientFilterByActiveProj('${escAttr(c.id)}')" class="px-2.5 py-1 rounded-full text-[11px] font-bold shrink-0 border transition ${_clientFilterByActiveProj ? 'bg-purple-600 text-white border-transparent' : 'bg-white dark:bg-zinc-900 text-purple-700 dark:text-purple-300 border-purple-200 dark:border-purple-900'}">
+            ${_clientFilterByActiveProj ? '✓ المشروع المحدد فقط' : 'فلترة بالمحدد'}
+          </button>` : ''}
+      </div>
       ${logsHtml}
       ${remLogs > 0 ? `<button onclick="loadMoreClientLogs('${escAttr(c.id)}')" class="w-full py-2.5 rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-xs font-extrabold text-red-600">عرض المزيد من المتابعات (متبقي ${remLogs})</button>` : ''}
     </div>`;
@@ -477,12 +678,13 @@ function renderClientDetail(id) {
   if (typeof renderDraftRemindersUI === 'function') renderDraftRemindersUI();
 }
 
-function openLinkClientPricingModal(cid) {
+function openLinkClientPricingModal(cid, projId = '') {
   const c = appData.clients.find(x => x.id === cid);
   if (!c) return;
+  const proj = projId ? findClientProject(c, projId) : null;
   const customSheets = appData.pricingNodes.filter(n => n.type === 'custom_item');
-  const linkedSet = new Set(c.pricingIds || []);
-  openModal(`ربط عروض أسعار لـ: ${c.name}`, `
+  const linkedSet = new Set(proj ? (proj.pricingIds || []) : (c.pricingIds || []));
+  openModal(`ربط عروض أسعار لـ: ${proj ? proj.name : c.name}`, `
     <div class="space-y-2 text-xs">
       <div class="space-y-1.5 max-h-52 overflow-y-auto">
         ${customSheets.map(sh => `
@@ -491,73 +693,107 @@ function openLinkClientPricingModal(cid) {
             <input type="checkbox" name="cliPrLink" value="${escAttr(sh.id)}" ${linkedSet.has(sh.id) ? 'checked' : ''} class="rounded accent-red-600" />
           </label>`).join('') || '<div class="text-zinc-400 py-3 text-center">لا توجد صفحات تسعير مخصصة بعد</div>'}
       </div>
-      <button onclick="saveClientPricingLinks('${escAttr(cid)}')" class="w-full bg-red-600 text-white py-2.5 rounded-xl font-bold">حفظ الربط</button>
-      <button onclick="createPricingForClient('${escAttr(cid)}')" class="w-full bg-zinc-900 dark:bg-zinc-700 text-white py-2.5 rounded-xl font-bold">+ إنشاء عرض سعر مخصص جديد لهذا العميل</button>
+      <button onclick="saveClientPricingLinks('${escAttr(cid)}', '${escAttr(proj ? proj.id : '')}')" class="w-full bg-red-600 text-white py-2.5 rounded-xl font-bold">حفظ الربط</button>
+      <button onclick="createPricingForClient('${escAttr(cid)}', '${escAttr(proj ? proj.id : '')}')" class="w-full bg-zinc-900 dark:bg-zinc-700 text-white py-2.5 rounded-xl font-bold">+ إنشاء عرض سعر مخصص جديد لهذا المشروع</button>
     </div>`);
 }
 
-function saveClientPricingLinks(cid) {
+function saveClientPricingLinks(cid, projId = '') {
   const c = appData.clients.find(x => x.id === cid);
   if (!c) return;
-  c.pricingIds = [...document.querySelectorAll('input[name="cliPrLink"]:checked')].map(el => el.value);
-  c.updatedAt = Date.now();
+  const ids = [...document.querySelectorAll('input[name="cliPrLink"]:checked')].map(el => el.value);
+  const proj = projId ? findClientProject(c, projId) : null;
+  if (proj) {
+    proj.pricingIds = ids;
+    proj.updatedAt = Date.now();
+    syncClientAggregates(c);
+  } else {
+    c.pricingIds = ids;
+    c.updatedAt = Date.now();
+  }
   saveData('clients'); closeModal(); renderClientDetail(cid); showToast('تم تحديث عروض الأسعار المرتبطة');
 }
 
-function unlinkClientPricing(cid, pid) {
+function unlinkClientPricing(cid, pid, projId = '') {
   const c = appData.clients.find(x => x.id === cid);
   if (!c) return;
-  c.pricingIds = (c.pricingIds || []).filter(x => x !== pid);
+  const proj = projId ? findClientProject(c, projId) : null;
+  if (proj) {
+    proj.pricingIds = (proj.pricingIds || []).filter(x => x !== pid);
+    proj.updatedAt = Date.now();
+    syncClientAggregates(c);
+  } else {
+    c.pricingIds = (c.pricingIds || []).filter(x => x !== pid);
+  }
   saveData('clients'); renderClientDetail(cid); showToast('تم فك الربط');
 }
 
-function createPricingForClient(cid) {
+function createPricingForClient(cid, projId = '') {
   const c = appData.clients.find(x => x.id === cid);
   if (!c) return;
+  const proj = projId ? findClientProject(c, projId) : null;
+  const titleName = proj ? `${c.name} — ${proj.name}` : c.name;
+  const areaTxt = proj ? proj.projectArea : c.projectArea;
   const newNode = {
     id: uid('pc'), parentId: 'pr_custom', rootType: 'custom',
-    name: `عرض سعر: ${c.name}`, emoji: '📝', type: 'custom_item', starred: false, createdAt: Date.now(),
-    linkedProductId: c.productId || null,
-    config: { areaLabel: c.projectArea || '', areaM2: parseFloat(toAsciiDigits(c.projectArea)) || 0, margin: 50, lines: [] }
+    name: `عرض سعر: ${titleName}`, emoji: '📝', type: 'custom_item', starred: false, createdAt: Date.now(),
+    linkedProductId: (proj ? proj.productId : c.productId) || null,
+    config: { areaLabel: areaTxt || '', areaM2: parseAreaM2(areaTxt) || 0, margin: 50, lines: [] }
   };
   appData.pricingNodes.push(newNode);
-  c.pricingIds = c.pricingIds || [];
-  c.pricingIds.push(newNode.id);
-  c.updatedAt = Date.now();
+  if (proj) {
+    proj.pricingIds = proj.pricingIds || [];
+    proj.pricingIds.push(newNode.id);
+    proj.updatedAt = Date.now();
+    syncClientAggregates(c);
+  } else {
+    c.pricingIds = c.pricingIds || [];
+    c.pricingIds.push(newNode.id);
+    c.updatedAt = Date.now();
+  }
   saveData(['clients', 'pricingNodes']); closeModal();
+  if (typeof pushNavReturnContext === 'function') pushNavReturnContext('رجوع لملف العميل');
   openTab('calculator');
   openCustomBuilder(newNode.id);
-  showToast('تم إنشاء عرض سعر مرتبط بالعميل');
+  showToast('تم إنشاء عرض سعر مرتبط بالمشروع');
 }
 
-function convertClientToPortfolio(cid) {
+function convertClientToPortfolio(cid, projId = '') {
   const c = appData.clients.find(x => x.id === cid);
   if (!c) return;
-  const existing = appData.portfolio.find(w => w.clientId === cid);
+  const existing = (appData.portfolio || []).find(w => w.clientId === cid && (!projId || !w.projectId || w.projectId === projId));
   if (existing) {
-    openModal('يوجد مشروع مسجل لهذا العميل', `
+    openModal('يوجد مشروع منفذ مسجل', `
       <div class="space-y-2.5 text-xs">
-        <p class="text-zinc-600 dark:text-zinc-300">العميل مرتبط بالفعل بمشروع «${escHtml(existing.title)}».</p>
+        <p class="text-zinc-600 dark:text-zinc-300">مرتبط بالفعل بمشروع «${escHtml(existing.title)}».</p>
         <button onclick="closeModal(); openPortfolioFromAnywhere('${escAttr(existing.id)}')" class="w-full py-2.5 rounded-xl bg-emerald-600 text-white font-bold">فتح المشروع الحالي</button>
-        <button onclick="closeModal(); createPortfolioFromClientConfirmed('${escAttr(cid)}')" class="w-full py-2.5 rounded-xl bg-zinc-900 dark:bg-zinc-700 text-white font-bold">+ إنشاء مشروع منفذ إضافي للعميل</button>
+        <button onclick="closeModal(); createPortfolioFromClientConfirmed('${escAttr(cid)}', '${escAttr(projId)}')" class="w-full py-2.5 rounded-xl bg-zinc-900 dark:bg-zinc-700 text-white font-bold">+ إنشاء مشروع منفذ إضافي</button>
       </div>`);
     return;
   }
-  createPortfolioFromClientConfirmed(cid);
+  createPortfolioFromClientConfirmed(cid, projId);
 }
 
-function createPortfolioFromClientConfirmed(cid) {
+function createPortfolioFromClientConfirmed(cid, projId = '') {
   const c = appData.clients.find(x => x.id === cid);
   if (!c) return;
-  const clientMedia = (c.logs || []).filter(l => l.media).map(l => ({ ...l.media, id: uid('pm') }));
+  const proj = projId ? findClientProject(c, projId) : null;
+  const projLogs = (c.logs || []).filter(l => l.media && (!proj || !l.projectId || l.projectId === proj.id));
+  const clientMedia = projLogs.map(l => ({ ...l.media, id: uid('pm') }));
+  const modelTxt = proj ? (proj.model || proj.name) : (c.model || '');
+  const areaTxt = proj ? (proj.projectArea || '') : (c.projectArea || '');
   const newW = {
     id: uid('w'),
-    title: c.model ? `${c.model}${c.projectArea ? ' — ' + c.projectArea : ''}`.trim() : `مشروع ${c.name}`,
+    title: modelTxt ? `${modelTxt}${areaTxt ? ' — ' + areaTxt : ''}`.trim() : `مشروع ${c.name}`,
     client: c.name, area: c.area || '', address: c.area || '',
-    model: c.model || '', projectArea: c.projectArea || '',
+    model: modelTxt, projectArea: areaTxt,
     date: typeof localDateStr === 'function' ? localDateStr() : new Date().toISOString().slice(0, 10),
-    price: c.agreedPrice || '', mapsUrl: c.mapsUrl || '', notes: '',
-    productId: c.productId || null, clientId: c.id, pricingId: (c.pricingIds && c.pricingIds[0]) ? c.pricingIds[0] : null,
+    price: proj ? (proj.agreedPrice || '') : (c.agreedPrice || ''),
+    mapsUrl: c.mapsUrl || '', notes: proj ? (proj.notes || '') : '',
+    productId: (proj ? proj.productId : c.productId) || null,
+    clientId: c.id,
+    projectId: proj ? proj.id : null,
+    pricingId: (proj && proj.pricingIds && proj.pricingIds[0]) ? proj.pricingIds[0] : ((c.pricingIds && c.pricingIds[0]) ? c.pricingIds[0] : null),
     media: clientMedia
   };
   appData.portfolio.unshift(newW);
@@ -736,6 +972,10 @@ function openAddClientModal() {
         <div>${statusSelectHtml}</div>
       </div>
       <div>
+        <label class="block text-[11px] font-bold text-zinc-500 mb-1">اسم المشروع الأول (اختياري — مثل: الكافيه / الفيلا / مظلة البوول)</label>
+        <input id="cProjName" placeholder="المشروع الأساسي" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
+      </div>
+      <div>
         <label class="block text-[11px] font-bold text-zinc-500 mb-1">تحديد نوع المنتج من الكتالوج</label>
         ${productPickerHtml}
       </div>
@@ -747,7 +987,7 @@ function openAddClientModal() {
         <input id="cRate" placeholder="سعر المتر (مثلاً: 4,000 ج)" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
         <input id="cDiscount" placeholder="الخصم (مثلاً: 5,000 ج)" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
       </div>
-      <input id="cPrice" placeholder="إجمالي الفاتورة / الاتفاق (اختياري)" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
+      <input id="cPrice" placeholder="إجمالي الفاتورة / الاتفاق للمشروع (اختياري)" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
       <div class="space-y-1">
         <div class="flex items-center justify-between gap-2">
           <label class="text-[11px] font-bold text-zinc-500">رابط اللوكيشن (Google Maps / إحداثيات)</label>
@@ -765,28 +1005,60 @@ function saveNewClient() {
   const productId = (document.getElementById('cProductId') ? document.getElementById('cProductId').value : '') || null;
   const prodNode = productId && typeof getCatalogNodeById === 'function' ? getCatalogNodeById(productId) : null;
   const modelTxt = document.getElementById('cModel').value.trim() || (prodNode ? prodNode.name : '');
+  const projNameTxt = trimOf('cProjName');
+  const projArea = document.getElementById('cProjArea').value.trim();
+  const pricePerM2 = document.getElementById('cRate').value.trim();
+  const discount = document.getElementById('cDiscount').value.trim();
   const agreedPrice = document.getElementById('cPrice').value.trim();
   const parsedInv = parseMoneyAmount(agreedPrice);
+  const invAmt = Number.isFinite(parsedInv) && parsedInv > 0 ? parsedInv : null;
+  const statusId = document.getElementById('cStatus').value;
   const mapsUrl = normalizeLocationUrlInput(valOf('cMapsUrl'));
+
+  const projects = [];
+  if (projNameTxt || productId || modelTxt || projArea || pricePerM2 || discount || invAmt) {
+    projects.push({
+      id: uid('proj'),
+      name: projNameTxt || modelTxt || 'المشروع الأساسي',
+      statusId,
+      productId,
+      model: modelTxt,
+      projectArea: projArea,
+      pricePerM2,
+      discount,
+      agreedPrice: invAmt ? formatMoneyEgp(invAmt) : agreedPrice,
+      invoiceAmount: invAmt,
+      payments: [],
+      pricingIds: [],
+      portfolioIds: [],
+      notes: '',
+      createdAt: Date.now(),
+      updatedAt: Date.now()
+    });
+  }
+
   appData.clients.unshift({
-    id: uid('c'), name,
+    id: uid('c'),
+    name,
     phone: document.getElementById('cPhone').value.trim(),
     area: document.getElementById('cArea').value.trim(),
     mapsUrl,
-    statusId: document.getElementById('cStatus').value,
+    statusId,
     productId,
-    model: modelTxt,
-    projectArea: document.getElementById('cProjArea').value.trim(),
-    pricePerM2: document.getElementById('cRate').value.trim(),
-    discount: document.getElementById('cDiscount').value.trim(),
-    agreedPrice,
-    invoiceAmount: Number.isFinite(parsedInv) && parsedInv > 0 ? parsedInv : null,
-    payments: [],
+    model: projects.length ? projects.map(p => p.name).join(' + ') : modelTxt,
+    projectArea: projArea,
+    pricePerM2,
+    discount,
+    agreedPrice: invAmt ? formatMoneyEgp(invAmt) : agreedPrice,
+    invoiceAmount: invAmt,
+    projects,
     pricingIds: [],
     updatedAt: Date.now(),
     logs: []
   });
-  saveData('clients'); closeModal(); renderClients(); showToast('تمت إضافة العميل');
+  saveData('clients'); closeModal(); renderClients();
+  if (typeof activeTab !== 'undefined' && activeTab === 'home' && typeof renderHomeTab === 'function') renderHomeTab();
+  showToast('تمت إضافة العميل');
 }
 
 function openClientSettingsModal(cid) {
@@ -799,37 +1071,14 @@ function openClientSettingsModal(cid) {
     showColorPill: true,
     options: (appData.clientStatuses || []).map(st => ({ value: st.id, label: st.name, color: st.color }))
   });
-  const productPickerHtml = renderCatalogPickerField({
-    id: 'ecProductId',
-    value: c.productId || '',
-    title: 'تحديد نوع المنتج من الكتالوج',
-    placeholder: 'اختر نوع المنتج من الكتالوج (مجلد بمجلد)...',
-    onChange: (pid, node) => {
-      const mEl = document.getElementById('ecModel');
-      if (mEl && node) mEl.value = node.name;
-    }
-  });
-  openModal(`إعدادات: ${c.name}`, `
+  openModal(`إعدادات بيانات: ${c.name}`, `
     <div class="space-y-2.5 text-xs">
-      <input id="ecName" value="${escAttr(c.name)}" placeholder="اسم العميل" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
+      <input id="ecName" value="${escAttr(c.name)}" placeholder="اسم العميل" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl font-bold" />
       <input id="ecPhone" value="${escAttr(c.phone || '')}" placeholder="رقم الهاتف" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
       <div class="grid grid-cols-2 gap-2">
         <input id="ecArea" value="${escAttr(c.area || '')}" placeholder="المنطقة" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
         <div>${statusSelectHtml}</div>
       </div>
-      <div>
-        <label class="block text-[11px] font-bold text-zinc-500 mb-1">تحديد نوع المنتج من الكتالوج</label>
-        ${productPickerHtml}
-      </div>
-      <div class="grid grid-cols-2 gap-2">
-        <input id="ecModel" value="${escAttr(c.model || '')}" placeholder="تفاصيل الموديل" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
-        <input id="ecProjArea" value="${escAttr(c.projectArea || '')}" placeholder="المساحة (مثلاً: 36 م²)" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
-      </div>
-      <div class="grid grid-cols-2 gap-2">
-        <input id="ecRate" value="${escAttr(c.pricePerM2 || '')}" placeholder="سعر المتر" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
-        <input id="ecDiscount" value="${escAttr(c.discount || '')}" placeholder="الخصم" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
-      </div>
-      <input id="ecPrice" value="${escAttr(c.agreedPrice || '')}" placeholder="إجمالي الفاتورة / الاتفاق" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
       <div class="space-y-1">
         <div class="flex items-center justify-between gap-2">
           <label class="text-[11px] font-bold text-zinc-500">رابط اللوكيشن (Google Maps / إحداثيات)</label>
@@ -838,6 +1087,7 @@ function openClientSettingsModal(cid) {
         <input id="ecMapsUrl" dir="ltr" value="${escAttr(c.mapsUrl || '')}" placeholder="https://maps.app.goo.gl/... أو 30.044,31.235" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl text-left" />
       </div>
       <button onclick="saveClientEdits('${escAttr(c.id)}')" class="w-full bg-red-600 text-white py-2.5 rounded-xl font-bold">حفظ التعديلات</button>
+      <button onclick="openClientProjectModal('${escAttr(c.id)}')" class="w-full bg-zinc-900 dark:bg-zinc-800 text-white py-2.5 rounded-xl font-bold">+ إضافة مشروع جديد لهذا العميل</button>
       <button onclick="deleteClient('${escAttr(c.id)}')" class="w-full border border-red-300 text-red-600 py-2 rounded-xl font-bold">حذف العميل</button>
     </div>`);
 }
@@ -847,22 +1097,12 @@ function saveClientEdits(cid) {
   if (!c) return;
   const nm = document.getElementById('ecName').value.trim();
   if (!nm) return showToast('اكتب اسم العميل أولاً');
-  const productId = (document.getElementById('ecProductId') ? document.getElementById('ecProductId').value : '') || null;
-  const prodNode = productId && typeof getCatalogNodeById === 'function' ? getCatalogNodeById(productId) : null;
   c.name = nm;
   c.phone = document.getElementById('ecPhone').value.trim();
   c.area = document.getElementById('ecArea').value.trim();
   c.mapsUrl = normalizeLocationUrlInput(valOf('ecMapsUrl'));
   c.statusId = document.getElementById('ecStatus').value;
-  c.productId = productId;
-  c.model = document.getElementById('ecModel').value.trim() || (prodNode ? prodNode.name : '');
-  c.projectArea = document.getElementById('ecProjArea').value.trim();
-  c.pricePerM2 = document.getElementById('ecRate').value.trim();
-  c.discount = document.getElementById('ecDiscount').value.trim();
-  c.agreedPrice = document.getElementById('ecPrice').value.trim();
-  const parsedInv = parseMoneyAmount(c.agreedPrice);
-  c.invoiceAmount = Number.isFinite(parsedInv) && parsedInv > 0 ? parsedInv : null;
-  c.updatedAt = Date.now();
+  syncClientAggregates(c);
   saveData('clients'); closeModal(); renderClientDetail(cid); showToast('تم تحديث بيانات العميل');
 }
 
@@ -891,11 +1131,18 @@ function appendClientLogEntry(cid, logFields, toastMsg = 'تم حفظ الملا
     ? logFields.reminders
     : (typeof consumeDraftRemindersForClient === 'function' ? consumeDraftRemindersForClient(cid) : []);
   const dtStr = typeof localDateStr === 'function' ? localDateStr() : new Date().toISOString().slice(0, 10);
+  let projId = logFields.projectId !== undefined ? (logFields.projectId || null) : null;
+  if (projId === null && logFields.projectId === undefined) {
+    const selEl = document.getElementById('logProjectId');
+    if (selEl && selEl.value) projId = selEl.value;
+    else if (_activeClientProjectId && _activeClientProjectId !== 'all') projId = _activeClientProjectId;
+  }
   const entry = {
     id: uid('l'),
     date: dtStr,
     createdAt: logFields.createdAt || Date.now(),
     starred: false,
+    projectId: projId,
     type: logFields.type || 'text',
     text: logFields.text || '',
     file: logFields.file || null,
@@ -907,7 +1154,7 @@ function appendClientLogEntry(cid, logFields, toastMsg = 'تم حفظ الملا
   c.logs = c.logs || [];
   c.logs.push(entry);
   c.updatedAt = Date.now();
-  saveData('clients');
+  if (!logFields.deferSave) saveData('clients');
   if (reminders.length) {
     if (typeof ensureNativeReminderPermissionIfNeeded === 'function') ensureNativeReminderPermissionIfNeeded();
     if (typeof syncAllScheduledReminders === 'function') syncAllScheduledReminders();
@@ -1001,47 +1248,90 @@ async function toggleVoiceRecord(cid) {
   }
 }
 
+function isMediaAttachmentDisallowed(file) {
+  if (!file) return false;
+  const t = String(file.type || '').toLowerCase();
+  const n = String(file.name || '').toLowerCase();
+  if (t.startsWith('video/') || t.startsWith('image/') || t.startsWith('audio/')) {
+    if (!t.includes('dwg') && !t.includes('dxf')) return true;
+  }
+  return /\.(mp4|mov|m4v|webm|mkv|3gp|avi|jpg|jpeg|png|webp|gif|heic|heif|bmp|mp3|m4a|wav|aac|ogg|opus)$/i.test(n);
+}
+
 async function triggerAttachClientFile(cid) {
   const native = getNativePlugin();
+  const baseTxt = trimOf('logText');
+  const selectedProjId = valOf('logProjectId', _activeClientProjectId !== 'all' ? _activeClientProjectId : '') || null;
+
   if (native && native.pickDocument) {
     try {
-      const res = await native.pickDocument();
+      const res = await native.pickDocument({ multiple: true });
       if (!res || res.cancelled) return;
-      const noteTxt = trimOf('logText') || 'مرفق للعميل';
-      appendClientLogEntry(cid, {
-        type: 'file',
-        text: noteTxt,
-        file: {
-          name: res.name,
-          size: fmtBytes(res.size || 0),
-          filePath: res.filePath,
-          mimeType: res.mimeType || ''
-        }
-      }, 'تم إرفاق الملف');
+      const docs = Array.isArray(res.items) && res.items.length
+        ? res.items
+        : (res.filePath ? [res] : []);
+      if (res.rejectedMediaCount > 0 && !docs.length) {
+        return showToast('خانة الملف للمستندات فقط — استخدم زر صورة أو فيديو للوسائط');
+      }
+      if (!docs.length) return;
+      docs.forEach((doc, i) => {
+        appendClientLogEntry(cid, {
+          type: 'file',
+          projectId: selectedProjId,
+          createdAt: Date.now() + i,
+          text: baseTxt || 'مرفق للعميل',
+          deferSave: i < docs.length - 1,
+          file: {
+            name: doc.name,
+            size: fmtBytes(doc.size || 0),
+            filePath: doc.filePath,
+            mimeType: doc.mimeType || ''
+          }
+        }, '', true);
+      });
+      saveData('clients');
+      renderClientDetail(cid);
+      const warn = res.rejectedMediaCount > 0 ? ' (تم تجاهل صور/فيديو — استخدم خانتها)' : '';
+      showToast((docs.length > 1 ? `تم إرفاق ${docs.length} ملفات` : 'تم إرفاق الملف') + warn);
       return;
     } catch (e) {}
   }
 
   const input = document.createElement('input');
   input.type = 'file';
+  input.multiple = true;
+  input.accept = '.pdf,.doc,.docx,.xls,.xlsx,.csv,.ppt,.pptx,.txt,.rtf,.zip,.rar,.7z,.dwg,.dxf,.json';
   input.onchange = async (ev) => {
-    const file = ev.target.files[0];
-    if (!file) return;
-    const key = uid('doc');
-    const ext = ((file.name || '').split('.').pop() || 'bin').toLowerCase();
-    const saved = await saveMediaBinary(key, file, ext, 'media');
-    const noteTxt = trimOf('logText') || 'مرفق للعميل';
-    appendClientLogEntry(cid, {
-      type: 'file',
-      text: noteTxt,
-      file: {
-        name: file.name,
-        size: fmtBytes(file.size || 0),
-        filePath: saved.filePath,
-        blobKey: saved.blobKey,
-        mimeType: file.type || ''
-      }
-    }, 'تم إرفاق الملف');
+    const files = Array.from(ev.target.files || []);
+    if (!files.length) return;
+    const validDocs = files.filter(f => !isMediaAttachmentDisallowed(f));
+    const skippedCount = files.length - validDocs.length;
+    if (!validDocs.length) {
+      return showToast('خانة الملف للمستندات فقط — استخدم زر صورة أو فيديو');
+    }
+    for (let i = 0; i < validDocs.length; i++) {
+      const file = validDocs[i];
+      const key = uid('doc');
+      const ext = ((file.name || '').split('.').pop() || 'bin').toLowerCase();
+      const saved = await saveMediaBinary(key, file, ext, 'media');
+      appendClientLogEntry(cid, {
+        type: 'file',
+        projectId: selectedProjId,
+        createdAt: Date.now() + i,
+        text: baseTxt || 'مرفق للعميل',
+        deferSave: i < validDocs.length - 1,
+        file: {
+          name: file.name,
+          size: fmtBytes(file.size || 0),
+          filePath: saved.filePath,
+          blobKey: saved.blobKey,
+          mimeType: file.type || ''
+        }
+      }, '', true);
+    }
+    saveData('clients');
+    renderClientDetail(cid);
+    showToast((validDocs.length > 1 ? `تم إرفاق ${validDocs.length} ملفات` : 'تم إرفاق الملف') + (skippedCount ? ' (تم تجاهل الوسائط)' : ''));
   };
   input.click();
 }
@@ -1079,31 +1369,25 @@ async function shareClientAttachedFile(cid, lid) {
 /* ==================== LOCATION LINKS (GOOGLE MAPS / UBER / OTHER) ==================== */
 function renderClientLocationSection(c) {
   const loc = buildLocationAppUrls(c);
-  const badgeHtml = loc.hasSavedLink
-    ? `<span class="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900">رابط محفوظ ✓</span>`
-    : `<span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-900">${c.area ? 'حسب المنطقة فقط' : 'بدون رابط'}</span>`;
-
   return `
-    <div class="bg-white dark:bg-zinc-900 rounded-2xl p-3 border border-zinc-200 dark:border-zinc-800 shadow-sm space-y-2.5 text-xs">
+    <div class="pt-2 border-t border-zinc-100 dark:border-zinc-800 space-y-1.5 text-xs">
       <div class="flex items-center justify-between gap-2 flex-wrap">
-        <div class="flex items-center gap-1.5 flex-wrap">
-          <i data-lucide="map-pin" class="w-3.5 h-3.5 text-blue-600"></i>
-          <span class="font-extrabold font-display">موقع العميل وخيارات التوصيل</span>
-          ${badgeHtml}
-        </div>
-        <button type="button" onclick="openClientLocationModal('${escAttr(c.id)}')" class="text-[11px] font-bold text-blue-600 dark:text-blue-400 hover:underline">
-          ${loc.hasSavedLink ? 'تعديل الرابط' : '+ إضافة رابط لوكيشن'}
+        <span class="text-[11px] font-bold text-zinc-600 dark:text-zinc-300 flex items-center gap-1 min-w-0">
+          <i data-lucide="map-pin" class="w-3.5 h-3.5 text-blue-600 shrink-0"></i>
+          <span>${loc.hasSavedLink ? 'موقع محفوظ ✓' : (c.area ? 'الموقع بالمنطقة' : 'بدون رابط موقع')}</span>
+        </span>
+        <button type="button" onclick="openClientLocationModal('${escAttr(c.id)}')" class="text-[11px] font-bold text-blue-600 dark:text-blue-400 hover:underline shrink-0">
+          ${loc.hasSavedLink ? 'تعديل اللوكيشن' : '+ إضافة لوكيشن'}
         </button>
       </div>
-      ${loc.hasSavedLink ? `<div class="text-[11px] text-zinc-500 dark:text-zinc-400 truncate bg-zinc-50 dark:bg-zinc-800/70 px-2.5 py-1.5 rounded-xl" dir="ltr">${escHtml(c.mapsUrl)}</div>` : ''}
       <div class="grid grid-cols-3 gap-1.5">
-        <button type="button" onclick="openLocationTargetByClientId('${escAttr(c.id)}', 'maps')" class="py-2 px-2 rounded-xl bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-900 text-blue-700 dark:text-blue-300 font-bold text-[11px] flex items-center justify-center gap-1">
-          <i data-lucide="map" class="w-3.5 h-3.5"></i> خرائط جوجل
+        <button type="button" onclick="openLocationTargetByClientId('${escAttr(c.id)}', 'maps')" class="py-1.5 px-2 rounded-xl bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-900 text-blue-700 dark:text-blue-300 font-bold text-[11px] flex items-center justify-center gap-1">
+          <i data-lucide="map" class="w-3.5 h-3.5"></i> خرائط
         </button>
-        <button type="button" onclick="openLocationTargetByClientId('${escAttr(c.id)}', 'uber')" class="py-2 px-2 rounded-xl bg-zinc-900 dark:bg-zinc-800 text-white font-bold text-[11px] flex items-center justify-center gap-1">
-          <i data-lucide="car" class="w-3.5 h-3.5"></i> أوبر (Uber)
+        <button type="button" onclick="openLocationTargetByClientId('${escAttr(c.id)}', 'uber')" class="py-1.5 px-2 rounded-xl bg-zinc-900 dark:bg-zinc-800 text-white font-bold text-[11px] flex items-center justify-center gap-1">
+          <i data-lucide="car" class="w-3.5 h-3.5"></i> أوبر
         </button>
-        <button type="button" onclick="openLocationTargetByClientId('${escAttr(c.id)}', 'chooser')" class="py-2 px-2 rounded-xl bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-zinc-800 dark:text-zinc-200 font-bold text-[11px] flex items-center justify-center gap-1">
+        <button type="button" onclick="openLocationTargetByClientId('${escAttr(c.id)}', 'chooser')" class="py-1.5 px-2 rounded-xl bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-zinc-800 dark:text-zinc-200 font-bold text-[11px] flex items-center justify-center gap-1">
           <i data-lucide="navigation" class="w-3.5 h-3.5 text-red-600"></i> تطبيق آخر
         </button>
       </div>
@@ -1172,10 +1456,283 @@ function saveClientLocationUrl(cid) {
   showToast('تم حفظ رابط موقع العميل');
 }
 
-/* ==================== CLIENT PAYMENT LOG (سجل الدفعات) ==================== */
-function renderClientPaymentLogSection(c) {
-  const summary = getClientPaymentSummary(c);
-  const raw = Array.isArray(c.payments) ? [...c.payments] : [];
+/* ==================== MULTI-PROJECT WORKSPACE & STRICT PAYMENT LOG ==================== */
+function renderClientProjectsSection(c, statusMap) {
+  const projects = ensureClientProjects(c);
+  if (!projects.length) {
+    return `
+      <div class="bg-white dark:bg-zinc-900 rounded-2xl p-3 border border-zinc-200 dark:border-zinc-800 shadow-sm flex items-center justify-between gap-2 text-xs">
+        <span class="font-bold text-zinc-500">لا توجد مشاريع أو حسابات مسجلة بعد</span>
+        <button type="button" onclick="openClientProjectModal('${escAttr(c.id)}')" class="px-3 py-1.5 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold flex items-center gap-1 shrink-0">
+          <i data-lucide="plus" class="w-3.5 h-3.5"></i> مشروع / حساب جديد
+        </button>
+      </div>`;
+  }
+
+  const pillsHtml = `
+    <div class="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+      <button type="button" onclick="selectClientProjectView('${escAttr(c.id)}', 'all')" class="px-2.5 py-1 rounded-full text-[11px] font-bold shrink-0 border transition ${_activeClientProjectId === 'all' ? 'bg-zinc-900 dark:bg-red-600 text-white border-transparent' : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 border-zinc-200 dark:border-zinc-700'}">الكل (${projects.length})</button>
+      ${projects.map(p => {
+        const act = _activeClientProjectId === p.id;
+        return `<button type="button" onclick="selectClientProjectView('${escAttr(c.id)}', '${escAttr(p.id)}')" class="px-2.5 py-1 rounded-full text-[11px] font-bold shrink-0 border transition truncate max-w-[160px] ${act ? 'bg-red-600 text-white border-transparent' : 'bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 border-zinc-200 dark:border-zinc-700'}">📁 ${escHtml(p.name)}</button>`;
+      }).join('')}
+    </div>`;
+
+  const visibleProjs = _activeClientProjectId === 'all'
+    ? projects
+    : projects.filter(p => p.id === _activeClientProjectId);
+
+  const cardsHtml = visibleProjs.map(p => {
+    const isExpanded = _activeClientProjectId === p.id || _expandedClientProjects.has(p.id);
+    const sum = getProjectPaymentSummary(p);
+    const stObj = p.statusId ? getStatusObj(p.statusId, statusMap) : null;
+    const remBadge = sum.hasInvoice
+      ? (sum.remaining <= 0
+          ? `<span class="text-[10px] font-extrabold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 rounded-full">خالص ✓</span>`
+          : `<span class="text-[10px] font-extrabold text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/50 px-2 py-0.5 rounded-full">متبقي ${escHtml(formatMoneyEgp(sum.remaining, false))}</span>`)
+      : '';
+
+    const linkedProdNode = (p.productId && typeof getCatalogNodeById === 'function') ? getCatalogNodeById(p.productId) : null;
+    const linkedProdPath = linkedProdNode && typeof getCatalogPathText === 'function' ? getCatalogPathText(linkedProdNode.id) : '';
+    const pricingIds = Array.isArray(p.pricingIds) ? p.pricingIds : [];
+    const linkedPortfolios = (appData.portfolio || []).filter(w =>
+      w.clientId === c.id && (w.projectId === p.id || (!w.projectId && projects.length === 1))
+    );
+
+    return `
+      <div class="bg-zinc-50/70 dark:bg-zinc-800/50 rounded-2xl border ${isExpanded ? 'border-red-300 dark:border-red-900/70' : 'border-zinc-200 dark:border-zinc-700/80'} overflow-hidden">
+        <div onclick="toggleClientProjectExpand('${escAttr(c.id)}', '${escAttr(p.id)}')" class="p-2.5 flex items-center justify-between gap-2 cursor-pointer select-none hover:bg-zinc-100/70 dark:hover:bg-zinc-800 transition">
+          <div class="min-w-0 flex-1">
+            <div class="flex items-center gap-1.5 flex-wrap">
+              <span class="text-xs font-extrabold font-display truncate">📁 ${escHtml(p.name)}</span>
+              ${stObj ? statusBadgeHtml(p.statusId, statusMap) : ''}
+              ${remBadge}
+            </div>
+            <div class="text-[10px] text-zinc-500 dark:text-zinc-400 truncate mt-0.5">
+              ${escHtml(p.model || (linkedProdNode ? linkedProdNode.name : 'بدون منتج محدد'))}${p.projectArea ? ' • ' + escHtml(p.projectArea) : ''}${pricingIds.length ? ` • ${pricingIds.length} عرض سعر` : ''}
+            </div>
+          </div>
+          <div class="flex items-center gap-1 shrink-0">
+            <button type="button" onclick="event.stopPropagation(); openClientProjectModal('${escAttr(c.id)}', '${escAttr(p.id)}')" title="تعديل المشروع" class="p-1.5 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-zinc-500 hover:text-red-600"><i data-lucide="pencil" class="w-3.5 h-3.5"></i></button>
+            <i data-lucide="${isExpanded ? 'chevron-up' : 'chevron-down'}" class="w-4 h-4 text-zinc-400"></i>
+          </div>
+        </div>
+
+        ${isExpanded ? `
+          <div class="p-3 pt-2 border-t border-zinc-200/80 dark:border-zinc-700/80 bg-white dark:bg-zinc-900 space-y-2.5">
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-[11px]">
+              <div class="bg-zinc-50 dark:bg-zinc-800/70 p-2 rounded-xl">
+                <div class="text-[9px] text-zinc-400">المنتج / الموديل</div>
+                <div class="font-bold truncate mt-0.5">${escHtml(p.model || (linkedProdNode ? linkedProdNode.name : '—'))}</div>
+                ${linkedProdNode ? `<button type="button" onclick="openProductFromClient('${escAttr(linkedProdNode.id)}')" class="text-[10px] text-red-600 dark:text-red-400 font-bold truncate max-w-full block mt-0.5 hover:underline">${escHtml(linkedProdPath)}</button>` : ''}
+              </div>
+              <div class="bg-zinc-50 dark:bg-zinc-800/70 p-2 rounded-xl">
+                <div class="text-[9px] text-zinc-400">المساحة</div>
+                <div class="font-bold truncate mt-0.5">${escHtml(p.projectArea || '—')}</div>
+              </div>
+              <div class="bg-zinc-50 dark:bg-zinc-800/70 p-2 rounded-xl">
+                <div class="text-[9px] text-zinc-400">سعر المتر</div>
+                <div class="font-bold text-red-600 dark:text-red-400 truncate mt-0.5">${escHtml(p.pricePerM2 || '—')}</div>
+              </div>
+              <div class="bg-zinc-50 dark:bg-zinc-800/70 p-2 rounded-xl">
+                <div class="text-[9px] text-zinc-400">الخصم</div>
+                <div class="font-bold text-emerald-600 dark:text-emerald-400 truncate mt-0.5">${escHtml(p.discount || '—')}</div>
+              </div>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-1.5">
+              <button type="button" onclick="openOfficeQuoteRequestModal('${escAttr(c.id)}', '${escAttr(p.id)}')" class="px-2.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold flex items-center gap-1">
+                <i data-lucide="file-spreadsheet" class="w-3.5 h-3.5"></i> طلب تسعير للمكتب
+              </button>
+              <button type="button" onclick="openLinkClientPricingModal('${escAttr(c.id)}', '${escAttr(p.id)}')" class="px-2.5 py-1.5 rounded-xl bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-[11px] font-bold">
+                + ربط/إنشاء عرض سعر
+              </button>
+              <button type="button" onclick="convertClientToPortfolio('${escAttr(c.id)}', '${escAttr(p.id)}')" class="px-2.5 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-900 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold">
+                + سابقة الأعمال
+              </button>
+            </div>
+
+            ${(pricingIds.length || linkedPortfolios.length) ? `
+              <div class="flex flex-wrap gap-1.5">
+                ${pricingIds.map(pid => {
+                  const pn = (appData.pricingNodes || []).find(x => x.id === pid);
+                  if (!pn) return '';
+                  return `<div class="inline-flex items-center gap-1 bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 px-2.5 py-1 rounded-xl text-[11px] font-bold">
+                    <button type="button" onclick="openCustomPricingFromClient('${escAttr(pn.id)}')" class="flex items-center gap-1"><i data-lucide="calculator" class="w-3 h-3"></i> ${escHtml(pn.name)}</button>
+                    <button type="button" onclick="unlinkClientPricing('${escAttr(c.id)}','${escAttr(pn.id)}','${escAttr(p.id)}')" title="فك الربط" class="text-red-400 hover:text-red-700 mr-1">×</button>
+                  </div>`;
+                }).join('')}
+                ${linkedPortfolios.map(w => `
+                  <button type="button" onclick="openPortfolioFromAnywhere('${escAttr(w.id)}')" class="inline-flex items-center gap-1 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-900 text-emerald-700 dark:text-emerald-300 px-2.5 py-1 rounded-xl text-[11px] font-bold">
+                    <i data-lucide="map-pinned" class="w-3 h-3"></i> عمل منفذ: ${escHtml(w.title)}
+                  </button>`).join('')}
+              </div>` : ''}
+
+            ${renderProjectPaymentLogHtml(c, p)}
+          </div>` : ''}
+      </div>`;
+  }).join('');
+
+  return `
+    <div class="bg-white dark:bg-zinc-900 rounded-2xl p-3 border border-zinc-200 dark:border-zinc-800 shadow-sm space-y-2.5 text-xs">
+      <div class="flex items-center justify-between gap-2">
+        <span class="font-extrabold font-display flex items-center gap-1.5">
+          <i data-lucide="briefcase" class="w-4 h-4 text-red-600"></i> مشاريع العميل وحساباتها (${projects.length})
+        </span>
+        <button type="button" onclick="openClientProjectModal('${escAttr(c.id)}')" class="px-2.5 py-1 rounded-xl bg-red-600 hover:bg-red-700 text-white text-[11px] font-bold flex items-center gap-1">
+          <i data-lucide="plus" class="w-3.5 h-3.5"></i> مشروع جديد
+        </button>
+      </div>
+      ${projects.length > 1 ? pillsHtml : ''}
+      <div class="space-y-2">${cardsHtml}</div>
+    </div>`;
+}
+
+function openClientProjectModal(cid, projId = '') {
+  const c = appData.clients.find(x => x.id === cid);
+  if (!c) return;
+  const proj = projId ? findClientProject(c, projId) : null;
+  const stSelect = renderCustomSelect({
+    id: 'cpStatusId',
+    value: proj ? (proj.statusId || c.statusId) : (c.statusId || ''),
+    title: 'حالة المشروع',
+    showColorPill: true,
+    options: (appData.clientStatuses || []).map(st => ({ value: st.id, label: st.name, color: st.color }))
+  });
+  const prodPicker = renderCatalogPickerField({
+    id: 'cpProductId',
+    value: proj ? (proj.productId || '') : '',
+    title: 'تحديد نوع المنتج للمشروع من الكتالوج',
+    placeholder: 'اختر نوع المنتج من الكتالوج (مجلد بمجلد)...',
+    onChange: (pid, node) => {
+      const mEl = document.getElementById('cpModel');
+      const nmEl = document.getElementById('cpName');
+      if (mEl && node) mEl.value = node.name;
+      if (nmEl && node && !nmEl.value.trim()) nmEl.value = node.name;
+    }
+  });
+  openModal(proj ? `تعديل مشروع: ${proj.name}` : `إضافة مشروع جديد لـ: ${c.name}`, `
+    <div class="space-y-2.5 text-xs">
+      <div>
+        <label class="block text-[11px] font-bold text-zinc-500 mb-1">اسم المشروع * (مثلاً: الكافيه / الفيلا / مظلة البوول)</label>
+        <input id="cpName" value="${escAttr(proj ? proj.name : '')}" placeholder="مثلاً: مظلة على البوول" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl font-bold" />
+      </div>
+      <div>
+        <label class="block text-[11px] font-bold text-zinc-500 mb-1">حالة المشروع</label>
+        ${stSelect}
+      </div>
+      <div>
+        <label class="block text-[11px] font-bold text-zinc-500 mb-1">المنتج من الكتالوج</label>
+        ${prodPicker}
+      </div>
+      <div class="grid grid-cols-2 gap-2">
+        <input id="cpModel" value="${escAttr(proj ? (proj.model || '') : '')}" placeholder="تفاصيل الموديل" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
+        <input id="cpArea" value="${escAttr(proj ? (proj.projectArea || '') : '')}" placeholder="المساحة (مثلاً: 36 م²)" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
+      </div>
+      <div class="grid grid-cols-2 gap-2">
+        <input id="cpRate" value="${escAttr(proj ? (proj.pricePerM2 || '') : '')}" placeholder="سعر المتر" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
+        <input id="cpDiscount" value="${escAttr(proj ? (proj.discount || '') : '')}" placeholder="الخصم" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
+      </div>
+      <div>
+        <label class="block text-[11px] font-bold text-zinc-500 mb-1">إجمالي فاتورة المشروع (جنيه — اختياري)</label>
+        <input id="cpInvoice" type="number" inputmode="decimal" step="any" min="0" value="${proj && proj.invoiceAmount ? escAttr(String(proj.invoiceAmount)) : ''}" placeholder="مثلاً: 169000" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl font-bold" />
+      </div>
+      <textarea id="cpNotes" rows="2" placeholder="ملاحظات المشروع (اختياري)" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl">${proj ? escHtml(proj.notes || '') : ''}</textarea>
+      <button type="button" onclick="saveClientProject('${escAttr(c.id)}', '${escAttr(proj ? proj.id : '')}')" class="w-full bg-red-600 hover:bg-red-700 text-white py-2.5 rounded-xl font-bold">
+        ${proj ? 'حفظ تعديلات المشروع' : 'إضافة المشروع'}
+      </button>
+      ${proj ? `<button type="button" onclick="deleteClientProject('${escAttr(c.id)}', '${escAttr(proj.id)}')" class="w-full border border-red-300 dark:border-red-900 text-red-600 dark:text-red-400 py-2 rounded-xl font-bold">حذف المشروع وسجل دفعاته</button>` : ''}
+    </div>`);
+}
+
+function saveClientProject(cid, projId = '') {
+  const c = appData.clients.find(x => x.id === cid);
+  if (!c) return;
+  const projects = ensureClientProjects(c);
+  const name = trimOf('cpName');
+  const productId = valOf('cpProductId', '') || null;
+  const prodNode = productId && typeof getCatalogNodeById === 'function' ? getCatalogNodeById(productId) : null;
+  const model = trimOf('cpModel') || (prodNode ? prodNode.name : '');
+  const finalName = name || model;
+  if (!finalName) return showToast('اكتب اسم المشروع أو اختر المنتج');
+
+  const invRaw = trimOf('cpInvoice');
+  let invNum = null;
+  if (invRaw !== '') {
+    invNum = parseMoneyAmount(invRaw);
+    if (!Number.isFinite(invNum) || invNum < 0) return showToast('أدخل رقم فاتورة صحيحاً');
+    if (invNum === 0) invNum = null;
+  }
+
+  if (projId) {
+    const existing = projects.find(p => p.id === projId);
+    if (!existing) return;
+    const paidAlready = getProjectPaymentSummary(existing).totalPaid;
+    if (paidAlready > 0 && (!invNum || invNum < paidAlready)) {
+      return showToast(`مرفوض: إجمالي الفاتورة لا يمكن أن يقل عن المدفوع بالفعل (${formatMoneyEgp(paidAlready)})`);
+    }
+    existing.name = finalName;
+    existing.statusId = valOf('cpStatusId', '');
+    existing.productId = productId;
+    existing.model = model;
+    existing.projectArea = trimOf('cpArea');
+    existing.pricePerM2 = trimOf('cpRate');
+    existing.discount = trimOf('cpDiscount');
+    existing.invoiceAmount = invNum;
+    existing.agreedPrice = invNum ? formatMoneyEgp(invNum) : '';
+    existing.notes = trimOf('cpNotes');
+    existing.updatedAt = Date.now();
+    _activeClientProjectId = existing.id;
+    _expandedClientProjects.add(existing.id);
+  } else {
+    const newProj = {
+      id: uid('proj'),
+      name: finalName,
+      statusId: valOf('cpStatusId', c.statusId || ''),
+      productId,
+      model,
+      projectArea: trimOf('cpArea'),
+      pricePerM2: trimOf('cpRate'),
+      discount: trimOf('cpDiscount'),
+      invoiceAmount: invNum,
+      agreedPrice: invNum ? formatMoneyEgp(invNum) : '',
+      payments: [],
+      pricingIds: [],
+      portfolioIds: [],
+      notes: trimOf('cpNotes'),
+      createdAt: Date.now(),
+      updatedAt: Date.now()
+    };
+    projects.push(newProj);
+    _activeClientProjectId = newProj.id;
+    _expandedClientProjects.add(newProj.id);
+  }
+
+  syncClientAggregates(c);
+  saveData('clients');
+  closeModal();
+  renderClientDetail(cid);
+  showToast(projId ? 'تم تحديث بيانات المشروع' : 'تمت إضافة المشروع بنجاح');
+}
+
+function deleteClientProject(cid, projId) {
+  const c = appData.clients.find(x => x.id === cid);
+  if (!c) return;
+  const proj = findClientProject(c, projId);
+  confirmAction('حذف مشروع', `هل أنت متأكد من حذف مشروع «${proj ? proj.name : ''}» ودفعاته؟ (الملاحظات المرفقة ستبقى في سجل العميل)`, () => {
+    c.projects = ensureClientProjects(c).filter(p => p.id !== projId);
+    _expandedClientProjects.delete(projId);
+    if (_activeClientProjectId === projId) _activeClientProjectId = 'all';
+    syncClientAggregates(c);
+    saveData('clients');
+    renderClientDetail(cid);
+    showToast('تم حذف المشروع');
+  });
+}
+
+function renderProjectPaymentLogHtml(c, proj) {
+  const summary = getProjectPaymentSummary(proj);
+  const raw = Array.isArray(proj.payments) ? [...proj.payments] : [];
   const chrono = raw.sort((a, b) => {
     const da = String(a.date || '');
     const db = String(b.date || '');
@@ -1189,11 +1746,8 @@ function renderClientPaymentLogSection(c) {
   let remText = '—';
   let remClass = 'text-zinc-600 dark:text-zinc-300';
   if (summary.hasInvoice) {
-    if (summary.remaining === 0) {
+    if (summary.remaining <= 0) {
       remText = 'خالص ✓';
-      remClass = 'text-emerald-600 dark:text-emerald-400';
-    } else if (summary.remaining < 0) {
-      remText = `زيادة +${formatMoneyEgp(Math.abs(summary.remaining), false)}`;
       remClass = 'text-emerald-600 dark:text-emerald-400';
     } else {
       remText = formatMoneyEgp(summary.remaining);
@@ -1205,7 +1759,7 @@ function renderClientPaymentLogSection(c) {
     const stageNum = stageMap.get(p.id) || 1;
     const friendlyDate = (typeof formatDateFriendlyAr === 'function' && p.date) ? formatDateFriendlyAr(p.date) : (p.date || '');
     return `
-      <div class="bg-zinc-50 dark:bg-zinc-800/70 border border-zinc-200 dark:border-zinc-700/80 rounded-xl p-2.5 space-y-1">
+      <div class="bg-zinc-50 dark:bg-zinc-800/70 border border-zinc-200 dark:border-zinc-700/80 rounded-xl p-2 space-y-1">
         <div class="flex items-center justify-between gap-2">
           <div class="flex items-center gap-1.5 flex-wrap min-w-0">
             <span class="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-zinc-900 dark:bg-zinc-700 text-white">مرحلة #${stageNum}</span>
@@ -1213,49 +1767,49 @@ function renderClientPaymentLogSection(c) {
             ${p.method ? `<span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300">${escHtml(p.method)}</span>` : ''}
           </div>
           <div class="flex items-center gap-1 shrink-0">
-            <button type="button" onclick="openClientPaymentModal('${escAttr(c.id)}', '${escAttr(p.id)}')" title="تعديل الدفعة" class="p-1 text-zinc-400 hover:text-zinc-900 dark:hover:text-white"><i data-lucide="pencil" class="w-3.5 h-3.5"></i></button>
-            <button type="button" onclick="deleteClientPayment('${escAttr(c.id)}', '${escAttr(p.id)}')" title="حذف الدفعة" class="p-1 text-zinc-400 hover:text-red-600"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
+            <button type="button" onclick="openClientPaymentModal('${escAttr(c.id)}', '${escAttr(proj.id)}', '${escAttr(p.id)}')" title="تعديل الدفعة" class="p-1 text-zinc-400 hover:text-zinc-900 dark:hover:text-white"><i data-lucide="pencil" class="w-3.5 h-3.5"></i></button>
+            <button type="button" onclick="deleteClientPayment('${escAttr(c.id)}', '${escAttr(proj.id)}', '${escAttr(p.id)}')" title="حذف الدفعة" class="p-1 text-zinc-400 hover:text-red-600"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
           </div>
         </div>
-        <div class="flex items-center justify-between gap-2 text-[11px] text-zinc-500 dark:text-zinc-400">
-          <span>📅 ${escHtml(friendlyDate || p.date || 'غير محدد')}</span>
-        </div>
-        ${p.note ? `<div class="text-[11px] text-zinc-700 dark:text-zinc-200 bg-white dark:bg-zinc-900 px-2.5 py-1.5 rounded-lg border border-zinc-200/70 dark:border-zinc-700 whitespace-pre-wrap">${escHtml(p.note)}</div>` : ''}
+        <div class="text-[10px] text-zinc-500 dark:text-zinc-400">📅 ${escHtml(friendlyDate || p.date || 'غير محدد')}</div>
+        ${p.note ? `<div class="text-[11px] text-zinc-700 dark:text-zinc-200 bg-white dark:bg-zinc-900 px-2 py-1 rounded-lg border border-zinc-200/70 dark:border-zinc-700 whitespace-pre-wrap">${escHtml(p.note)}</div>` : ''}
       </div>`;
   }).join('') : `
-    <div class="text-center py-4 text-[11px] text-zinc-400 bg-zinc-50/80 dark:bg-zinc-800/40 rounded-xl border border-dashed border-zinc-200 dark:border-zinc-700">
-      لم تُسجل دفعات لهذا العميل بعد — أضف كل دفعة بملاحظتها وتاريخها
+    <div class="text-center py-3 text-[11px] text-zinc-400 bg-zinc-50/80 dark:bg-zinc-800/40 rounded-xl border border-dashed border-zinc-200 dark:border-zinc-700">
+      لم تُسجل دفعات لهذا المشروع بعد
     </div>`;
 
+  const canAddPayment = !summary.hasInvoice || summary.remaining > 0;
+
   return `
-    <div class="bg-white dark:bg-zinc-900 rounded-2xl p-3 border border-zinc-200 dark:border-zinc-800 shadow-sm space-y-2.5 text-xs">
+    <div class="border-t border-zinc-200/80 dark:border-zinc-700/80 pt-2.5 space-y-2 text-xs">
       <div class="flex items-center justify-between gap-2 flex-wrap">
+        <span class="font-extrabold font-display flex items-center gap-1.5 text-[11px]">
+          <i data-lucide="wallet" class="w-3.5 h-3.5 text-emerald-600"></i> سجل دفعات: ${escHtml(proj.name)}
+        </span>
         <div class="flex items-center gap-1.5">
-          <i data-lucide="wallet" class="w-4 h-4 text-emerald-600"></i>
-          <span class="font-extrabold font-display">سجل الدفعات (Payment Log)</span>
-        </div>
-        <div class="flex items-center gap-1.5">
-          <button type="button" onclick="openClientInvoiceModal('${escAttr(c.id)}')" class="px-2.5 py-1 rounded-xl bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-[11px] font-bold hover:border-red-500">
+          <button type="button" onclick="openClientInvoiceModal('${escAttr(c.id)}', '${escAttr(proj.id)}')" class="px-2 py-1 rounded-lg bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-[10px] font-bold hover:border-red-500">
             تعديل الفاتورة
           </button>
-          <button type="button" onclick="openClientPaymentModal('${escAttr(c.id)}')" class="px-2.5 py-1 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold flex items-center gap-1">
-            <i data-lucide="plus" class="w-3.5 h-3.5"></i> دفعة جديدة
-          </button>
+          ${canAddPayment ? `
+            <button type="button" onclick="openClientPaymentModal('${escAttr(c.id)}', '${escAttr(proj.id)}')" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-extrabold flex items-center gap-1">
+              <i data-lucide="plus" class="w-3 h-3"></i> دفعة جديدة
+            </button>` : '<span class="px-2 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-[10px] font-extrabold">مسددة بالكامل ✓</span>'}
         </div>
       </div>
 
-      <div class="grid grid-cols-3 gap-2">
-        <button type="button" onclick="openClientInvoiceModal('${escAttr(c.id)}')" class="text-right bg-zinc-50 dark:bg-zinc-800/80 p-2.5 rounded-xl border border-zinc-200/80 dark:border-zinc-700/70 hover:border-red-400 transition">
-          <div class="text-[10px] text-zinc-400">إجمالي الفاتورة</div>
-          <div class="font-extrabold mt-0.5 truncate">${summary.hasInvoice ? escHtml(formatMoneyEgp(summary.invoice)) : 'غير محدد'}</div>
+      <div class="grid grid-cols-3 gap-1.5 text-center">
+        <button type="button" onclick="openClientInvoiceModal('${escAttr(c.id)}', '${escAttr(proj.id)}')" class="bg-zinc-50 dark:bg-zinc-800/80 p-2 rounded-xl border border-zinc-200/80 dark:border-zinc-700/70 hover:border-red-400">
+          <div class="text-[9px] text-zinc-400">الفاتورة</div>
+          <div class="font-extrabold mt-0.5 truncate text-[11px]">${summary.hasInvoice ? escHtml(formatMoneyEgp(summary.invoice)) : 'غير محدد'}</div>
         </button>
-        <div class="bg-emerald-50/70 dark:bg-emerald-950/30 p-2.5 rounded-xl border border-emerald-200/70 dark:border-emerald-900/60">
-          <div class="text-[10px] text-emerald-700 dark:text-emerald-400">المدفوع</div>
-          <div class="font-extrabold text-emerald-700 dark:text-emerald-300 mt-0.5 truncate">${escHtml(formatMoneyEgp(summary.totalPaid))}</div>
+        <div class="bg-emerald-50/70 dark:bg-emerald-950/30 p-2 rounded-xl border border-emerald-200/70 dark:border-emerald-900/60">
+          <div class="text-[9px] text-emerald-700 dark:text-emerald-400">المدفوع</div>
+          <div class="font-extrabold text-emerald-700 dark:text-emerald-300 mt-0.5 truncate text-[11px]">${escHtml(formatMoneyEgp(summary.totalPaid))}</div>
         </div>
-        <div class="bg-zinc-50 dark:bg-zinc-800/80 p-2.5 rounded-xl border border-zinc-200/80 dark:border-zinc-700/70">
-          <div class="text-[10px] text-zinc-400">المتبقي عليه</div>
-          <div class="font-extrabold mt-0.5 truncate ${remClass}">${escHtml(remText)}</div>
+        <div class="bg-zinc-50 dark:bg-zinc-800/80 p-2 rounded-xl border border-zinc-200/80 dark:border-zinc-700/70">
+          <div class="text-[9px] text-zinc-400">المتبقي</div>
+          <div class="font-extrabold mt-0.5 truncate text-[11px] ${remClass}">${escHtml(remText)}</div>
         </div>
       </div>
 
@@ -1265,49 +1819,50 @@ function renderClientPaymentLogSection(c) {
             <span>نسبة السداد: ${summary.pct}%</span>
             <span>${summary.count} ${summary.count === 1 ? 'مرحلة' : 'مراحل'}</span>
           </div>
-          <div class="w-full h-2 rounded-full bg-zinc-100 dark:bg-zinc-800 overflow-hidden">
+          <div class="w-full h-1.5 rounded-full bg-zinc-100 dark:bg-zinc-800 overflow-hidden">
             <div class="h-full rounded-full ${summary.pct >= 100 ? 'bg-emerald-500' : 'bg-red-600'} transition-all" style="width:${summary.pct}%"></div>
           </div>
         </div>` : ''}
 
-      <div class="space-y-2 max-h-72 overflow-y-auto pr-0.5">
-        ${rowsHtml}
-      </div>
+      <div class="space-y-1.5 max-h-60 overflow-y-auto pr-0.5">${rowsHtml}</div>
 
       ${(summary.count > 0 || summary.hasInvoice) ? `
-        <div class="pt-1 flex justify-end">
-          <button type="button" onclick="shareClientPaymentStatementWhatsApp('${escAttr(c.id)}')" class="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 hover:underline flex items-center gap-1">
-            <i data-lucide="message-circle" class="w-3.5 h-3.5"></i> إرسال ملخص الحساب عبر واتساب بيزنس
+        <div class="flex justify-end">
+          <button type="button" onclick="shareClientPaymentStatementWhatsApp('${escAttr(c.id)}', '${escAttr(proj.id)}')" class="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 hover:underline flex items-center gap-1">
+            <i data-lucide="message-circle" class="w-3.5 h-3.5"></i> كشف حساب واتساب بيزنس
           </button>
         </div>` : ''}
     </div>`;
 }
 
-function openClientInvoiceModal(cid) {
+function openClientInvoiceModal(cid, projId) {
   const c = appData.clients.find(x => x.id === cid);
-  if (!c) return;
-  const summary = getClientPaymentSummary(c);
-  openModal(`إجمالي فاتورة: ${c.name}`, `
+  const proj = c ? findClientProject(c, projId) : null;
+  if (!c || !proj) return;
+  const summary = getProjectPaymentSummary(proj);
+  openModal(`فاتورة مشروع: ${proj.name}`, `
     <div class="space-y-3 text-xs">
+      ${summary.totalPaid > 0 ? `<div class="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 px-3 py-2 rounded-xl">المدفوع حالياً: ${escHtml(formatMoneyEgp(summary.totalPaid))} (لا يمكن جعل الفاتورة أقل من هذا المبلغ)</div>` : ''}
       <div>
-        <label class="block text-[11px] font-bold text-zinc-500 mb-1">إجمالي الفاتورة المتفق عليها (جنيه)</label>
-        <input id="invAmtInput" type="number" inputmode="decimal" step="any" min="0" value="${summary.hasInvoice ? summary.invoice : ''}" placeholder="مثلاً: 169000" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl font-bold" />
+        <label class="block text-[11px] font-bold text-zinc-500 mb-1">إجمالي الفاتورة المستحقة للمشروع (جنيه)</label>
+        <input id="invAmtInput" type="number" inputmode="decimal" step="any" min="${summary.totalPaid}" value="${summary.hasInvoice ? summary.invoice : ''}" placeholder="مثلاً: 169000" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl font-bold" />
       </div>
-      <button type="button" onclick="calcInvoiceFromClientFields('${escAttr(c.id)}')" class="w-full py-2 px-3 rounded-xl bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 font-bold text-[11px] hover:border-red-500">
-        حساب تلقائي من بيانات العميل (المساحة × سعر المتر - الخصم)
+      <button type="button" onclick="calcInvoiceFromClientFields('${escAttr(c.id)}', '${escAttr(proj.id)}')" class="w-full py-2 px-3 rounded-xl bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 font-bold text-[11px] hover:border-red-500">
+        حساب تلقائي من بيانات المشروع (المساحة × سعر المتر - الخصم)
       </button>
-      <button type="button" onclick="saveClientInvoiceAmount('${escAttr(c.id)}')" class="w-full bg-red-600 text-white py-2.5 rounded-xl font-bold">حفظ إجمالي الفاتورة</button>
+      <button type="button" onclick="saveClientInvoiceAmount('${escAttr(c.id)}', '${escAttr(proj.id)}')" class="w-full bg-red-600 text-white py-2.5 rounded-xl font-bold">حفظ إجمالي الفاتورة</button>
     </div>`);
 }
 
-function calcInvoiceFromClientFields(cid) {
+function calcInvoiceFromClientFields(cid, projId) {
   const c = appData.clients.find(x => x.id === cid);
-  if (!c) return;
-  const area = parseAreaM2(c.projectArea);
-  const rate = parseMoneyAmount(c.pricePerM2);
-  const disc = parseMoneyAmount(c.discount);
+  const proj = c ? findClientProject(c, projId) : null;
+  if (!proj) return;
+  const area = parseAreaM2(proj.projectArea);
+  const rate = parseMoneyAmount(proj.pricePerM2);
+  const disc = parseMoneyAmount(proj.discount);
   if (!Number.isFinite(area) || area <= 0 || !Number.isFinite(rate) || rate <= 0) {
-    return showToast('أدخل المساحة وسعر المتر في بيانات العميل أولاً');
+    return showToast('أدخل المساحة وسعر المتر في بيانات المشروع أولاً');
   }
   const total = Math.max(0, Math.round(area * rate - (Number.isFinite(disc) && disc > 0 ? disc : 0)));
   const inp = document.getElementById('invAmtInput');
@@ -1315,31 +1870,54 @@ function calcInvoiceFromClientFields(cid) {
   showToast(`تم الحساب: ${formatMoneyEgp(total)}`);
 }
 
-function saveClientInvoiceAmount(cid) {
+function saveClientInvoiceAmount(cid, projId) {
   const c = appData.clients.find(x => x.id === cid);
-  if (!c) return;
+  const proj = c ? findClientProject(c, projId) : null;
+  if (!c || !proj) return;
+  const summary = getProjectPaymentSummary(proj);
   const raw = valOf('invAmtInput').trim();
   if (!raw) {
-    c.invoiceAmount = null;
-    c.agreedPrice = '';
+    if (summary.totalPaid > 0) {
+      return showToast(`مرفوض: توجد دفعات مسجلة بقيمة ${formatMoneyEgp(summary.totalPaid)} — لا يمكن مسح الفاتورة`);
+    }
+    proj.invoiceAmount = null;
+    proj.agreedPrice = '';
   } else {
     const val = parseMoneyAmount(raw);
-    if (!Number.isFinite(val) || val < 0) return showToast('أدخل رقماً صحيحاً للفاتورة');
-    c.invoiceAmount = val;
-    c.agreedPrice = formatMoneyEgp(val);
+    if (!Number.isFinite(val) || val <= 0) return showToast('أدخل رقماً موجباً صحيحاً للفاتورة');
+    if (val < summary.totalPaid) {
+      return showToast(`مرفوض: لا يمكن جعل الفاتورة أقل من إجمالي المدفوع بالفعل (${formatMoneyEgp(summary.totalPaid)})`);
+    }
+    proj.invoiceAmount = val;
+    proj.agreedPrice = formatMoneyEgp(val);
   }
-  c.updatedAt = Date.now();
+  proj.updatedAt = Date.now();
+  syncClientAggregates(c);
   saveData('clients');
   closeModal();
   renderClientDetail(cid);
-  showToast('تم تحديث إجمالي الفاتورة');
+  showToast('تم تحديث فاتورة المشروع');
 }
 
-function openClientPaymentModal(cid, paymentId = null) {
+function openClientPaymentModal(cid, projId, paymentId = null) {
   const c = appData.clients.find(x => x.id === cid);
-  if (!c) return;
-  const p = paymentId ? (c.payments || []).find(x => x.id === paymentId) : null;
-  const summary = getClientPaymentSummary(c);
+  const proj = c ? findClientProject(c, projId) : null;
+  if (!c || !proj) return;
+  const p = paymentId ? (proj.payments || []).find(x => x.id === paymentId) : null;
+  const summary = getProjectPaymentSummary(proj);
+
+  let otherPaid = 0;
+  (proj.payments || []).forEach(x => {
+    if (paymentId && x.id === paymentId) return;
+    const a = parseMoneyAmount(x.amount);
+    if (Number.isFinite(a) && a > 0) otherPaid += a;
+  });
+
+  if (summary.hasInvoice && summary.invoice - otherPaid <= 0 && !p) {
+    return showToast('تم سداد كامل الفاتورة المستحقة لهذا المشروع بالفعل');
+  }
+
+  const maxAllowed = summary.hasInvoice ? Math.max(0, summary.invoice - otherPaid) : 0;
   const todayStr = typeof localDateStr === 'function' ? localDateStr() : new Date().toISOString().slice(0, 10);
   const methodSelect = renderCustomSelect({
     id: 'payMethod',
@@ -1348,17 +1926,21 @@ function openClientPaymentModal(cid, paymentId = null) {
     options: PAYMENT_METHODS.map(m => ({ value: m, label: m }))
   });
 
-  openModal(p ? 'تعديل مرحلة دفع' : `إضافة دفعة: ${c.name}`, `
+  openModal(p ? `تعديل دفعة (${proj.name})` : `إضافة دفعة: ${proj.name}`, `
     <div class="space-y-3 text-xs">
       ${!summary.hasInvoice ? `
         <div class="bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 rounded-xl p-2.5 space-y-1.5">
-          <div class="text-[11px] font-bold text-amber-800 dark:text-amber-300">الفاتورة الإجمالية غير محددة بعد (اختياري)</div>
-          <input id="payInvOpt" type="number" inputmode="decimal" step="any" min="0" placeholder="إجمالي الفاتورة (مثلاً: 169000)" class="w-full p-2 bg-white dark:bg-zinc-900 border rounded-lg text-xs" oninput="updatePaymentPreviewHint('${escAttr(cid)}', '${escAttr(paymentId || '')}')" />
-        </div>` : ''}
+          <div class="text-[11px] font-bold text-amber-800 dark:text-amber-300">إجمالي فاتورة المشروع مطلوب لتسجيل الدفعات *</div>
+          <input id="payInvOpt" type="number" inputmode="decimal" step="any" min="1" placeholder="إجمالي الفاتورة المستحقة (مثلاً: 169000)" class="w-full p-2 bg-white dark:bg-zinc-900 border rounded-lg text-xs font-bold" oninput="updatePaymentPreviewHint('${escAttr(cid)}', '${escAttr(proj.id)}', '${escAttr(paymentId || '')}')" />
+        </div>` : `
+        <div class="flex items-center justify-between gap-2 bg-zinc-100 dark:bg-zinc-800 px-3 py-2 rounded-xl text-[11px]">
+          <span class="font-bold">المتبقي المسموح سداده: <strong class="text-red-600 dark:text-red-400">${escHtml(formatMoneyEgp(maxAllowed))}</strong></span>
+          ${maxAllowed > 0 ? `<button type="button" onclick="fillFullRemainingPayment('${escAttr(String(maxAllowed))}')" class="px-2 py-1 rounded-lg bg-emerald-600 text-white font-extrabold text-[10px]">سداد الكل</button>` : ''}
+        </div>`}
       <div class="grid grid-cols-2 gap-2">
         <div>
           <label class="block text-[11px] font-bold text-zinc-500 mb-1">المبلغ المدفوع (جنيه) *</label>
-          <input id="payAmount" type="number" inputmode="decimal" step="any" min="0" value="${p ? escAttr(String(p.amount)) : ''}" placeholder="مثلاً: 50000" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl font-bold" oninput="updatePaymentPreviewHint('${escAttr(cid)}', '${escAttr(paymentId || '')}')" />
+          <input id="payAmount" type="number" inputmode="decimal" step="any" min="0.01" ${summary.hasInvoice ? `max="${maxAllowed}"` : ''} value="${p ? escAttr(String(p.amount)) : ''}" placeholder="مثلاً: 50000" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl font-bold" oninput="updatePaymentPreviewHint('${escAttr(cid)}', '${escAttr(proj.id)}', '${escAttr(paymentId || '')}')" />
         </div>
         <div>
           <label class="block text-[11px] font-bold text-zinc-500 mb-1">تاريخ الدفع *</label>
@@ -1373,63 +1955,110 @@ function openClientPaymentModal(cid, paymentId = null) {
         <label class="block text-[11px] font-bold text-zinc-500 mb-1">ملاحظة المرحلة</label>
         <textarea id="payNote" rows="2" placeholder="مثلاً: دفعة تعاقد 50% / عند نزول الحديد / شيك مستحق في..." class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl">${p ? escHtml(p.note || '') : ''}</textarea>
       </div>
-      <div id="payPreviewHint" class="text-[11px] font-bold text-zinc-600 dark:text-zinc-300 bg-zinc-100 dark:bg-zinc-800 px-3 py-2 rounded-xl"></div>
-      <button type="button" onclick="saveClientPayment('${escAttr(c.id)}', '${escAttr(paymentId || '')}')" class="w-full bg-emerald-600 hover:bg-emerald-700 text-white py-2.5 rounded-xl font-bold">
+      ${!p ? `
+        <label class="flex items-center gap-2 text-[11px] text-zinc-600 dark:text-zinc-300 cursor-pointer">
+          <input id="payAddLogChk" type="checkbox" checked class="rounded accent-red-600" />
+          <span>إظهار إشعار الدفعة أيضاً في الملاحظات</span>
+        </label>` : ''}
+      <div id="payPreviewHint" class="text-[11px] font-bold px-3 py-2 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200"></div>
+      <button type="button" onclick="saveClientPayment('${escAttr(c.id)}', '${escAttr(proj.id)}', '${escAttr(paymentId || '')}')" class="w-full bg-emerald-600 hover:bg-emerald-700 text-white py-2.5 rounded-xl font-bold">
         ${p ? 'حفظ تعديل الدفعة' : 'تسجيل الدفعة'}
       </button>
     </div>`);
-  updatePaymentPreviewHint(cid, paymentId || '');
+  updatePaymentPreviewHint(cid, proj.id, paymentId || '');
 }
 
-function updatePaymentPreviewHint(cid, editingPayId = '') {
+function fillFullRemainingPayment(valStr) {
+  const inp = document.getElementById('payAmount');
+  if (!inp) return;
+  inp.value = valStr;
+  inp.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+function updatePaymentPreviewHint(cid, projId, editingPayId = '') {
   const hint = document.getElementById('payPreviewHint');
   const c = appData.clients.find(x => x.id === cid);
-  if (!hint || !c) return;
-  const baseSum = getClientPaymentSummary(c);
+  const proj = c ? findClientProject(c, projId) : null;
+  if (!hint || !proj) return;
+  const baseSum = getProjectPaymentSummary(proj);
   const optInvEl = document.getElementById('payInvOpt');
   const optInv = optInvEl ? parseMoneyAmount(optInvEl.value) : NaN;
   const inv = baseSum.hasInvoice ? baseSum.invoice : (Number.isFinite(optInv) && optInv > 0 ? optInv : 0);
 
   let otherPaid = 0;
-  (c.payments || []).forEach(x => {
+  (proj.payments || []).forEach(x => {
     if (editingPayId && x.id === editingPayId) return;
     const a = parseMoneyAmount(x.amount);
     if (Number.isFinite(a) && a > 0) otherPaid += a;
   });
   const curAmt = parseMoneyAmount(valOf('payAmount'));
-  const newTotalPaid = otherPaid + (Number.isFinite(curAmt) && curAmt > 0 ? curAmt : 0);
+  const paidNum = Number.isFinite(curAmt) && curAmt > 0 ? curAmt : 0;
+
   if (inv > 0) {
-    const newRem = inv - newTotalPaid;
-    hint.textContent = `بعد الحفظ: إجمالي المدفوع ${formatMoneyEgp(newTotalPaid)} • المتبقي ${newRem <= 0 ? (newRem < 0 ? 'رصيد +' + formatMoneyEgp(Math.abs(newRem)) : 'خالص ✓') : formatMoneyEgp(newRem)}`;
+    const maxAllowed = Math.max(0, inv - otherPaid);
+    if (paidNum > maxAllowed + 0.0001) {
+      hint.className = 'text-[11px] font-extrabold px-3 py-2 rounded-xl bg-red-50 dark:bg-red-950/60 border border-red-300 dark:border-red-900 text-red-700 dark:text-red-300';
+      hint.textContent = `مرفوض: المبلغ (${formatMoneyEgp(paidNum)}) أكبر من المستحق للشركة (${formatMoneyEgp(maxAllowed)})`;
+      return;
+    }
+    const newTotalPaid = otherPaid + paidNum;
+    const newRem = Math.max(0, inv - newTotalPaid);
+    hint.className = 'text-[11px] font-bold px-3 py-2 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200';
+    hint.textContent = `بعد الحفظ: إجمالي المدفوع ${formatMoneyEgp(newTotalPaid)} • المتبقي ${newRem <= 0 ? 'خالص ✓' : formatMoneyEgp(newRem)}`;
   } else {
-    hint.textContent = `إجمالي المدفوع المسجل بعد الحفظ: ${formatMoneyEgp(newTotalPaid)}`;
+    hint.className = 'text-[11px] font-bold px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300';
+    hint.textContent = 'أدخل إجمالي الفاتورة أولاً للتحقق من عدم تجاوز المستحق';
   }
 }
 
-function saveClientPayment(cid, paymentId = '') {
+function saveClientPayment(cid, projId, paymentId = '') {
   const c = appData.clients.find(x => x.id === cid);
-  if (!c) return;
+  const proj = c ? findClientProject(c, projId) : null;
+  if (!c || !proj) return;
   const amt = parseMoneyAmount(valOf('payAmount'));
   if (!Number.isFinite(amt) || amt <= 0) return showToast('أدخل مبلغ الدفعة بشكل صحيح');
+
+  const summary = getProjectPaymentSummary(proj);
+  let invoiceVal = summary.hasInvoice ? summary.invoice : 0;
+  const optInvEl = document.getElementById('payInvOpt');
+  if (!summary.hasInvoice) {
+    const optInv = optInvEl ? parseMoneyAmount(optInvEl.value) : NaN;
+    if (!Number.isFinite(optInv) || optInv <= 0) {
+      return showToast('أدخل إجمالي فاتورة المشروع أولاً (لا يمكن تسجيل دفعة بدون فاتورة)');
+    }
+    invoiceVal = optInv;
+  }
+
+  let otherPaid = 0;
+  (proj.payments || []).forEach(x => {
+    if (paymentId && x.id === paymentId) return;
+    const a = parseMoneyAmount(x.amount);
+    if (Number.isFinite(a) && a > 0) otherPaid += a;
+  });
+  const maxAllowed = Math.max(0, invoiceVal - otherPaid);
+
+  if (maxAllowed <= 0) {
+    return showToast(`تم سداد كامل الفاتورة بالفعل (${formatMoneyEgp(invoiceVal)})`);
+  }
+  if (amt > maxAllowed + 0.0001) {
+    return showToast(`مرفوض: لا يمكن دفع مبلغ أكبر من المتبقي المستحق للشركة (${formatMoneyEgp(maxAllowed)})`);
+  }
+
+  if (!summary.hasInvoice) {
+    proj.invoiceAmount = invoiceVal;
+    proj.agreedPrice = formatMoneyEgp(invoiceVal);
+  }
+
   const dateVal = trimOf('payDate') || (typeof localDateStr === 'function' ? localDateStr() : new Date().toISOString().slice(0, 10));
   const methodVal = valOf('payMethod') || PAYMENT_METHODS[0];
   const noteVal = trimOf('payNote');
 
-  const optInvEl = document.getElementById('payInvOpt');
-  if (optInvEl && optInvEl.value.trim()) {
-    const optInv = parseMoneyAmount(optInvEl.value);
-    if (Number.isFinite(optInv) && optInv > 0) {
-      c.invoiceAmount = optInv;
-      c.agreedPrice = formatMoneyEgp(optInv);
-    }
-  }
-
-  c.payments = Array.isArray(c.payments) ? c.payments : [];
+  proj.payments = Array.isArray(proj.payments) ? proj.payments : [];
   if (paymentId) {
-    const idx = c.payments.findIndex(x => x.id === paymentId);
+    const idx = proj.payments.findIndex(x => x.id === paymentId);
     if (idx !== -1) {
-      c.payments[idx] = {
-        ...c.payments[idx],
+      proj.payments[idx] = {
+        ...proj.payments[idx],
         amount: amt,
         date: dateVal,
         method: methodVal,
@@ -1438,7 +2067,7 @@ function saveClientPayment(cid, paymentId = '') {
       };
     }
   } else {
-    c.payments.push({
+    proj.payments.push({
       id: uid('pay'),
       amount: amt,
       date: dateVal,
@@ -1446,33 +2075,50 @@ function saveClientPayment(cid, paymentId = '') {
       note: noteVal,
       createdAt: Date.now()
     });
+    const addLogChk = document.getElementById('payAddLogChk');
+    if (addLogChk && addLogChk.checked) {
+      const remAfter = Math.max(0, maxAllowed - amt);
+      appendClientLogEntry(cid, {
+        type: 'text',
+        projectId: proj.id,
+        deferSave: true,
+        text: `💰 دفعة مسددة (${proj.name}): ${formatMoneyEgp(amt)} (${methodVal}) بتاريخ ${dateVal}${noteVal ? '\nملاحظة: ' + noteVal : ''}\nالمتبقي: ${remAfter <= 0 ? 'خالص ✓' : formatMoneyEgp(remAfter)}`
+      }, '', true);
+    }
   }
-  c.updatedAt = Date.now();
+
+  proj.updatedAt = Date.now();
+  syncClientAggregates(c);
   saveData('clients');
   closeModal();
   renderClientDetail(cid);
-  showToast(paymentId ? 'تم تحديث بيانات الدفعة' : 'تم تسجيل الدفعة في سجل العميل');
+  showToast(paymentId ? 'تم تحديث بيانات الدفعة' : 'تم تسجيل الدفعة في حساب المشروع');
 }
 
-function deleteClientPayment(cid, paymentId) {
+function deleteClientPayment(cid, projId, paymentId) {
   const c = appData.clients.find(x => x.id === cid);
-  if (!c) return;
+  const proj = c ? findClientProject(c, projId) : null;
+  if (!c || !proj) return;
   confirmAction('حذف دفعة', 'هل تريد حذف هذه المرحلة من سجل الدفعات؟', () => {
-    c.payments = (c.payments || []).filter(p => p.id !== paymentId);
-    c.updatedAt = Date.now();
+    proj.payments = (proj.payments || []).filter(p => p.id !== paymentId);
+    proj.updatedAt = Date.now();
+    syncClientAggregates(c);
     saveData('clients');
     renderClientDetail(cid);
     showToast('تم حذف الدفعة');
   });
 }
 
-function shareClientPaymentStatementWhatsApp(cid) {
+function shareClientPaymentStatementWhatsApp(cid, projId = '') {
   const c = appData.clients.find(x => x.id === cid);
   if (!c) return;
-  const s = getClientPaymentSummary(c);
-  const chrono = [...(c.payments || [])].sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')) || (a.createdAt || 0) - (b.createdAt || 0));
+  const proj = projId ? findClientProject(c, projId) : null;
+  const s = proj ? getProjectPaymentSummary(proj) : getClientPaymentSummary(c);
+  const paymentsList = proj ? (proj.payments || []) : (c.payments || []);
+  const chrono = [...paymentsList].sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')) || (a.createdAt || 0) - (b.createdAt || 0));
   let msg = `*ملخص حساب العميل — الفاروق إيجيبت*\n`;
   msg += `👤 *العميل:* ${c.name}\n`;
+  if (proj) msg += `📁 *المشروع:* ${proj.name}\n`;
   if (s.hasInvoice) msg += `📄 *إجمالي الفاتورة:* ${formatMoneyEgp(s.invoice)}\n`;
   msg += `✅ *إجمالي المدفوع:* ${formatMoneyEgp(s.totalPaid)}\n`;
   if (s.hasInvoice) {
@@ -1503,13 +2149,18 @@ function setSavedOfficeWhatsApp(val) {
   }
 }
 
-function openOfficeQuoteRequestModal(cid) {
+function openOfficeQuoteRequestModal(cid, projId = '') {
   const c = appData.clients.find(x => x.id === cid);
   if (!c) return;
-  const summary = getClientPaymentSummary(c);
-  const areaNum = parseAreaM2(c.projectArea);
+  const projects = ensureClientProjects(c);
+  const targetProjId = projId || (_activeClientProjectId !== 'all' ? _activeClientProjectId : '') || (projects[0] ? projects[0].id : '');
+  const proj = targetProjId ? findClientProject(c, targetProjId) : null;
+  const srcObj = proj || c;
+  const summary = proj ? getProjectPaymentSummary(proj) : getClientPaymentSummary(c);
+
+  const areaNum = parseAreaM2(srcObj.projectArea);
   const invNum = summary.hasInvoice ? summary.invoice : NaN;
-  const existingRate = parseMoneyAmount(c.pricePerM2);
+  const existingRate = parseMoneyAmount(srcObj.pricePerM2);
   let initialRate = '';
   if (Number.isFinite(invNum) && invNum > 0 && Number.isFinite(areaNum) && areaNum > 0) {
     initialRate = String(Math.round((invNum / areaNum) * 100) / 100);
@@ -1517,23 +2168,40 @@ function openOfficeQuoteRequestModal(cid) {
     initialRate = String(existingRate);
   }
 
-  const linkedProdNode = (c.productId && typeof getCatalogNodeById === 'function') ? getCatalogNodeById(c.productId) : null;
+  const linkedProdNode = (srcObj.productId && typeof getCatalogNodeById === 'function') ? getCatalogNodeById(srcObj.productId) : null;
   const defaultProdLabel = linkedProdNode
     ? (typeof getCatalogPathText === 'function' ? getCatalogPathText(linkedProdNode.id) : linkedProdNode.name)
-    : (c.model || '');
+    : (srcObj.model || '');
 
   const clientImages = getSortedClientMediaLogs(c).filter(m => m.kind === 'image');
   _qrDraft = {
     clientId: cid,
+    projectId: proj ? proj.id : '',
     clientImages,
+    showAllThumbs: false,
     selectedMedia: null,
     isNewlyAddedMedia: false,
     userEditedRate: !(Number.isFinite(invNum) && invNum > 0 && Number.isFinite(areaNum) && areaNum > 0) && !!initialRate
   };
 
+  const projSwitchHtml = projects.length > 1 ? `
+    <div>
+      <label class="block text-[11px] font-bold text-zinc-500 mb-1">المشروع المطلوب تسعيره لهذا العميل</label>
+      ${renderCustomSelect({
+        id: 'qrProjSel',
+        value: proj ? proj.id : '',
+        title: 'اختر المشروع لتعبئة بياناته',
+        options: projects.map(p => ({ value: p.id, label: p.name, emoji: '📁' })),
+        onChange: (newPid) => {
+          closeModal();
+          openOfficeQuoteRequestModal(cid, newPid);
+        }
+      })}
+    </div>` : '';
+
   const productPickerHtml = renderCatalogPickerField({
     id: 'qrProductId',
-    value: c.productId || '',
+    value: srcObj.productId || '',
     title: 'اختيار المنتج المطلوب تسعيره',
     placeholder: 'اختر المنتج من الكتالوج (مجلد بمجلد)...',
     onChange: (pid, node) => {
@@ -1549,6 +2217,8 @@ function openOfficeQuoteRequestModal(cid) {
       <div class="bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900 rounded-xl p-2.5 text-[11px] text-blue-800 dark:text-blue-200 leading-relaxed">
         بيانات العميل تُجهز تلقائياً لإرسال طلب التسعير لمدير المكتب عبر واتساب بيزنس فقط.
       </div>
+
+      ${projSwitchHtml}
 
       <div class="grid grid-cols-2 gap-2">
         <div>
@@ -1606,7 +2276,7 @@ function openOfficeQuoteRequestModal(cid) {
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
         <div>
           <label class="block text-[11px] font-bold text-zinc-500 mb-1">7. خصم (اختياري)</label>
-          <input id="qrDiscount" value="${escAttr(c.discount || '')}" placeholder="مثلاً: 5,000 ج أو بدون" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
+          <input id="qrDiscount" value="${escAttr(srcObj.discount || '')}" placeholder="مثلاً: 5,000 ج أو بدون" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
         </div>
         <div>
           <label class="block text-[11px] font-bold text-zinc-500 mb-1">رقم واتساب بيزنس لمدير المكتب</label>
@@ -1616,7 +2286,7 @@ function openOfficeQuoteRequestModal(cid) {
 
       <div>
         <label class="block text-[11px] font-bold text-zinc-500 mb-1">8. تفاصيل إضافية (اختياري)</label>
-        <textarea id="qrDetails" rows="3" placeholder="اكتب المقاسات الدقيقة، اللون، نوع التثبيت، موتور، نقل..." class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl"></textarea>
+        <textarea id="qrDetails" rows="3" placeholder="اكتب المقاسات الدقيقة، اللون، نوع التثبيت، موتور، نقل..." class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl">${proj && proj.notes ? escHtml(proj.notes) : ''}</textarea>
       </div>
 
       <label class="flex items-center gap-2 text-[11px] text-zinc-600 dark:text-zinc-300 cursor-pointer">
@@ -1635,6 +2305,12 @@ function openOfficeQuoteRequestModal(cid) {
   renderQuoteRequestMediaPreview();
   const modalBox = document.getElementById('modalBody');
   if (modalBox) renderLucide(modalBox);
+}
+
+function showAllQuoteRequestThumbs() {
+  if (!_qrDraft) return;
+  _qrDraft.showAllThumbs = true;
+  renderQuoteRequestMediaPreview();
 }
 
 function updateQuoteRateHint() {
@@ -1678,7 +2354,9 @@ function renderQuoteRequestMediaPreview() {
   if (!wrap || !_qrDraft) return;
 
   const sel = _qrDraft.selectedMedia;
-  const thumbs = _qrDraft.clientImages || [];
+  const allThumbs = _qrDraft.clientImages || [];
+  const cap = _qrDraft.showAllThumbs ? allThumbs.length : 24;
+  const thumbs = allThumbs.slice(0, cap);
   let html = '';
 
   if (sel) {
@@ -1698,7 +2376,7 @@ function renderQuoteRequestMediaPreview() {
   }
 
   if (thumbs.length) {
-    html += `<div class="text-[10px] font-bold text-zinc-400">أو اختر من صور العميل:</div>
+    html += `<div class="text-[10px] font-bold text-zinc-400">أو اختر من صور العميل (${allThumbs.length}):</div>
       <div class="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
         ${thumbs.map((m, idx) => {
           const isAct = sel && ((sel.id && m.id === sel.id) || (sel.filePath && m.filePath === sel.filePath));
@@ -1707,6 +2385,7 @@ function renderQuoteRequestMediaPreview() {
               ${buildMediaThumbImgTag(m, 'w-full h-full object-cover')}
             </button>`;
         }).join('')}
+        ${(!_qrDraft.showAllThumbs && allThumbs.length > 24) ? `<button type="button" onclick="showAllQuoteRequestThumbs()" class="px-3 h-14 rounded-xl bg-zinc-100 dark:bg-zinc-800 border border-zinc-300 dark:border-zinc-700 text-[10px] font-extrabold shrink-0">+${allThumbs.length - 24}</button>` : ''}
       </div>`;
   } else if (!sel) {
     html += `<div class="text-[11px] text-zinc-400 bg-zinc-50 dark:bg-zinc-800/60 px-2.5 py-2 rounded-xl border border-dashed border-zinc-200 dark:border-zinc-700">اختياري: التقط صورة أو اختر من المعرض</div>`;
@@ -1753,8 +2432,8 @@ async function pickQuoteRequestMedia(mode) {
         if (res && !res.cancelled && Array.isArray(res.items) && res.items.length) item = res.items[0];
       }
       if (!item) return;
-      if (item.streamUrl && item.filePath) _streamUrlCache.set(item.filePath, item.streamUrl);
-      if (item.thumbStreamUrl && item.thumbPath) _streamUrlCache.set(item.thumbPath, item.thumbStreamUrl);
+      if (item.streamUrl && item.filePath) cacheStreamUrl(item.filePath, item.streamUrl);
+      if (item.thumbStreamUrl && item.thumbPath) cacheStreamUrl(item.thumbPath, item.thumbStreamUrl);
       _qrDraft.selectedMedia = {
         id: uid('qimg'),
         kind: 'image',
@@ -1809,6 +2488,7 @@ function buildOfficeQuoteRequestText(data) {
   msg += `━━━━━━━━━━━━━━\n`;
   msg += `1️⃣ *اسم العميل:* ${data.name}\n`;
   msg += `2️⃣ *رقم الهاتف:* ${data.phone || 'غير مسجل'}\n`;
+  if (data.projectName) msg += `📁 *المشروع:* ${data.projectName}\n`;
   msg += `3️⃣ *المنتج المراد:* ${data.productText || 'غير محدد'}\n`;
   msg += `4️⃣ *المساحة:* ${data.areaText || 'غير محددة'}\n`;
   msg += `5️⃣ *سعر المتر الواحد:* ${data.rateText || 'مطلوب تسعير من المكتب'}\n`;
@@ -1822,9 +2502,11 @@ function buildOfficeQuoteRequestText(data) {
 async function sendOfficeQuoteRequestWhatsApp(cid) {
   const c = appData.clients.find(x => x.id === cid);
   if (!c) return;
+  const projId = _qrDraft ? _qrDraft.projectId : '';
+  const proj = projId ? findClientProject(c, projId) : null;
   const name = trimOf('qrName') || c.name;
   const phone = trimOf('qrPhone') || c.phone || '';
-  const productText = trimOf('qrProductText') || c.model || 'غير محدد';
+  const productText = trimOf('qrProductText') || (proj ? proj.model : c.model) || 'غير محدد';
   const areaNum = parseAreaM2(valOf('qrArea'));
   const invNum = parseMoneyAmount(valOf('qrInvoiceRef'));
   const rateNum = parseMoneyAmount(valOf('qrPricePerM2'));
@@ -1845,6 +2527,7 @@ async function sendOfficeQuoteRequestWhatsApp(cid) {
   const text = buildOfficeQuoteRequestText({
     name,
     phone,
+    projectName: proj ? proj.name : '',
     productText,
     areaText,
     rateText,
@@ -1864,7 +2547,8 @@ async function sendOfficeQuoteRequestWhatsApp(cid) {
       cid,
       {
         type: shouldSaveNewMedia ? 'image' : 'text',
-        text: `تم إرسال طلب تسعير للمكتب: ${productText}${areaText ? ' • ' + areaText : ''}${rateText ? ' • سعر المتر ' + rateText : ''}${discount ? ' • خصم ' + discount : ''}`,
+        projectId: proj ? proj.id : null,
+        text: `تم إرسال طلب تسعير للمكتب${proj ? ' (' + proj.name + ')' : ''}: ${productText}${areaText ? ' • ' + areaText : ''}${rateText ? ' • سعر المتر ' + rateText : ''}${discount ? ' • خصم ' + discount : ''}`,
         media: shouldSaveNewMedia ? mediaItem : null
       },
       '',

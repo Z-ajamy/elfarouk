@@ -634,6 +634,9 @@ function setCalendarViewMode(mode) {
 }
 
 function openDailyRouteTab(dateStr = '') {
+  if (activeTab !== 'calendar' && typeof pushNavReturnContext === 'function') {
+    pushNavReturnContext(activeTab === 'clients' && activeClientId ? 'رجوع لملف العميل' : (activeTab === 'clients' ? 'رجوع للعملاء' : ''));
+  }
   _calViewMode = 'route';
   const target = dateStr || localDateStr();
   _calSelectedDate = target;
@@ -863,10 +866,11 @@ function renderDailyVisitRouteView(sec, permBanner, all) {
       </div>
     </details>` : '';
 
+  const routeBackLbl = typeof getCurrentReturnBackLabel === 'function' && _navReturnStack.length ? getCurrentReturnBackLabel('الرئيسية') : 'الرئيسية';
   sec.innerHTML = `
     <div class="flex items-center justify-between gap-2">
-      <button type="button" onclick="openTab('clients')" class="text-xs font-bold text-zinc-600 dark:text-zinc-300 hover:text-red-600 flex items-center gap-1 bg-white dark:bg-zinc-900 px-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800">
-        <i data-lucide="arrow-right" class="w-4 h-4"></i> العملاء
+      <button type="button" onclick="goBackOrFallback(() => openTab('home'))" class="text-xs font-bold text-zinc-600 dark:text-zinc-300 hover:text-red-600 flex items-center gap-1 bg-white dark:bg-zinc-900 px-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800">
+        <i data-lucide="arrow-right" class="w-4 h-4"></i> ${escHtml(routeBackLbl)}
       </button>
       <h2 class="text-sm font-extrabold font-display flex items-center gap-1.5">
         <i data-lucide="navigation" class="w-4 h-4 text-blue-600"></i>
@@ -1131,10 +1135,11 @@ function renderCalendarTabBody(sec, permSt) {
         class="bg-red-600 text-white px-4 py-2 rounded-xl text-xs font-bold">+ إضافة موعد وملاحظة لعميل</button>
     </div>`;
 
+  const routeBackLbl = typeof getCurrentReturnBackLabel === 'function' && _navReturnStack.length ? getCurrentReturnBackLabel('الرئيسية') : 'الرئيسية';
   sec.innerHTML = `
     <div class="flex items-center justify-between gap-2">
-      <button type="button" onclick="openTab('clients')" class="text-xs font-bold text-zinc-600 dark:text-zinc-300 hover:text-red-600 flex items-center gap-1 bg-white dark:bg-zinc-900 px-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800">
-        <i data-lucide="arrow-right" class="w-4 h-4"></i> العملاء
+      <button type="button" onclick="goBackOrFallback(() => openTab('home'))" class="text-xs font-bold text-zinc-600 dark:text-zinc-300 hover:text-red-600 flex items-center gap-1 bg-white dark:bg-zinc-900 px-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800">
+        <i data-lucide="arrow-right" class="w-4 h-4"></i> ${escHtml(routeBackLbl)}
       </button>
       <h2 class="text-sm font-extrabold font-display flex items-center gap-1.5">
         <i data-lucide="calendar-days" class="w-4 h-4 text-red-600"></i>
@@ -1198,6 +1203,11 @@ function renderCalendarTabBody(sec, permSt) {
 function openClientNoteFromReminder(clientId, logId) {
   stopAlarmRingSound();
   closeAlarmRingOverlay();
+  if (activeTab === 'calendar' && typeof pushNavReturnContext === 'function') {
+    pushNavReturnContext(_calViewMode === 'route' ? 'رجوع لخط السير' : 'رجوع للتقويم');
+  } else if (activeTab === 'home' && typeof pushNavReturnContext === 'function') {
+    pushNavReturnContext('رجوع للرئيسية');
+  }
   _highlightLogId = logId || null;
   activeClientId = clientId;
   _clientLogsLimit = 200;

@@ -1,5 +1,6 @@
 // Elfarouk Egypt — Products Catalog Module (Large-Catalog Pagination + Camera/Video Media + Safe Escaping)
 let currentFolderId = null;
+let _activeProductDetailId = null;
 let _prodLimit = 40;
 
 const debouncedRenderProducts = debounce(() => {
@@ -87,8 +88,8 @@ function renderProductsGrid() {
     const heroSpec = getMediaThumbSpec(hero);
 
     return `
-      <div class="relative bg-white dark:bg-zinc-900 border ${n.starred ? 'border-red-500 ring-1 ring-red-500/30' : 'border-zinc-200 dark:border-zinc-800'} tile-card rounded-2xl p-3 shadow-[0_2px_8px_rgba(0,0,0,0.03)] hover:shadow-md flex flex-col items-center text-center justify-between min-h-[142px]">
-        <div class="w-full flex items-center justify-between">
+      <div class="relative bg-white dark:bg-zinc-900 border ${n.starred ? 'border-red-500 ring-1 ring-red-500/30' : 'border-zinc-200 dark:border-zinc-800'} tile-card rounded-2xl p-2.5 sm:p-3 shadow-[0_2px_8px_rgba(0,0,0,0.03)] hover:shadow-md flex flex-col items-center text-center justify-between min-h-[168px]">
+        <div class="w-full flex items-center justify-between gap-1">
           <button onclick="event.stopPropagation(); toggleStar('${escAttr(n.id)}')" title="تثبيت في الأعلى" class="p-1 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800">
             <i data-lucide="star" class="w-4 h-4 ${n.starred ? 'fill-amber-400 text-amber-400' : 'text-zinc-300 dark:text-zinc-600'}"></i>
           </button>
@@ -97,12 +98,13 @@ function renderProductsGrid() {
           </span>
         </div>
 
-        <div onclick="${isFolder ? `navigateFolder('${escAttr(n.id)}')` : `openProductDetail('${escAttr(n.id)}')`}" class="flex-1 flex flex-col items-center justify-center py-2 cursor-pointer w-full">
+        <div onclick="${isFolder ? `navigateFolder('${escAttr(n.id)}')` : `openProductDetail('${escAttr(n.id)}')`}" class="flex-1 flex flex-col items-center justify-center py-1.5 cursor-pointer w-full">
           ${heroSpec.hasVisual ? `
-            <div class="w-12 h-12 rounded-2xl bg-zinc-100 dark:bg-zinc-800 overflow-hidden mb-2 border border-zinc-200 dark:border-zinc-700 shrink-0">
+            <div class="w-full h-24 sm:h-28 rounded-xl bg-zinc-100 dark:bg-zinc-800 overflow-hidden mb-2 border border-zinc-200/80 dark:border-zinc-700/80 shrink-0 relative">
               ${buildMediaThumbImgTag(hero, 'w-full h-full object-cover transition-opacity')}
+              ${hero && hero.kind === 'video' ? `<span class="absolute bottom-1.5 right-1.5 w-6 h-6 rounded-full bg-black/70 text-white flex items-center justify-center shadow-sm"><i data-lucide="play" class="w-3 h-3 fill-white"></i></span>` : ''}
             </div>
-          ` : `<div class="w-12 h-12 rounded-2xl bg-zinc-100 dark:bg-zinc-800/90 flex items-center justify-center text-2xl mb-2 shadow-inner">${escHtml(n.emoji || (isFolder ? '📁' : '📦'))}</div>`}
+          ` : `<div class="w-14 h-14 rounded-2xl bg-zinc-100 dark:bg-zinc-800/90 flex items-center justify-center text-3xl mb-2 shadow-inner">${escHtml(n.emoji || (isFolder ? '📁' : '📦'))}</div>`}
           <div class="text-xs font-extrabold leading-snug line-clamp-2">${escHtml(n.name)}</div>
         </div>
 
@@ -230,6 +232,7 @@ function deleteNode(id) {
 }
 
 function closeProductPage() {
+  _activeProductDetailId = null;
   document.getElementById('productPageView').classList.add('hidden');
   document.getElementById('productsBrowseView').classList.remove('hidden');
 }
@@ -237,6 +240,7 @@ function closeProductPage() {
 function openProductDetail(id) {
   const p = appData.nodes.find(n => n.id === id);
   if (!p) return;
+  _activeProductDetailId = id;
 
   document.getElementById('productsBrowseView').classList.add('hidden');
   const page = document.getElementById('productPageView');
@@ -263,10 +267,11 @@ function openProductDetail(id) {
       <span class="text-xs font-bold">اضغط لالتقاط صورة / تصوير فيديو / اختيار من المعرض</span>
     </button>`);
 
+  const backLbl = typeof getCurrentReturnBackLabel === 'function' ? getCurrentReturnBackLabel('رجوع') : 'رجوع';
   page.innerHTML = `
     <div class="flex items-center justify-between gap-2">
-      <button onclick="closeProductPage(); renderProductsGrid();" class="text-xs font-bold text-zinc-600 dark:text-zinc-300 hover:text-red-600 flex items-center gap-1 bg-white dark:bg-zinc-900 px-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800">
-        <i data-lucide="arrow-right" class="w-4 h-4"></i> رجوع
+      <button onclick="goBackOrFallback(() => { closeProductPage(); renderProductsGrid(); })" class="text-xs font-bold text-zinc-600 dark:text-zinc-300 hover:text-red-600 flex items-center gap-1 bg-white dark:bg-zinc-900 px-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800">
+        <i data-lucide="arrow-right" class="w-4 h-4"></i> ${escHtml(backLbl)}
       </button>
       <div class="flex items-center gap-1.5">
         <button onclick="openMediaCaptureModal('node', '${escAttr(p.id)}')" class="inline-flex items-center gap-1 bg-zinc-900 dark:bg-zinc-800 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold">
@@ -279,7 +284,7 @@ function openProductDetail(id) {
     </div>
 
     <div class="bg-white dark:bg-zinc-900 rounded-2xl p-3.5 border border-zinc-200 dark:border-zinc-800 shadow-sm flex items-start gap-3">
-      <div onclick="${heroItem ? `openLightbox('${escAttr(p.id)}', ${heroIdx}, 'node')` : ''}" class="w-20 h-20 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 flex items-center justify-center overflow-hidden shrink-0 ${heroItem ? 'cursor-pointer' : ''} relative">
+      <div onclick="${heroItem ? `openLightbox('${escAttr(p.id)}', ${heroIdx}, 'node')` : ''}" class="w-24 h-24 rounded-2xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 flex items-center justify-center overflow-hidden shrink-0 ${heroItem ? 'cursor-pointer' : ''} relative">
         ${renderHeroThumbContent(heroItem, `<span class="text-4xl">${escHtml(p.emoji || '📦')}</span>`)}
       </div>
 
@@ -375,6 +380,7 @@ function renderProductLinkedProjects(productId) {
 }
 
 function openPortfolioFromAnywhere(wid) {
+  if (typeof pushNavReturnContext === 'function') pushNavReturnContext();
   openTab('portfolio');
   openPortfolioDetail(wid);
 }

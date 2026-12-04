@@ -40,7 +40,7 @@ function openTab(tab, resetToRoot = false) {
     stopActiveVoiceRecorderIfAny(true);
   }
   activeTab = tab;
-  ['products', 'materials', 'calculator', 'clients', 'portfolio', 'calendar', 'backup'].forEach(id => {
+  ['home', 'products', 'materials', 'calculator', 'clients', 'portfolio', 'calendar', 'backup'].forEach(id => {
     const sec = document.getElementById('tab-' + id);
     if (sec) sec.classList.toggle('hidden', id !== tab);
     const nav = document.getElementById('nav-' + id);
@@ -50,6 +50,13 @@ function openTab(tab, resetToRoot = false) {
       nav.classList.toggle('dark:text-zinc-400', id !== tab);
     }
   });
+  const homeBtn = document.getElementById('headerHomeBtn');
+  if (homeBtn) {
+    homeBtn.classList.toggle('bg-red-50/70', tab === 'home');
+    homeBtn.classList.toggle('dark:bg-red-950/30', tab === 'home');
+    homeBtn.classList.toggle('ring-1', tab === 'home');
+    homeBtn.classList.toggle('ring-red-500/30', tab === 'home');
+  }
   const calBtn = document.getElementById('headerCalBadge');
   if (calBtn) {
     calBtn.classList.toggle('border-red-500', tab === 'calendar');
@@ -58,6 +65,7 @@ function openTab(tab, resetToRoot = false) {
     calBtn.classList.toggle('dark:bg-red-950/60', tab === 'calendar');
     calBtn.classList.toggle('dark:text-red-400', tab === 'calendar');
   }
+  if (tab === 'home' && typeof renderHomeTab === 'function') { renderHomeTab(); }
   if (tab === 'products') { closeProductPage(); renderProductsGrid(); }
   if (tab === 'materials') { closeMaterialPage(); renderMaterials(); }
   if (tab === 'calculator') { closePricingPage(); renderPricingGrid(); }
@@ -156,7 +164,7 @@ window.onload = async () => {
     }
   });
 
-  openTab('products');
+  openTab('home');
 };
 
 let _pendingConfirmFn = null;

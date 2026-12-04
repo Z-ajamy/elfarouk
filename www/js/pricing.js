@@ -2,6 +2,8 @@
 let currentPriceFolderId = null;
 let activeCustomNodeId = null;
 let activeExcelNodeId = null;
+let _activePricingDetailMode = null;
+let _activePricingDetailId = null;
 let activeExcelSheetIdx = 0;
 let _priceLimit = 40;
 let _xlPage = 0;
@@ -20,6 +22,8 @@ const debouncedRenderExcelTable = debounce(() => {
 }, 140);
 
 function closePricingPage() {
+  _activePricingDetailMode = null;
+  _activePricingDetailId = null;
   document.getElementById('pricingPageView').classList.add('hidden');
   document.getElementById('pricingBrowseView').classList.remove('hidden');
 }
@@ -55,7 +59,7 @@ function renderPricingGrid() {
   const searchEl = document.getElementById('priceSearch');
   const q = normalizeAr(searchEl ? searchEl.value : '');
   const addBtn = document.getElementById('priceAddBtn');
-  if (addBtn) addBtn.classList.toggle('hidden', !currentPriceFolderId);
+  if (addBtn) addBtn.classList.remove('hidden');
 
   const bcEl = document.getElementById('priceBreadcrumb');
   const path = [];
@@ -128,7 +132,7 @@ function renderPricingGrid() {
   const rem = items.length - visible.length;
 
   let html = visible.map(n => {
-    const isRoot = n.parentId === null;
+    const isSystemRoot = ['pr_general', 'pr_custom', 'pr_ready'].includes(n.id);
     const clickAction = n.type === 'folder'
       ? `navigatePricingFolder('${escAttr(n.id)}')`
       : (n.type === 'general_item' ? `openGeneralCalc('${escAttr(n.id)}')`
@@ -137,7 +141,7 @@ function renderPricingGrid() {
     return `
       <div class="relative bg-white dark:bg-zinc-900 border ${n.starred ? 'border-red-500 ring-1 ring-red-500/30' : 'border-zinc-200 dark:border-zinc-800'} tile-card rounded-2xl p-3 shadow-[0_2px_8px_rgba(0,0,0,0.03)] hover:shadow-md flex flex-col items-center text-center justify-between min-h-[142px]">
         <div class="w-full flex items-center justify-between">
-          ${!isRoot ? `<button onclick="event.stopPropagation(); togglePricingStar('${escAttr(n.id)}')" class="p-1 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800"><i data-lucide="star" class="w-4 h-4 ${n.starred ? 'fill-amber-400 text-amber-400' : 'text-zinc-300 dark:text-zinc-600'}"></i></button>` : '<span></span>'}
+          ${!isSystemRoot ? `<button onclick="event.stopPropagation(); togglePricingStar('${escAttr(n.id)}')" class="p-1 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800"><i data-lucide="star" class="w-4 h-4 ${n.starred ? 'fill-amber-400 text-amber-400' : 'text-zinc-300 dark:text-zinc-600'}"></i></button>` : '<span></span>'}
           <span class="text-[10px] font-bold px-1.5 py-0.5 rounded ${n.type === 'excel_item' ? 'bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300' : (n.type === 'folder' ? 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300' : 'bg-red-50 dark:bg-red-950 text-red-600 dark:text-red-400')}">${typeBadge(n)}</span>
         </div>
 
@@ -149,7 +153,7 @@ function renderPricingGrid() {
 
         <div class="w-full flex items-center justify-between pt-1.5 border-t border-zinc-100 dark:border-zinc-800 text-[10px]">
           <button onclick="event.stopPropagation(); openEditPricingNodeModal('${escAttr(n.id)}')" class="text-zinc-600 dark:text-zinc-300 hover:text-red-600 font-bold">تعديل</button>
-          ${!isRoot ? `<button onclick="event.stopPropagation(); deletePricingNode('${escAttr(n.id)}')" class="text-zinc-400 hover:text-red-600 p-0.5"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>` : '<span class="text-[9px] text-zinc-400">قسم رئيسي</span>'}
+          ${!isSystemRoot ? `<button onclick="event.stopPropagation(); deletePricingNode('${escAttr(n.id)}')" class="text-zinc-400 hover:text-red-600 p-0.5"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>` : '<span class="text-[9px] text-zinc-400">قسم رئيسي</span>'}
         </div>
       </div>`;
   }).join('');
@@ -197,8 +201,32 @@ function deletePricingNode(id) {
 }
 
 function openAddPricingHere() {
-  const rootType = getCurrentPriceRootType();
-  if (!rootType) return;
+  if (!currentPriceFolderId) {
+    const typeSelectHtml = renderCustomSelect({
+      id: 'prRootKind',
+      value: 'custom',
+      title: 'نوع مجلد الأسعار',
+      options: [
+        { value: 'custom', label: 'مجلد تسعيرات مخصصة', sublabel: 'يدعم المجلدات الفرعية والتسعير بالماتيريالز', emoji: '🛠️' },
+        { value: 'ready', label: 'مجلد شيتات إكسيل جاهزة', sublabel: 'يدعم المجلدات الفرعية ورفع ملفات Excel', emoji: '📗' },
+        { value: 'general', label: 'مجلد أسعار عامة', sublabel: 'يدعم المجلدات التنظيمية الفرعية', emoji: '🏷️' }
+      ]
+    });
+    openModal('إنشاء مجلد رئيسي في الأسعار', `
+      <div class="space-y-2.5 text-xs">
+        <div class="grid grid-cols-4 gap-2">
+          <input id="pnEmoji" value="📁" class="col-span-1 p-2.5 text-center text-lg bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
+          <input id="pnName" placeholder="اسم المجلد الجديد" class="col-span-3 p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl font-bold" />
+        </div>
+        <div>
+          <label class="block text-[11px] font-bold text-zinc-500 mb-1">طبيعة محتوى المجلد</label>
+          ${typeSelectHtml}
+        </div>
+        <button onclick="saveNewPricingFolder(valOf('prRootKind', 'custom'))" class="w-full bg-red-600 hover:bg-red-700 text-white py-2.5 rounded-xl font-bold">إنشاء المجلد</button>
+      </div>`);
+    return;
+  }
+  const rootType = getCurrentPriceRootType() || 'custom';
   const title = rootType === 'ready' ? 'إضافة مجلد أو ملف إكسيل' : (rootType === 'custom' ? 'إضافة مجلد أو تسعيرة مخصصة' : 'إضافة مجلد في السعر العام');
   let bodyHtml = '';
 
@@ -209,7 +237,7 @@ function openAddPricingHere() {
           <div class="font-bold text-emerald-800 dark:text-emerald-300">رفع ملف إكسيل جاهز (.xlsx / .xls / .csv):</div>
           <label class="w-full py-2.5 bg-emerald-600 text-white rounded-xl font-bold flex items-center justify-center gap-1.5 cursor-pointer">
             <i data-lucide="file-spreadsheet" class="w-4 h-4"></i> اختر ملف إكسيل من الجهاز
-            <input type="file" accept=".xlsx,.xls,.csv" onchange="uploadExcelFile(event)" class="hidden" />
+            <input type="file" accept=".xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv" onchange="uploadExcelFile(event)" class="hidden" />
           </label>
         </div>
         <div class="border-t border-zinc-200 dark:border-zinc-700 pt-2.5 space-y-2">
@@ -316,25 +344,29 @@ function getPricingNodeRootType(node) {
 function openEditPricingNodeModal(nid) {
   const n = (appData.pricingNodes || []).find(x => x.id === nid);
   if (!n) return;
-  const isRoot = n.parentId === null;
+  const isSystemRoot = ['pr_general', 'pr_custom', 'pr_ready'].includes(n.id);
   const rootType = getPricingNodeRootType(n);
   const blocked = getDescendantNodeIds(appData.pricingNodes || [], nid);
 
   let parentSelectHtml = '';
-  if (!isRoot && rootType) {
+  if (!isSystemRoot && rootType) {
     const validFolders = (appData.pricingNodes || []).filter(f =>
       f.type === 'folder' && !blocked.has(f.id) && getPricingNodeRootType(f) === rootType
     );
-    if (validFolders.length) {
+    const parentOpts = [
+      ...(n.type === 'folder' ? [{ value: '', label: 'القسم الرئيسي للأسعار (الجذر)', emoji: '🏠' }] : []),
+      ...validFolders.map(f => ({ value: f.id, label: f.name, emoji: f.emoji || '📁' }))
+    ];
+    if (parentOpts.length) {
       parentSelectHtml = `
         <div>
           <label class="block text-[11px] font-bold text-zinc-500 mb-1">المجلد الأب (الموقع)</label>
           ${renderCustomSelect({
             id: 'epnParentId',
-            value: n.parentId || validFolders[0].id,
+            value: n.parentId || '',
             title: 'نقل إلى مجلد آخر',
-            searchable: validFolders.length > 6,
-            options: validFolders.map(f => ({ value: f.id, label: f.name, emoji: f.emoji || '📁' }))
+            searchable: parentOpts.length > 6,
+            options: parentOpts
           })}
         </div>`;
     }
@@ -365,13 +397,14 @@ function openEditPricingNodeModal(nid) {
       ${parentSelectHtml}
       ${prodLinkHtml}
       <button onclick="saveEditedPricingNode('${escAttr(n.id)}')" class="w-full bg-red-600 hover:bg-red-700 text-white py-2.5 rounded-xl font-bold">حفظ التعديلات</button>
-      ${!isRoot ? `<button onclick="closeModal(); deletePricingNode('${escAttr(n.id)}')" class="w-full border border-red-300 dark:border-red-900 text-red-600 dark:text-red-400 py-2 rounded-xl font-bold">حذف من الأسعار</button>` : ''}
+      ${!isSystemRoot ? `<button onclick="closeModal(); deletePricingNode('${escAttr(n.id)}')" class="w-full border border-red-300 dark:border-red-900 text-red-600 dark:text-red-400 py-2 rounded-xl font-bold">حذف من الأسعار</button>` : ''}
     </div>`);
 }
 
 function saveEditedPricingNode(nid) {
   const n = (appData.pricingNodes || []).find(x => x.id === nid);
   if (!n) return;
+  const isSystemRoot = ['pr_general', 'pr_custom', 'pr_ready'].includes(n.id);
   const name = trimOf('epnName');
   if (!name) return showToast('اكتب الاسم أولاً');
   n.name = name;
@@ -379,10 +412,12 @@ function saveEditedPricingNode(nid) {
   n.desc = trimOf('epnDesc');
 
   const parentEl = document.getElementById('epnParentId');
-  if (parentEl && n.parentId !== null) {
-    const newParent = parentEl.value;
+  if (parentEl && !isSystemRoot) {
+    const newParent = parentEl.value || null;
     const blocked = getDescendantNodeIds(appData.pricingNodes || [], nid);
-    if (newParent && !blocked.has(newParent)) {
+    if (!newParent && n.type === 'folder') {
+      n.parentId = null;
+    } else if (newParent && !blocked.has(newParent)) {
       n.parentId = newParent;
     } else if (newParent && blocked.has(newParent)) {
       return showToast('لا يمكن نقل المجلد داخل نفسه أو مجلد فرعي منه');
@@ -405,6 +440,8 @@ let _lastGenCalcSummary = null;
 function openGeneralCalc(nodeId) {
   const node = appData.pricingNodes.find(n => n.id === nodeId);
   if (!node) return;
+  _activePricingDetailMode = 'general';
+  _activePricingDetailId = nodeId;
   document.getElementById('pricingBrowseView').classList.add('hidden');
   const page = document.getElementById('pricingPageView');
   page.classList.remove('hidden');
@@ -533,10 +570,11 @@ function openGeneralCalc(nodeId) {
     onChange: () => runGeneralCalc(cid, node.name)
   });
 
+  const backLbl = typeof getCurrentReturnBackLabel === 'function' ? getCurrentReturnBackLabel('رجوع') : 'رجوع';
   page.innerHTML = `
     <div class="flex items-center justify-between gap-2">
-      <button onclick="closePricingPage(); renderPricingGrid();" class="text-xs font-bold text-zinc-600 dark:text-zinc-300 hover:text-red-600 flex items-center gap-1 bg-white dark:bg-zinc-900 px-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800">
-        <i data-lucide="arrow-right" class="w-4 h-4"></i> رجوع
+      <button onclick="goBackOrFallback(() => { closePricingPage(); renderPricingGrid(); })" class="text-xs font-bold text-zinc-600 dark:text-zinc-300 hover:text-red-600 flex items-center gap-1 bg-white dark:bg-zinc-900 px-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800">
+        <i data-lucide="arrow-right" class="w-4 h-4"></i> ${escHtml(backLbl)}
       </button>
       <button onclick="shareGeneralQuote()" class="bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5">
         <i data-lucide="share-2" class="w-3.5 h-3.5"></i> مشاركة العرض
@@ -707,6 +745,7 @@ function jumpToProductPricing(productId) {
   if (!prod) return;
   const linked = appData.pricingNodes.filter(n => n.type === 'custom_item' && n.linkedProductId === productId);
   if (linked.length === 1) {
+    if (typeof pushNavReturnContext === 'function') pushNavReturnContext('رجوع للمنتج');
     openTab('calculator');
     openCustomBuilder(linked[0].id);
     return;
@@ -715,7 +754,7 @@ function jumpToProductPricing(productId) {
     openModal(`صفحات التسعير المرتبطة بـ: ${prod.name}`, `
       <div class="space-y-2 text-xs">
         ${linked.map(l => `
-          <button onclick="closeModal(); openTab('calculator'); openCustomBuilder('${escAttr(l.id)}')" class="w-full text-right p-3 rounded-xl bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 font-bold flex items-center justify-between hover:border-red-500">
+          <button onclick="closeModal(); if(typeof pushNavReturnContext==='function') pushNavReturnContext('رجوع للمنتج'); openTab('calculator'); openCustomBuilder('${escAttr(l.id)}')" class="w-full text-right p-3 rounded-xl bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 font-bold flex items-center justify-between hover:border-red-500">
             <span>${escHtml(l.emoji || '📝')} ${escHtml(l.name)}</span>
             <i data-lucide="chevron-left" class="w-4 h-4 text-zinc-400"></i>
           </button>`).join('')}
@@ -742,6 +781,7 @@ function createLinkedCustomSheet(productId) {
   };
   appData.pricingNodes.push(newNode);
   saveData('pricingNodes');
+  if (typeof pushNavReturnContext === 'function') pushNavReturnContext('رجوع للمنتج');
   openTab('calculator');
   openCustomBuilder(newNode.id);
   showToast('تم إنشاء صفحة تسعير مرتبطة بالمنتج');
@@ -751,6 +791,8 @@ function openCustomBuilder(nodeId) {
   const node = appData.pricingNodes.find(n => n.id === nodeId);
   if (!node) return;
   activeCustomNodeId = nodeId;
+  _activePricingDetailMode = 'custom';
+  _activePricingDetailId = nodeId;
   if (!node.config) node.config = { areaLabel: '', areaM2: 0, margin: 50, lines: [] };
   if (!Array.isArray(node.config.lines)) node.config.lines = [];
 
@@ -768,7 +810,7 @@ function openCustomBuilder(nodeId) {
 
   const matPickOptions = [];
   (appData.materialGroups || []).forEach(g => {
-    const grpLabel = `${g.emoji ? g.emoji + ' ' : ''}${g.name}`;
+    const grpLabel = (typeof getMaterialGroupPathText === 'function' ? getMaterialGroupPathText(g.id) : '') || `${g.emoji ? g.emoji + ' ' : ''}${g.name}`;
     (g.items || []).forEach(i => {
       matPickOptions.push({
         value: i.id,
@@ -791,10 +833,11 @@ function openCustomBuilder(nodeId) {
   });
 
   const c = node.config;
+  const customBackLbl = typeof getCurrentReturnBackLabel === 'function' ? getCurrentReturnBackLabel('رجوع') : 'رجوع';
   page.innerHTML = `
     <div class="flex items-center justify-between gap-2 flex-wrap">
-      <button onclick="closePricingPage(); renderPricingGrid();" class="text-xs font-bold text-zinc-600 dark:text-zinc-300 hover:text-red-600 flex items-center gap-1 bg-white dark:bg-zinc-900 px-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800">
-        <i data-lucide="arrow-right" class="w-4 h-4"></i> رجوع
+      <button onclick="goBackOrFallback(() => { closePricingPage(); renderPricingGrid(); })" class="text-xs font-bold text-zinc-600 dark:text-zinc-300 hover:text-red-600 flex items-center gap-1 bg-white dark:bg-zinc-900 px-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800">
+        <i data-lucide="arrow-right" class="w-4 h-4"></i> ${escHtml(customBackLbl)}
       </button>
       <div class="flex items-center gap-1.5">
         <button onclick="syncSheetMaterialPrices()" title="تحديث أسعار البنود من قاعدة الماتيريالز" class="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200 px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1">
@@ -1269,13 +1312,15 @@ async function downloadOriginalExcel(nodeId) {
   const node = appData.pricingNodes.find(n => n.id === nodeId);
   if (!node) return;
   const native = getNativePlugin();
+  const mime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  const safeOutName = (node.fileName || (node.name + '.xlsx')).replace(/[^\w.\-\u0600-\u06FF]/g, '_');
 
   if (native && node.rawFilePath) {
     try {
       await native.shareExternalFile({
         relPath: node.rawFilePath,
         title: node.fileName || node.name,
-        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        mimeType: mime
       });
       return;
     } catch (e) {}
@@ -1295,12 +1340,54 @@ async function downloadOriginalExcel(nodeId) {
     const bin = atob(node.rawBase64);
     const bytes = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    blob = new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    blob = new Blob([bytes], { type: mime });
+  }
+
+  // Fallback: rebuild downloadable .xlsx cleanly from cached/external parsed sheets (e.g. after JSON backup transfer or sample)
+  if (!blob && typeof XLSX !== 'undefined') {
+    const sheets = _loadedExcelCache.get(nodeId) || await loadExcelPayload(node);
+    if (Array.isArray(sheets) && sheets.length) {
+      const wb = XLSX.utils.book_new();
+      wb.Workbook = { Views: [{ RTL: true }] };
+      sheets.forEach((sh, idx) => {
+        const ws = XLSX.utils.aoa_to_sheet(sh.rows || []);
+        ws['!views'] = [{ rightToLeft: true }];
+        if (Array.isArray(sh.merges) && sh.merges.length) {
+          ws['!merges'] = sh.merges.map(m => ({ s: { r: m.sr, c: m.sc }, e: { r: m.er, c: m.ec } }));
+        }
+        const safeSheetName = String(sh.name || `Sheet${idx + 1}`).replace(/[\\/?*\[\]:]/g, '_').slice(0, 31);
+        XLSX.utils.book_append_sheet(wb, ws, safeSheetName || `Sheet${idx + 1}`);
+      });
+      if (native && native.saveBase64Media && native.shareExternalFile) {
+        try {
+          const b64 = XLSX.write(wb, { type: 'base64', bookType: 'xlsx' });
+          const relPath = `backups/${safeOutName}`;
+          await native.saveBase64Media({ relPath, base64: b64 });
+          await native.shareExternalFile({ relPath, title: node.name, text: node.name, mimeType: mime });
+          showToast('تم تجهيز ومشاركة ملف Excel');
+          return;
+        } catch (e) {}
+      }
+      XLSX.writeFile(wb, safeOutName);
+      showToast('تم تحميل ملف Excel');
+      return;
+    }
   }
 
   if (!blob) {
-    showToast('هذا مثال استرشادي — ارفع ملف إكسيل حقيقي لتنزيله الأصلي');
+    showToast('تعذر تجهيز ملف Excel للتصدير');
     return;
+  }
+
+  if (native && native.saveBase64Media && native.shareExternalFile && typeof blobToBase64 === 'function') {
+    try {
+      const b64 = await blobToBase64(blob);
+      const relPath = `backups/${safeOutName}`;
+      await native.saveBase64Media({ relPath, base64: b64 });
+      await native.shareExternalFile({ relPath, title: node.name, text: node.name, mimeType: mime });
+      showToast('تم تجهيز ومشاركة الملف الأصلي');
+      return;
+    } catch (e) {}
   }
 
   const dlUrl = URL.createObjectURL(blob);
@@ -1309,7 +1396,7 @@ async function downloadOriginalExcel(nodeId) {
   a.download = node.fileName || (node.name + '.xlsx');
   a.click();
   setTimeout(() => URL.revokeObjectURL(dlUrl), 10000);
-  showToast('تم تحميل الملف الأصلي بمعادلاته');
+  showToast('تم تحميل الملف الأصلي');
 }
 
 function setXlZoom(delta) {
@@ -1336,6 +1423,8 @@ async function openExcelViewer(nodeId, sheetIdx = 0) {
   if (!node) return;
   activeExcelNodeId = nodeId;
   activeExcelSheetIdx = sheetIdx;
+  _activePricingDetailMode = 'excel';
+  _activePricingDetailId = nodeId;
   _xlPage = 0;
 
   document.getElementById('pricingBrowseView').classList.add('hidden');
@@ -1349,9 +1438,10 @@ async function openExcelViewer(nodeId, sheetIdx = 0) {
     sheets = await loadExcelPayload(node);
     if (sheets && sheets.length) _loadedExcelCache.set(nodeId, sheets);
   }
+  const backLbl = typeof getCurrentReturnBackLabel === 'function' ? getCurrentReturnBackLabel('رجوع') : 'رجوع';
   if (!sheets || !sheets.length) {
     page.innerHTML = `
-      <button onclick="closePricingPage(); renderPricingGrid();" class="text-xs font-bold bg-white dark:bg-zinc-900 px-3 py-1.5 rounded-xl border">رجوع</button>
+      <button onclick="goBackOrFallback(() => { closePricingPage(); renderPricingGrid(); })" class="text-xs font-bold bg-white dark:bg-zinc-900 px-3 py-1.5 rounded-xl border">${escHtml(backLbl)}</button>
       <div class="bg-white dark:bg-zinc-900 rounded-2xl p-8 text-center text-xs text-zinc-500">تعذر تحميل بيانات الشيت</div>`;
     return;
   }
@@ -1362,8 +1452,8 @@ async function openExcelViewer(nodeId, sheetIdx = 0) {
 
   page.innerHTML = `
     <div class="flex items-center justify-between gap-2">
-      <button onclick="closePricingPage(); renderPricingGrid();" class="text-xs font-bold text-zinc-600 dark:text-zinc-300 hover:text-red-600 flex items-center gap-1 bg-white dark:bg-zinc-900 px-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800">
-        <i data-lucide="arrow-right" class="w-4 h-4"></i> رجوع
+      <button onclick="goBackOrFallback(() => { closePricingPage(); renderPricingGrid(); })" class="text-xs font-bold text-zinc-600 dark:text-zinc-300 hover:text-red-600 flex items-center gap-1 bg-white dark:bg-zinc-900 px-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800">
+        <i data-lucide="arrow-right" class="w-4 h-4"></i> ${escHtml(backLbl)}
       </button>
       <div class="flex items-center gap-1.5">
         <div class="flex items-center bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl overflow-hidden text-xs">

@@ -62,7 +62,7 @@ public class LocalMediaServer {
 
     public synchronized void start() throws IOException {
         if (running && serverSocket != null && !serverSocket.isClosed()) return;
-        serverSocket = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"));
+        serverSocket = new ServerSocket(0, 128, InetAddress.getByName("127.0.0.1"));
         port = serverSocket.getLocalPort();
         running = true;
         acceptThread = new Thread(() -> {

@@ -24,12 +24,13 @@ const STATUS_COLOR_CLASSES = {
   zinc: 'bg-zinc-200 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 border-zinc-300 dark:border-zinc-700'
 };
 
-function getStatusObj(statusId) {
+function getStatusObj(statusId, statusMap = null) {
+  if (statusMap) return statusMap.get(statusId) || { id: 'none', name: 'بدون حالة', color: 'zinc' };
   return (appData.clientStatuses || []).find(st => st.id === statusId) || { id: 'none', name: 'بدون حالة', color: 'zinc' };
 }
 
-function statusBadgeHtml(statusId) {
-  const st = getStatusObj(statusId);
+function statusBadgeHtml(statusId, statusMap = null) {
+  const st = getStatusObj(statusId, statusMap);
   const cls = STATUS_COLOR_CLASSES[st.color] || STATUS_COLOR_CLASSES.zinc;
   return `<span class="text-[10px] font-bold px-2 py-0.5 rounded-full border ${cls}">${escHtml(st.name)}</span>`;
 }
@@ -96,6 +97,7 @@ function renderClients() {
 
   const visible = list.slice(0, _clientsLimit);
   const rem = list.length - visible.length;
+  const statusMap = new Map((appData.clientStatuses || []).map(st => [st.id, st]));
 
   let html = visible.map(c => {
     let lastLog = null;
@@ -110,7 +112,7 @@ function renderClients() {
             <div class="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">${escHtml(c.phone || 'بدون رقم')} • ${escHtml(c.area || 'غير محدد')}</div>
           </div>
           <div class="flex flex-col items-end gap-1 shrink-0">
-            ${statusBadgeHtml(c.statusId)}
+            ${statusBadgeHtml(c.statusId, statusMap)}
             ${c.agreedPrice ? `<span class="text-[11px] font-extrabold text-red-600 dark:text-red-400">${escHtml(c.agreedPrice)}</span>` : ''}
           </div>
         </div>
@@ -125,6 +127,7 @@ function renderClients() {
   const listEl = document.getElementById('clientsList');
   listEl.innerHTML = html;
   renderLucide(listEl);
+  if (typeof updateHeaderCalendarBadge === 'function') updateHeaderCalendarBadge();
 }
 
 function openClient(id) {
@@ -151,13 +154,22 @@ async function hydrateClientAudioElements(rootEl) {
 function renderClientDetail(id) {
   const c = appData.clients.find(x => x.id === id);
   if (!c) { activeClientId = null; return renderClients(); }
+  if (typeof ensureDraftRemindersForClient === 'function') ensureDraftRemindersForClient(id);
   document.getElementById('clientsBrowseView').classList.add('hidden');
   const el = document.getElementById('clientDetail');
   el.classList.remove('hidden');
 
-  const statusOpts = (appData.clientStatuses || []).map(st =>
-    `<option value="${escAttr(st.id)}" ${c.statusId === st.id ? 'selected' : ''}>${escHtml(st.name)}</option>`
-  ).join('');
+  const statusSelectHtml = renderCustomSelect({
+    id: 'clientDetailStatus',
+    value: c.statusId,
+    compact: true,
+    showColorPill: true,
+    title: 'تغيير حالة (تاج) العميل',
+    options: (appData.clientStatuses || []).map(st => ({ value: st.id, label: st.name, color: st.color })),
+    onChange: (val) => changeClientStatus(c.id, val)
+  });
+  const linkedProdNode = (c.productId && typeof getCatalogNodeById === 'function') ? getCatalogNodeById(c.productId) : null;
+  const linkedProdPath = linkedProdNode && typeof getCatalogPathText === 'function' ? getCatalogPathText(linkedProdNode.id) : '';
 
   const sortedLogs = [...(c.logs || [])].sort((a, b) => {
     if (!!a.starred !== !!b.starred) return a.starred ? -1 : 1;
@@ -187,14 +199,8 @@ function renderClientDetail(id) {
             <i data-lucide="maximize-2" class="w-4 h-4 text-zinc-400 shrink-0"></i>
           </div>`;
       } else {
-        const inlineSrc = l.media.thumbUrl || l.media.dataUrl || '';
-        const metaEnc = (!inlineSrc && (l.media.thumbPath || l.media.thumbBlobKey || l.media.filePath || l.media.blobKey))
-          ? encodeURIComponent(JSON.stringify({
-              kind: 'image', filePath: l.media.filePath || '', thumbPath: l.media.thumbPath || '',
-              blobKey: l.media.blobKey || '', thumbBlobKey: l.media.thumbBlobKey || ''
-            }))
-          : '';
-        mediaBlock = `<img onclick="openLightbox('${escAttr(c.id)}', ${mediaIdx}, 'client')" ${inlineSrc ? `src="${escAttr(inlineSrc)}"` : ''} ${metaEnc ? `data-media-json="${metaEnc}"` : ''} loading="lazy" class="w-full max-h-56 object-cover rounded-xl border border-zinc-200 dark:border-zinc-700 cursor-pointer mt-1.5 ${inlineSrc ? '' : 'opacity-0'} transition-opacity" />`;
+        const imgTag = buildMediaThumbImgTag(l.media, 'w-full max-h-56 object-cover rounded-xl border border-zinc-200 dark:border-zinc-700 cursor-pointer mt-1.5 transition-opacity');
+        mediaBlock = `<div onclick="openLightbox('${escAttr(c.id)}', ${mediaIdx}, 'client')">${imgTag}</div>`;
       }
     }
 
@@ -218,14 +224,17 @@ function renderClientDetail(id) {
     }
 
     return `
-      <div class="bg-white dark:bg-zinc-900 p-3.5 rounded-2xl border ${l.starred ? 'border-amber-400 ring-1 ring-amber-400/40' : 'border-zinc-200 dark:border-zinc-800'} shadow-sm space-y-1.5">
+      <div id="clientLog_${escAttr(l.id)}" class="bg-white dark:bg-zinc-900 p-3.5 rounded-2xl border ${l.starred ? 'border-amber-400 ring-1 ring-amber-400/40' : 'border-zinc-200 dark:border-zinc-800'} shadow-sm space-y-1.5 transition">
         <div class="flex items-center justify-between gap-2">
           <div class="flex items-center gap-1.5">
             <span class="text-[11px] font-extrabold text-red-600 dark:text-red-400">${escHtml(l.date)}</span>
             ${l.starred ? '<span class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300">مثبت</span>' : ''}
           </div>
           <div class="flex items-center gap-1">
-            <button onclick="openEditClientLogModal('${escAttr(c.id)}', '${escAttr(l.id)}')" title="تعديل النص" class="p-1 text-zinc-400 hover:text-zinc-900 dark:hover:text-white">
+            <button onclick="openReminderModal({ mode: 'log', clientId: '${escAttr(c.id)}', logId: '${escAttr(l.id)}' })" title="إضافة منبه / ربط بكالندر" class="p-1 text-zinc-400 hover:text-amber-600">
+              <i data-lucide="bell" class="w-3.5 h-3.5"></i>
+            </button>
+            <button onclick="openEditClientLogModal('${escAttr(c.id)}', '${escAttr(l.id)}')" title="تعديل الملاحظة والمنبهات" class="p-1 text-zinc-400 hover:text-zinc-900 dark:hover:text-white">
               <i data-lucide="pencil" class="w-3.5 h-3.5"></i>
             </button>
             <button onclick="toggleClientLogStar('${escAttr(c.id)}', '${escAttr(l.id)}')" title="تثبيت الملاحظة في الأعلى" class="p-1 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800">
@@ -240,6 +249,7 @@ function renderClientDetail(id) {
         ${audioBlock}
         ${mediaBlock}
         ${fileBlock}
+        ${typeof renderLogRemindersHtml === 'function' ? renderLogRemindersHtml(c.id, l) : ''}
       </div>`;
   }).join('') || '<div class="text-center text-xs text-zinc-400 py-8 bg-white dark:bg-zinc-900 rounded-2xl border border-dashed border-zinc-300 dark:border-zinc-700">لا توجد متابعات مسجلة لهذا العميل بعد</div>';
 
@@ -264,7 +274,7 @@ function renderClientDetail(id) {
         <h2 class="text-base font-extrabold font-display truncate">${escHtml(c.name)}</h2>
         <div class="text-xs text-zinc-500 dark:text-zinc-400">${escHtml(c.phone || 'بدون رقم')} • ${escHtml(c.area || 'غير محدد')}</div>
         <div class="flex flex-wrap items-center gap-2 pt-0.5">
-          <select onchange="changeClientStatus('${escAttr(c.id)}', this.value)" class="p-1.5 text-xs font-bold bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl">${statusOpts}</select>
+          ${statusSelectHtml}
           ${c.agreedPrice ? `<span class="text-xs font-extrabold text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/50 px-2.5 py-1 rounded-xl border border-red-200 dark:border-red-900">الاتفاق: ${escHtml(c.agreedPrice)}</span>` : ''}
         </div>
       </div>
@@ -275,8 +285,9 @@ function renderClientDetail(id) {
 
     <div class="bg-white dark:bg-zinc-900 rounded-2xl p-3 border border-zinc-200 dark:border-zinc-800 shadow-sm grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
       <div class="bg-zinc-50 dark:bg-zinc-800/70 p-2 rounded-xl">
-        <div class="text-[10px] text-zinc-400">الموديل</div>
-        <div class="font-bold truncate mt-0.5">${escHtml(c.model || '—')}</div>
+        <div class="text-[10px] text-zinc-400">الموديل / المنتج</div>
+        <div class="font-bold truncate mt-0.5">${escHtml(c.model || (linkedProdNode ? linkedProdNode.name : '—'))}</div>
+        ${linkedProdNode ? `<button type="button" onclick="openTab('products'); openProductDetail('${escAttr(linkedProdNode.id)}');" class="text-[10px] text-red-600 dark:text-red-400 font-bold truncate max-w-full block mt-0.5 hover:underline">${escHtml(linkedProdPath)}</button>` : ''}
       </div>
       <div class="bg-zinc-50 dark:bg-zinc-800/70 p-2 rounded-xl">
         <div class="text-[10px] text-zinc-400">المساحة</div>
@@ -319,6 +330,12 @@ function renderClientDetail(id) {
 
     <div class="bg-white dark:bg-zinc-900 p-3.5 rounded-2xl border border-zinc-200 dark:border-zinc-800 shadow-sm space-y-2.5">
       <textarea id="logText" rows="2" placeholder="اكتب تفاصيل الاتفاق أو المتابعة مع العميل..." class="w-full p-2.5 text-xs bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl"></textarea>
+      <div id="draftRemindersStrip" class="hidden"></div>
+      <button type="button" onclick="openDraftReminderModal()" class="w-full py-2 px-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/80 text-amber-800 dark:text-amber-300 text-xs font-extrabold flex items-center justify-center gap-1.5 hover:border-amber-400 transition">
+        <i data-lucide="calendar" class="w-3.5 h-3.5 text-red-600"></i>
+        <span>ربط بكالندر وضبط منبه لهذه الملاحظة</span>
+        <span id="draftRemCountBadge" class="hidden px-1.5 py-0.5 rounded-full bg-red-600 text-white text-[10px] font-extrabold">0</span>
+      </button>
       <div class="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
         <button onclick="addClientTextLog('${escAttr(c.id)}')" class="col-span-2 sm:col-span-1 bg-red-600 hover:bg-red-700 text-white py-2 px-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-1">
           <i data-lucide="send" class="w-3.5 h-3.5"></i> حفظ
@@ -346,6 +363,7 @@ function renderClientDetail(id) {
   renderLucide(el);
   hydrateAllVisibleThumbs(el);
   hydrateClientAudioElements(el);
+  if (typeof renderDraftRemindersUI === 'function') renderDraftRemindersUI();
 }
 
 function openLinkClientPricingModal(cid) {
@@ -353,8 +371,7 @@ function openLinkClientPricingModal(cid) {
   if (!c) return;
   const customSheets = appData.pricingNodes.filter(n => n.type === 'custom_item');
   const linkedSet = new Set(c.pricingIds || []);
-  document.getElementById('modalTitle').textContent = `ربط عروض أسعار لـ: ${c.name}`;
-  document.getElementById('modalBody').innerHTML = `
+  openModal(`ربط عروض أسعار لـ: ${c.name}`, `
     <div class="space-y-2 text-xs">
       <div class="space-y-1.5 max-h-52 overflow-y-auto">
         ${customSheets.map(sh => `
@@ -365,8 +382,7 @@ function openLinkClientPricingModal(cid) {
       </div>
       <button onclick="saveClientPricingLinks('${escAttr(cid)}')" class="w-full bg-red-600 text-white py-2.5 rounded-xl font-bold">حفظ الربط</button>
       <button onclick="createPricingForClient('${escAttr(cid)}')" class="w-full bg-zinc-900 dark:bg-zinc-700 text-white py-2.5 rounded-xl font-bold">+ إنشاء عرض سعر مخصص جديد لهذا العميل</button>
-    </div>`;
-  document.getElementById('modal').classList.remove('hidden');
+    </div>`);
 }
 
 function saveClientPricingLinks(cid) {
@@ -374,14 +390,14 @@ function saveClientPricingLinks(cid) {
   if (!c) return;
   c.pricingIds = [...document.querySelectorAll('input[name="cliPrLink"]:checked')].map(el => el.value);
   c.updatedAt = Date.now();
-  saveData(); closeModal(); renderClientDetail(cid); showToast('تم تحديث عروض الأسعار المرتبطة');
+  saveData('clients'); closeModal(); renderClientDetail(cid); showToast('تم تحديث عروض الأسعار المرتبطة');
 }
 
 function unlinkClientPricing(cid, pid) {
   const c = appData.clients.find(x => x.id === cid);
   if (!c) return;
   c.pricingIds = (c.pricingIds || []).filter(x => x !== pid);
-  saveData(); renderClientDetail(cid); showToast('تم فك الربط');
+  saveData('clients'); renderClientDetail(cid); showToast('تم فك الربط');
 }
 
 function createPricingForClient(cid) {
@@ -390,14 +406,14 @@ function createPricingForClient(cid) {
   const newNode = {
     id: uid('pc'), parentId: 'pr_custom', rootType: 'custom',
     name: `عرض سعر: ${c.name}`, emoji: '📝', type: 'custom_item', starred: false, createdAt: Date.now(),
-    linkedProductId: null,
+    linkedProductId: c.productId || null,
     config: { areaLabel: c.projectArea || '', areaM2: parseFloat(toAsciiDigits(c.projectArea)) || 0, margin: 50, lines: [] }
   };
   appData.pricingNodes.push(newNode);
   c.pricingIds = c.pricingIds || [];
   c.pricingIds.push(newNode.id);
   c.updatedAt = Date.now();
-  saveData(); closeModal();
+  saveData(['clients', 'pricingNodes']); closeModal();
   openTab('calculator');
   openCustomBuilder(newNode.id);
   showToast('تم إنشاء عرض سعر مرتبط بالعميل');
@@ -408,14 +424,12 @@ function convertClientToPortfolio(cid) {
   if (!c) return;
   const existing = appData.portfolio.find(w => w.clientId === cid);
   if (existing) {
-    document.getElementById('modalTitle').textContent = 'يوجد مشروع مسجل لهذا العميل';
-    document.getElementById('modalBody').innerHTML = `
+    openModal('يوجد مشروع مسجل لهذا العميل', `
       <div class="space-y-2.5 text-xs">
         <p class="text-zinc-600 dark:text-zinc-300">العميل مرتبط بالفعل بمشروع «${escHtml(existing.title)}».</p>
         <button onclick="closeModal(); openPortfolioFromAnywhere('${escAttr(existing.id)}')" class="w-full py-2.5 rounded-xl bg-emerald-600 text-white font-bold">فتح المشروع الحالي</button>
         <button onclick="closeModal(); createPortfolioFromClientConfirmed('${escAttr(cid)}')" class="w-full py-2.5 rounded-xl bg-zinc-900 dark:bg-zinc-700 text-white font-bold">+ إنشاء مشروع منفذ إضافي للعميل</button>
-      </div>`;
-    document.getElementById('modal').classList.remove('hidden');
+      </div>`);
     return;
   }
   createPortfolioFromClientConfirmed(cid);
@@ -430,13 +444,13 @@ function createPortfolioFromClientConfirmed(cid) {
     title: c.model ? `${c.model}${c.projectArea ? ' — ' + c.projectArea : ''}`.trim() : `مشروع ${c.name}`,
     client: c.name, area: c.area || '', address: c.area || '',
     model: c.model || '', projectArea: c.projectArea || '',
-    date: new Date().toISOString().slice(0, 10),
+    date: typeof localDateStr === 'function' ? localDateStr() : new Date().toISOString().slice(0, 10),
     price: c.agreedPrice || '', mapsUrl: '', notes: '',
-    productId: null, clientId: c.id, pricingId: (c.pricingIds && c.pricingIds[0]) ? c.pricingIds[0] : null,
+    productId: c.productId || null, clientId: c.id, pricingId: (c.pricingIds && c.pricingIds[0]) ? c.pricingIds[0] : null,
     media: clientMedia
   };
   appData.portfolio.unshift(newW);
-  saveData();
+  saveData('portfolio');
   openPortfolioFromAnywhere(newW.id);
   showToast('تم تسليم المشروع لسابقة الأعمال بنجاح');
 }
@@ -446,7 +460,7 @@ function changeClientStatus(cid, newStatusId) {
   if (!c) return;
   c.statusId = newStatusId;
   c.updatedAt = Date.now();
-  saveData(); showToast('تم تحديث حالة العميل');
+  saveData('clients'); showToast('تم تحديث حالة العميل');
 }
 
 function toggleClientLogStar(cid, lid) {
@@ -454,21 +468,55 @@ function toggleClientLogStar(cid, lid) {
   const l = c ? c.logs.find(x => x.id === lid) : null;
   if (!l) return;
   l.starred = !l.starred;
-  saveData(); renderClientDetail(cid);
+  saveData('clients'); renderClientDetail(cid);
   showToast(l.starred ? 'تم تثبيت الملاحظة في الأعلى' : 'تم إلغاء التثبيت');
+}
+
+function renderEditLogRemindersSection(cid, l) {
+  const rems = Array.isArray(l.reminders) ? l.reminders : [];
+  return `
+    <div class="border-t border-zinc-200 dark:border-zinc-700 pt-2.5 space-y-2">
+      <div class="flex items-center justify-between gap-2">
+        <span class="font-extrabold text-[11px] text-zinc-600 dark:text-zinc-300 flex items-center gap-1">
+          <i data-lucide="calendar" class="w-3.5 h-3.5 text-red-600"></i>
+          منبهات الكالندر (${rems.length})
+        </span>
+        <button type="button" onclick="openReminderModal({ mode: 'log', clientId: '${escAttr(cid)}', logId: '${escAttr(l.id)}' })"
+          class="px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 font-extrabold text-[11px]">
+          + إضافة منبه
+        </button>
+      </div>
+      ${rems.length ? rems.map(r => `
+        <div class="flex items-center justify-between gap-2 p-2 rounded-xl bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-[11px]">
+          <div class="min-w-0 flex-1 ${r.done ? 'line-through opacity-60' : ''}">
+            <div class="font-bold">📅 ${escHtml(r.date)} • <span class="text-red-600 dark:text-red-400">⏰ ${escHtml(typeof formatTime12hAr === 'function' ? formatTime12hAr(r.time) : r.time)}</span></div>
+            ${r.desc ? `<div class="text-[10px] text-zinc-500 truncate">${escHtml(r.desc)}</div>` : ''}
+          </div>
+          <div class="flex items-center gap-1 shrink-0">
+            <button type="button" onclick="toggleReminderDone('${escAttr(cid)}', '${escAttr(l.id)}', '${escAttr(r.id)}')" class="p-1 text-zinc-500 hover:text-emerald-600">
+              <i data-lucide="${r.done ? 'check-circle' : 'circle'}" class="w-3.5 h-3.5 ${r.done ? 'text-emerald-600' : ''}"></i>
+            </button>
+            <button type="button" onclick="openReminderModal({ mode: 'log', clientId: '${escAttr(cid)}', logId: '${escAttr(l.id)}', reminderId: '${escAttr(r.id)}' })" class="p-1 text-zinc-400 hover:text-zinc-900 dark:hover:text-white">
+              <i data-lucide="pencil" class="w-3.5 h-3.5"></i>
+            </button>
+            <button type="button" onclick="deleteLogReminder('${escAttr(cid)}', '${escAttr(l.id)}', '${escAttr(r.id)}')" class="p-1 text-zinc-400 hover:text-red-600">
+              <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+            </button>
+          </div>
+        </div>`).join('') : '<div class="text-[11px] text-zinc-400">لا توجد منبهات مضبوطة لهذه الملاحظة بعد</div>'}
+    </div>`;
 }
 
 function openEditClientLogModal(cid, lid) {
   const c = appData.clients.find(x => x.id === cid);
   const l = c ? c.logs.find(x => x.id === lid) : null;
   if (!l) return;
-  document.getElementById('modalTitle').textContent = 'تعديل الملاحظة';
-  document.getElementById('modalBody').innerHTML = `
+  openModal('تعديل الملاحظة والمنبهات', `
     <div class="space-y-3 text-xs">
       <textarea id="editLogTxt" rows="4" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl">${escHtml(l.text || '')}</textarea>
+      <div id="editLogRemindersList">${renderEditLogRemindersSection(cid, l)}</div>
       <button onclick="saveEditedClientLog('${escAttr(cid)}', '${escAttr(lid)}')" class="w-full bg-red-600 text-white py-2.5 rounded-xl font-bold">حفظ التعديل</button>
-    </div>`;
-  document.getElementById('modal').classList.remove('hidden');
+    </div>`);
 }
 
 function saveEditedClientLog(cid, lid) {
@@ -477,7 +525,7 @@ function saveEditedClientLog(cid, lid) {
   if (!l) return;
   l.text = document.getElementById('editLogTxt').value.trim();
   c.updatedAt = Date.now();
-  saveData(); closeModal(); renderClientDetail(cid); showToast('تم تعديل الملاحظة');
+  saveData('clients'); closeModal(); renderClientDetail(cid); showToast('تم تعديل الملاحظة');
 }
 
 function deleteClientLog(cid, lid) {
@@ -491,52 +539,59 @@ function deleteClientLog(cid, lid) {
       if (target.file) await deleteMediaBinaryFiles(target.file);
     }
     c.logs = c.logs.filter(x => x.id !== lid);
-    saveData(); renderClientDetail(cid); showToast('تم حذف الملاحظة');
+    saveData('clients');
+    if (typeof syncAllScheduledReminders === 'function') syncAllScheduledReminders();
+    renderClientDetail(cid); showToast('تم حذف الملاحظة');
   });
 }
 
 function openManageStatusesModal() {
-  document.getElementById('modalTitle').textContent = 'إدارة حالات وقوائم العملاء';
   const rows = (appData.clientStatuses || []).map(st => `
     <div class="flex items-center justify-between p-2 rounded-xl bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700">
       ${statusBadgeHtml(st.id)}
       <button onclick="deleteClientStatus('${escAttr(st.id)}')" class="text-zinc-400 hover:text-red-600 p-1"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
     </div>`).join('');
 
-  document.getElementById('modalBody').innerHTML = `
+  const colorSelectHtml = renderCustomSelect({
+    id: 'newStColor',
+    value: 'red',
+    title: 'اختر لون الحالة',
+    showColorPill: true,
+    options: [
+      { value: 'red', label: 'أحمر', color: 'red' },
+      { value: 'amber', label: 'برتقالي', color: 'amber' },
+      { value: 'emerald', label: 'أخضر', color: 'emerald' },
+      { value: 'blue', label: 'أزرق', color: 'blue' },
+      { value: 'purple', label: 'بنفسجي', color: 'purple' },
+      { value: 'zinc', label: 'رمادي', color: 'zinc' }
+    ]
+  });
+
+  openModal('إدارة حالات وقوائم العملاء', `
     <div class="space-y-3 text-xs">
       <div class="space-y-1.5 max-h-48 overflow-y-auto">${rows}</div>
       <div class="border-t border-zinc-200 dark:border-zinc-700 pt-2.5 space-y-2">
         <div class="font-bold">إضافة حالة جديدة:</div>
         <div class="grid grid-cols-3 gap-2">
           <input id="newStName" placeholder="مثلاً: عميل VIP" class="col-span-2 p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
-          <select id="newStColor" class="col-span-1 p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl font-bold">
-            <option value="red">أحمر</option>
-            <option value="amber">برتقالي</option>
-            <option value="emerald">أخضر</option>
-            <option value="blue">أزرق</option>
-            <option value="purple">بنفسجي</option>
-            <option value="zinc">رمادي</option>
-          </select>
+          <div class="col-span-1">${colorSelectHtml}</div>
         </div>
         <button onclick="addClientStatus()" class="w-full bg-red-600 text-white py-2.5 rounded-xl font-bold">+ إضافة الحالة</button>
       </div>
-    </div>`;
-  document.getElementById('modal').classList.remove('hidden');
-  renderLucide(document.getElementById('modalBody'));
+    </div>`);
 }
 
 function addClientStatus() {
   const name = document.getElementById('newStName').value.trim();
   if (!name) return showToast('اكتب اسم الحالة أولاً');
   appData.clientStatuses.push({ id: uid('st'), name, color: document.getElementById('newStColor').value });
-  saveData(); openManageStatusesModal(); renderClients(); showToast('تمت إضافة الحالة');
+  saveData('clientStatuses'); openManageStatusesModal(); renderClients(); showToast('تمت إضافة الحالة');
 }
 
 function deleteClientStatus(stId) {
   appData.clientStatuses = appData.clientStatuses.filter(s => s.id !== stId);
   if (activeClientStatusFilter === stId) activeClientStatusFilter = 'all';
-  saveData(); openManageStatusesModal(); renderClients(); showToast('تم حذف الحالة');
+  saveData('clientStatuses'); openManageStatusesModal(); renderClients(); showToast('تم حذف الحالة');
 }
 
 function openClientCaptureModal(cid, kind) {
@@ -544,18 +599,37 @@ function openClientCaptureModal(cid, kind) {
 }
 
 function openAddClientModal() {
-  const statusOpts = (appData.clientStatuses || []).map(st => `<option value="${escAttr(st.id)}">${escHtml(st.name)}</option>`).join('');
-  document.getElementById('modalTitle').textContent = 'إضافة عميل جديد';
-  document.getElementById('modalBody').innerHTML = `
+  const statusSelectHtml = renderCustomSelect({
+    id: 'cStatus',
+    value: (appData.clientStatuses && appData.clientStatuses[0]) ? appData.clientStatuses[0].id : '',
+    title: 'اختر حالة العميل',
+    showColorPill: true,
+    options: (appData.clientStatuses || []).map(st => ({ value: st.id, label: st.name, color: st.color }))
+  });
+  const productPickerHtml = renderCatalogPickerField({
+    id: 'cProductId',
+    value: '',
+    title: 'اختيار نوع المنتج من الكتالوج',
+    placeholder: 'اختر نوع المنتج من الكتالوج (مجلد بمجلد)...',
+    onChange: (pid, node) => {
+      const mEl = document.getElementById('cModel');
+      if (mEl && node) mEl.value = node.name;
+    }
+  });
+  openModal('إضافة عميل جديد', `
     <div class="space-y-2.5 text-xs">
       <input id="cName" placeholder="اسم العميل / المكان" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
       <input id="cPhone" type="tel" placeholder="رقم الهاتف" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
       <div class="grid grid-cols-2 gap-2">
         <input id="cArea" placeholder="المنطقة / العنوان" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
-        <select id="cStatus" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl font-bold">${statusOpts}</select>
+        <div>${statusSelectHtml}</div>
+      </div>
+      <div>
+        <label class="block text-[11px] font-bold text-zinc-500 mb-1">تحديد نوع المنتج من الكتالوج</label>
+        ${productPickerHtml}
       </div>
       <div class="grid grid-cols-2 gap-2">
-        <input id="cModel" placeholder="الموديل (مثلاً: لافيدا متحرك)" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
+        <input id="cModel" placeholder="تفاصيل الموديل (تُملأ تلقائياً أو يدوياً)" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
         <input id="cProjArea" placeholder="المساحة (مثلاً: 36 م²)" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
       </div>
       <div class="grid grid-cols-2 gap-2">
@@ -564,19 +638,22 @@ function openAddClientModal() {
       </div>
       <input id="cPrice" placeholder="الإجمالي المتفق عليه (اختياري)" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
       <button onclick="saveNewClient()" class="w-full bg-red-600 text-white py-2.5 rounded-xl font-bold">حفظ العميل</button>
-    </div>`;
-  document.getElementById('modal').classList.remove('hidden');
+    </div>`);
 }
 
 function saveNewClient() {
   const name = document.getElementById('cName').value.trim();
   if (!name) return showToast('اكتب اسم العميل أولاً');
+  const productId = (document.getElementById('cProductId') ? document.getElementById('cProductId').value : '') || null;
+  const prodNode = productId && typeof getCatalogNodeById === 'function' ? getCatalogNodeById(productId) : null;
+  const modelTxt = document.getElementById('cModel').value.trim() || (prodNode ? prodNode.name : '');
   appData.clients.unshift({
     id: uid('c'), name,
     phone: document.getElementById('cPhone').value.trim(),
     area: document.getElementById('cArea').value.trim(),
     statusId: document.getElementById('cStatus').value,
-    model: document.getElementById('cModel').value.trim(),
+    productId,
+    model: modelTxt,
     projectArea: document.getElementById('cProjArea').value.trim(),
     pricePerM2: document.getElementById('cRate').value.trim(),
     discount: document.getElementById('cDiscount').value.trim(),
@@ -585,24 +662,43 @@ function saveNewClient() {
     updatedAt: Date.now(),
     logs: []
   });
-  saveData(); closeModal(); renderClients(); showToast('تمت إضافة العميل');
+  saveData('clients'); closeModal(); renderClients(); showToast('تمت إضافة العميل');
 }
 
 function openClientSettingsModal(cid) {
   const c = appData.clients.find(x => x.id === cid);
   if (!c) return;
-  const statusOpts = (appData.clientStatuses || []).map(st => `<option value="${escAttr(st.id)}" ${c.statusId === st.id ? 'selected' : ''}>${escHtml(st.name)}</option>`).join('');
-  document.getElementById('modalTitle').textContent = `إعدادات: ${c.name}`;
-  document.getElementById('modalBody').innerHTML = `
+  const statusSelectHtml = renderCustomSelect({
+    id: 'ecStatus',
+    value: c.statusId,
+    title: 'اختر حالة العميل',
+    showColorPill: true,
+    options: (appData.clientStatuses || []).map(st => ({ value: st.id, label: st.name, color: st.color }))
+  });
+  const productPickerHtml = renderCatalogPickerField({
+    id: 'ecProductId',
+    value: c.productId || '',
+    title: 'تحديد نوع المنتج من الكتالوج',
+    placeholder: 'اختر نوع المنتج من الكتالوج (مجلد بمجلد)...',
+    onChange: (pid, node) => {
+      const mEl = document.getElementById('ecModel');
+      if (mEl && node) mEl.value = node.name;
+    }
+  });
+  openModal(`إعدادات: ${c.name}`, `
     <div class="space-y-2.5 text-xs">
       <input id="ecName" value="${escAttr(c.name)}" placeholder="اسم العميل" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
       <input id="ecPhone" value="${escAttr(c.phone || '')}" placeholder="رقم الهاتف" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
       <div class="grid grid-cols-2 gap-2">
         <input id="ecArea" value="${escAttr(c.area || '')}" placeholder="المنطقة" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
-        <select id="ecStatus" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl font-bold">${statusOpts}</select>
+        <div>${statusSelectHtml}</div>
+      </div>
+      <div>
+        <label class="block text-[11px] font-bold text-zinc-500 mb-1">تحديد نوع المنتج من الكتالوج</label>
+        ${productPickerHtml}
       </div>
       <div class="grid grid-cols-2 gap-2">
-        <input id="ecModel" value="${escAttr(c.model || '')}" placeholder="الموديل" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
+        <input id="ecModel" value="${escAttr(c.model || '')}" placeholder="تفاصيل الموديل" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
         <input id="ecProjArea" value="${escAttr(c.projectArea || '')}" placeholder="المساحة (مثلاً: 36 م²)" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
       </div>
       <div class="grid grid-cols-2 gap-2">
@@ -612,8 +708,7 @@ function openClientSettingsModal(cid) {
       <input id="ecPrice" value="${escAttr(c.agreedPrice || '')}" placeholder="الإجمالي المتفق عليه" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
       <button onclick="saveClientEdits('${escAttr(c.id)}')" class="w-full bg-red-600 text-white py-2.5 rounded-xl font-bold">حفظ التعديلات</button>
       <button onclick="deleteClient('${escAttr(c.id)}')" class="w-full border border-red-300 text-red-600 py-2 rounded-xl font-bold">حذف العميل</button>
-    </div>`;
-  document.getElementById('modal').classList.remove('hidden');
+    </div>`);
 }
 
 function saveClientEdits(cid) {
@@ -621,17 +716,20 @@ function saveClientEdits(cid) {
   if (!c) return;
   const nm = document.getElementById('ecName').value.trim();
   if (!nm) return showToast('اكتب اسم العميل أولاً');
+  const productId = (document.getElementById('ecProductId') ? document.getElementById('ecProductId').value : '') || null;
+  const prodNode = productId && typeof getCatalogNodeById === 'function' ? getCatalogNodeById(productId) : null;
   c.name = nm;
   c.phone = document.getElementById('ecPhone').value.trim();
   c.area = document.getElementById('ecArea').value.trim();
   c.statusId = document.getElementById('ecStatus').value;
-  c.model = document.getElementById('ecModel').value.trim();
+  c.productId = productId;
+  c.model = document.getElementById('ecModel').value.trim() || (prodNode ? prodNode.name : '');
   c.projectArea = document.getElementById('ecProjArea').value.trim();
   c.pricePerM2 = document.getElementById('ecRate').value.trim();
   c.discount = document.getElementById('ecDiscount').value.trim();
   c.agreedPrice = document.getElementById('ecPrice').value.trim();
   c.updatedAt = Date.now();
-  saveData(); closeModal(); renderClientDetail(cid); showToast('تم تحديث بيانات العميل');
+  saveData('clients'); closeModal(); renderClientDetail(cid); showToast('تم تحديث بيانات العميل');
 }
 
 function deleteClient(cid) {
@@ -646,19 +744,58 @@ function deleteClient(cid) {
     }
     appData.clients = appData.clients.filter(x => x.id !== cid);
     activeClientId = null;
-    saveData(); renderClients(); showToast('تم حذف العميل');
+    saveData('clients');
+    if (typeof syncAllScheduledReminders === 'function') syncAllScheduledReminders();
+    renderClients(); showToast('تم حذف العميل');
   });
+}
+
+function appendClientLogEntry(cid, logFields, toastMsg = 'تم حفظ الملاحظة', skipRender = false) {
+  const c = appData.clients.find(x => x.id === cid);
+  if (!c) return null;
+  const reminders = Array.isArray(logFields.reminders)
+    ? logFields.reminders
+    : (typeof consumeDraftRemindersForClient === 'function' ? consumeDraftRemindersForClient(cid) : []);
+  const dtStr = typeof localDateStr === 'function' ? localDateStr() : new Date().toISOString().slice(0, 10);
+  const entry = {
+    id: uid('l'),
+    date: dtStr,
+    createdAt: logFields.createdAt || Date.now(),
+    starred: false,
+    type: logFields.type || 'text',
+    text: logFields.text || '',
+    file: logFields.file || null,
+    audio: null,
+    audioMedia: logFields.audioMedia || null,
+    media: logFields.media || null,
+    reminders
+  };
+  c.logs = c.logs || [];
+  c.logs.push(entry);
+  c.updatedAt = Date.now();
+  saveData('clients');
+  if (reminders.length) {
+    if (typeof ensureNativeReminderPermissionIfNeeded === 'function') ensureNativeReminderPermissionIfNeeded();
+    if (typeof syncAllScheduledReminders === 'function') syncAllScheduledReminders();
+  }
+  if (!skipRender) {
+    renderClientDetail(cid);
+    if (toastMsg) showToast(toastMsg);
+  }
+  return entry;
 }
 
 function addClientTextLog(cid) {
   const inp = document.getElementById('logText');
-  const txt = inp ? inp.value.trim() : '';
-  if (!txt) return showToast('اكتب نص المتابعة أولاً');
-  const c = appData.clients.find(x => x.id === cid);
-  if (!c) return;
-  c.logs.push({ id: uid('l'), date: new Date().toISOString().slice(0, 10), createdAt: Date.now(), starred: false, type: 'text', text: txt, file: null, audio: null, media: null });
-  c.updatedAt = Date.now();
-  saveData(); renderClientDetail(cid); showToast('تم حفظ الملاحظة');
+  let txt = inp ? inp.value.trim() : '';
+  const reminders = typeof consumeDraftRemindersForClient === 'function' ? consumeDraftRemindersForClient(cid) : [];
+  if (!txt && !reminders.length) return showToast('اكتب نص المتابعة أو أضف منبهاً أولاً');
+  if (!txt && reminders.length) txt = reminders[0].desc || 'موعد متابعة مجدول';
+  appendClientLogEntry(
+    cid,
+    { type: 'text', text: txt, reminders },
+    reminders.length ? 'تم حفظ الملاحظة وضبط المنبهات في الكالندر' : 'تم حفظ الملاحظة'
+  );
 }
 
 async function toggleVoiceRecord(cid) {
@@ -702,28 +839,16 @@ async function toggleVoiceRecord(cid) {
 
       const key = uid('aud');
       const saved = await saveMediaBinary(key, blob, ext, 'media');
-      const c = appData.clients.find(x => x.id === cid);
-      if (!c) return;
-      const noteEl = document.getElementById('logText');
-      const noteTxt = (noteEl ? noteEl.value.trim() : '') || `ملاحظة صوتية (${recordSeconds} ثانية)`;
-      c.logs.push({
-        id: uid('l'),
-        date: new Date().toISOString().slice(0, 10),
-        createdAt: Date.now(),
-        starred: false,
+      const noteTxt = trimOf('logText') || `ملاحظة صوتية (${recordSeconds} ثانية)`;
+      appendClientLogEntry(cid, {
         type: 'voice',
         text: noteTxt,
-        file: null,
-        audio: null,
         audioMedia: {
           kind: 'audio', name: `${key}.${ext}`,
           filePath: saved.filePath, blobKey: saved.blobKey,
           mimeType, size: saved.size || blob.size
-        },
-        media: null
-      });
-      c.updatedAt = Date.now();
-      saveData(); renderClientDetail(cid); showToast('تم حفظ التسجيل الصوتي');
+        }
+      }, 'تم حفظ التسجيل الصوتي');
     };
 
     mediaRecorder.start(400);
@@ -748,15 +873,8 @@ async function triggerAttachClientFile(cid) {
     try {
       const res = await native.pickDocument();
       if (!res || res.cancelled) return;
-      const c = appData.clients.find(x => x.id === cid);
-      if (!c) return;
-      const noteEl = document.getElementById('logText');
-      const noteTxt = (noteEl ? noteEl.value.trim() : '') || 'مرفق للعميل';
-      c.logs.push({
-        id: uid('l'),
-        date: new Date().toISOString().slice(0, 10),
-        createdAt: Date.now(),
-        starred: false,
+      const noteTxt = trimOf('logText') || 'مرفق للعميل';
+      appendClientLogEntry(cid, {
         type: 'file',
         text: noteTxt,
         file: {
@@ -764,12 +882,8 @@ async function triggerAttachClientFile(cid) {
           size: fmtBytes(res.size || 0),
           filePath: res.filePath,
           mimeType: res.mimeType || ''
-        },
-        audio: null,
-        media: null
-      });
-      c.updatedAt = Date.now();
-      saveData(); renderClientDetail(cid); showToast('تم إرفاق الملف');
+        }
+      }, 'تم إرفاق الملف');
       return;
     } catch (e) {}
   }
@@ -782,15 +896,8 @@ async function triggerAttachClientFile(cid) {
     const key = uid('doc');
     const ext = ((file.name || '').split('.').pop() || 'bin').toLowerCase();
     const saved = await saveMediaBinary(key, file, ext, 'media');
-    const c = appData.clients.find(x => x.id === cid);
-    if (!c) return;
-    const noteEl = document.getElementById('logText');
-    const noteTxt = (noteEl ? noteEl.value.trim() : '') || 'مرفق للعميل';
-    c.logs.push({
-      id: uid('l'),
-      date: new Date().toISOString().slice(0, 10),
-      createdAt: Date.now(),
-      starred: false,
+    const noteTxt = trimOf('logText') || 'مرفق للعميل';
+    appendClientLogEntry(cid, {
       type: 'file',
       text: noteTxt,
       file: {
@@ -799,12 +906,8 @@ async function triggerAttachClientFile(cid) {
         filePath: saved.filePath,
         blobKey: saved.blobKey,
         mimeType: file.type || ''
-      },
-      audio: null,
-      media: null
-    });
-    c.updatedAt = Date.now();
-    saveData(); renderClientDetail(cid); showToast('تم إرفاق الملف');
+      }
+    }, 'تم إرفاق الملف');
   };
   input.click();
 }

@@ -56,13 +56,13 @@ function loadMoreMaterials() {
 
 function toggleMatGroupStar(gid) {
   const g = appData.materialGroups.find(x => x.id === gid);
-  if (g) { g.starred = !g.starred; saveData(); renderMaterials(); }
+  if (g) { g.starred = !g.starred; saveData('materialGroups'); renderMaterials(); }
 }
 
 function toggleMatItemStar(gid, mid) {
   const g = appData.materialGroups.find(x => x.id === gid);
   const it = g ? g.items.find(i => i.id === mid) : null;
-  if (it) { it.starred = !it.starred; saveData(); renderMaterials(); }
+  if (it) { it.starred = !it.starred; saveData('materialGroups'); renderMaterials(); }
 }
 
 function renderMaterials() {
@@ -144,15 +144,8 @@ function renderMaterials() {
 }
 
 function renderMatItemTile(gid, i) {
-  const heroInfo = getHeroMediaInfo(i);
-  const hero = heroInfo.item;
-  const inlineSrc = hero ? (hero.thumbUrl || (hero.kind === 'image' ? hero.dataUrl : '') || '') : '';
-  const encodedThumb = (hero && !inlineSrc && (hero.thumbPath || hero.thumbBlobKey || hero.filePath || hero.blobKey))
-    ? encodeURIComponent(JSON.stringify({
-        kind: hero.kind, filePath: hero.filePath || '', thumbPath: hero.thumbPath || '',
-        blobKey: hero.blobKey || '', thumbBlobKey: hero.thumbBlobKey || ''
-      }))
-    : '';
+  const hero = getHeroMediaInfo(i).item;
+  const heroSpec = getMediaThumbSpec(hero);
 
   return `
     <div class="relative bg-white dark:bg-zinc-900 border ${i.starred ? 'border-red-500 ring-1 ring-red-500/30' : 'border-zinc-200 dark:border-zinc-800'} tile-card rounded-2xl p-3 shadow-[0_2px_8px_rgba(0,0,0,0.03)] hover:shadow-md flex flex-col items-center text-center justify-between min-h-[142px]">
@@ -163,8 +156,8 @@ function renderMatItemTile(gid, i) {
         <span class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-red-50 dark:bg-red-950 text-red-600 dark:text-red-400">${fmt(i.cost)} ج/${matUnitLabel(i.priceMethod)}</span>
       </div>
       <div onclick="openMaterialDetail('${escAttr(i.id)}')" class="flex-1 flex flex-col items-center justify-center py-2 cursor-pointer w-full">
-        ${(inlineSrc || encodedThumb)
-          ? `<img ${inlineSrc ? `src="${escAttr(inlineSrc)}"` : ''} ${encodedThumb ? `data-media-json="${encodedThumb}"` : ''} loading="lazy" class="w-12 h-12 rounded-xl object-cover mb-1.5 border border-zinc-200 dark:border-zinc-700 ${inlineSrc ? '' : 'opacity-0'}" />`
+        ${heroSpec.hasVisual
+          ? buildMediaThumbImgTag(hero, 'w-12 h-12 rounded-xl object-cover mb-1.5 border border-zinc-200 dark:border-zinc-700 transition-opacity')
           : `<div class="w-12 h-12 rounded-2xl bg-zinc-100 dark:bg-zinc-800/90 flex items-center justify-center text-2xl mb-2 shadow-inner">${escHtml(i.emoji || '🧵')}</div>`}
         <div class="text-xs font-extrabold leading-snug line-clamp-2">${escHtml(i.name)}</div>
       </div>
@@ -215,14 +208,6 @@ function openMaterialDetail(mid) {
       <span class="text-xs font-bold">اضغط لالتقاط صورة / تصوير فيديو / اختيار من المعرض</span>
     </button>`);
 
-  const heroInlineSrc = heroItem ? (heroItem.thumbUrl || (heroItem.kind === 'image' ? heroItem.dataUrl : '') || '') : '';
-  const heroMetaJson = (heroItem && !heroInlineSrc && (heroItem.thumbPath || heroItem.thumbBlobKey || heroItem.filePath || heroItem.blobKey))
-    ? encodeURIComponent(JSON.stringify({
-        kind: heroItem.kind, filePath: heroItem.filePath || '', thumbPath: heroItem.thumbPath || '',
-        blobKey: heroItem.blobKey || '', thumbBlobKey: heroItem.thumbBlobKey || ''
-      }))
-    : '';
-
   page.innerHTML = `
     <div class="flex items-center justify-between gap-2">
       <button onclick="closeMaterialPage(); renderMaterials();" class="text-xs font-bold text-zinc-600 dark:text-zinc-300 hover:text-red-600 flex items-center gap-1 bg-white dark:bg-zinc-900 px-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800">
@@ -240,10 +225,7 @@ function openMaterialDetail(mid) {
 
     <div class="bg-white dark:bg-zinc-900 rounded-2xl p-3.5 border border-zinc-200 dark:border-zinc-800 shadow-sm flex items-start gap-3">
       <div onclick="${heroItem ? `openLightbox('${escAttr(item.id)}', ${heroIdx}, 'material')` : ''}" class="w-20 h-20 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 flex items-center justify-center overflow-hidden shrink-0 ${heroItem ? 'cursor-pointer' : ''} relative">
-        ${heroItem && (heroInlineSrc || heroMetaJson)
-          ? `<img ${heroInlineSrc ? `src="${escAttr(heroInlineSrc)}"` : ''} ${heroMetaJson ? `data-media-json="${heroMetaJson}"` : ''} class="w-full h-full object-cover ${heroInlineSrc ? '' : 'opacity-0'}" />
-             ${heroItem.kind === 'video' ? `<span class="absolute inset-0 flex items-center justify-center bg-black/30"><i data-lucide="play" class="w-6 h-6 text-white fill-white"></i></span>` : ''}`
-          : `<span class="text-4xl">${escHtml(item.emoji || '🧵')}</span>`}
+        ${renderHeroThumbContent(heroItem, `<span class="text-4xl">${escHtml(item.emoji || '🧵')}</span>`)}
       </div>
       <div class="flex-1 min-w-0 pt-0.5">
         <div class="flex items-center gap-1.5">
@@ -331,24 +313,33 @@ function collectSpecInputs() {
   return out;
 }
 
+function matMethodOptions() {
+  return [
+    { value: 'kg', label: '1. السعر للكيلو (كجم)' },
+    { value: 'm2', label: '2. السعر للمتر المربع (م²)' },
+    { value: 'linear', label: '3. السعر بالمتر الطولي (م.ط)' },
+    { value: 'unit', label: '4. السعر للوحدة (قطعة)' }
+  ];
+}
+
 function openMaterialSettingsModal(mid) {
   const found = findMaterialGroupAndItem(mid);
   if (!found) return;
   const { group, item } = found;
-  document.getElementById('modalTitle').textContent = `إعدادات: ${item.name}`;
-  document.getElementById('modalBody').innerHTML = `
+  const methodSelectHtml = renderCustomSelect({
+    id: 'emMethod',
+    value: item.priceMethod || 'm2',
+    title: 'طريقة تسعير الخامة',
+    options: matMethodOptions()
+  });
+  openModal(`إعدادات: ${item.name}`, `
     <div class="space-y-2.5 text-xs">
       <div class="grid grid-cols-4 gap-2">
         <input id="emEmoji" value="${escAttr(item.emoji || '🧵')}" class="col-span-1 p-2.5 text-center text-lg bg-zinc-50 dark:bg-zinc-800 border rounded-lg" />
         <input id="emName" value="${escAttr(item.name)}" class="col-span-3 p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-lg" />
       </div>
       <div class="grid grid-cols-2 gap-2">
-        <select id="emMethod" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-lg font-bold">
-          <option value="kg" ${item.priceMethod === 'kg' ? 'selected' : ''}>1. السعر للكيلو (كجم)</option>
-          <option value="m2" ${item.priceMethod === 'm2' ? 'selected' : ''}>2. السعر للمتر المربع (م²)</option>
-          <option value="linear" ${item.priceMethod === 'linear' ? 'selected' : ''}>3. السعر بالمتر الطولي (م.ط)</option>
-          <option value="unit" ${item.priceMethod === 'unit' ? 'selected' : ''}>4. السعر للوحدة (قطعة)</option>
-        </select>
+        <div>${methodSelectHtml}</div>
         <input id="emCost" type="number" step="0.1" value="${escAttr(item.cost)}" placeholder="سعر الشراء بالسوق" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-lg" />
       </div>
       <div class="grid grid-cols-2 gap-2">
@@ -360,8 +351,7 @@ function openMaterialSettingsModal(mid) {
       ${buildSpecInputsHtml(group.specType, item.specs)}
       <button onclick="saveMaterialEdits('${escAttr(item.id)}')" class="w-full bg-red-600 text-white py-2.5 rounded-xl font-bold">حفظ التعديلات</button>
       <button onclick="deleteMaterialItem('${escAttr(group.id)}','${escAttr(item.id)}')" class="w-full border border-red-300 text-red-600 py-2 rounded-xl font-bold">حذف الخامة</button>
-    </div>`;
-  document.getElementById('modal').classList.remove('hidden');
+    </div>`);
 }
 
 function saveMaterialEdits(mid) {
@@ -379,7 +369,7 @@ function saveMaterialEdits(mid) {
   it.warranty = document.getElementById('emWarranty').value.trim() || '-';
   it.note = document.getElementById('emNote').value.trim();
   it.specs = collectSpecInputs();
-  saveData(); closeModal(); openMaterialDetail(mid); showToast('تم تحديث الخامة والمواصفات');
+  saveData('materialGroups'); closeModal(); openMaterialDetail(mid); showToast('تم تحديث الخامة والمواصفات');
 }
 
 function openAddMaterialHere() {
@@ -388,9 +378,14 @@ function openAddMaterialHere() {
 }
 
 function openAddMaterialGroupModal() {
-  document.getElementById('modalTitle').textContent = 'إضافة مجموعة ماتيريالز جديدة';
-  const specOpts = Object.entries(SPEC_TEMPLATES).map(([k, v]) => `<option value="${escAttr(k)}">${escHtml(v.label)}</option>`).join('');
-  document.getElementById('modalBody').innerHTML = `
+  const specOpts = Object.entries(SPEC_TEMPLATES).map(([k, v]) => ({ value: k, label: v.label }));
+  const specSelectHtml = renderCustomSelect({
+    id: 'mgSpecType',
+    value: specOpts[0] ? specOpts[0].value : 'general',
+    title: 'قالب المواصفات الفنية للمجموعة',
+    options: specOpts
+  });
+  openModal('إضافة مجموعة ماتيريالز جديدة', `
     <div class="space-y-2.5 text-xs">
       <div class="grid grid-cols-4 gap-2">
         <input id="mgEmoji" value="🧱" class="col-span-1 p-2.5 text-center text-lg bg-zinc-50 dark:bg-zinc-800 border rounded-lg" />
@@ -398,11 +393,10 @@ function openAddMaterialGroupModal() {
       </div>
       <div>
         <label class="block text-[11px] font-bold mb-1">قالب المواصفات الفنية للمجموعة:</label>
-        <select id="mgSpecType" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-lg">${specOpts}</select>
+        ${specSelectHtml}
       </div>
       <button onclick="saveMaterialGroup()" class="w-full bg-red-600 text-white py-2.5 rounded-xl font-bold">حفظ المجموعة</button>
-    </div>`;
-  document.getElementById('modal').classList.remove('hidden');
+    </div>`);
 }
 
 function saveMaterialGroup() {
@@ -414,15 +408,20 @@ function saveMaterialGroup() {
     specType: document.getElementById('mgSpecType').value || 'general',
     starred: false, items: []
   });
-  saveData(); closeModal(); renderMaterials(); showToast('تمت إضافة المجموعة');
+  saveData('materialGroups'); closeModal(); renderMaterials(); showToast('تمت إضافة المجموعة');
 }
 
 function openEditMaterialGroupModal(gid) {
   const g = appData.materialGroups.find(x => x.id === gid);
   if (!g) return;
-  document.getElementById('modalTitle').textContent = `تعديل مجموعة: ${g.name}`;
-  const specOpts = Object.entries(SPEC_TEMPLATES).map(([k, v]) => `<option value="${escAttr(k)}" ${g.specType === k ? 'selected' : ''}>${escHtml(v.label)}</option>`).join('');
-  document.getElementById('modalBody').innerHTML = `
+  const specOpts = Object.entries(SPEC_TEMPLATES).map(([k, v]) => ({ value: k, label: v.label }));
+  const specSelectHtml = renderCustomSelect({
+    id: 'emgSpecType',
+    value: g.specType || 'general',
+    title: 'قالب المواصفات الفنية للمجموعة',
+    options: specOpts
+  });
+  openModal(`تعديل مجموعة: ${g.name}`, `
     <div class="space-y-2.5 text-xs">
       <div class="grid grid-cols-4 gap-2">
         <input id="emgEmoji" value="${escAttr(g.emoji || '📦')}" class="col-span-1 p-2.5 text-center text-lg bg-zinc-50 dark:bg-zinc-800 border rounded-lg" />
@@ -430,11 +429,10 @@ function openEditMaterialGroupModal(gid) {
       </div>
       <div>
         <label class="block text-[11px] font-bold mb-1">قالب المواصفات الفنية:</label>
-        <select id="emgSpecType" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-lg">${specOpts}</select>
+        ${specSelectHtml}
       </div>
       <button onclick="saveEditedMaterialGroup('${escAttr(gid)}')" class="w-full bg-red-600 text-white py-2.5 rounded-xl font-bold">حفظ التعديلات</button>
-    </div>`;
-  document.getElementById('modal').classList.remove('hidden');
+    </div>`);
 }
 
 function saveEditedMaterialGroup(gid) {
@@ -445,25 +443,25 @@ function saveEditedMaterialGroup(gid) {
   g.name = name;
   g.emoji = document.getElementById('emgEmoji').value.trim() || '📦';
   g.specType = document.getElementById('emgSpecType').value || 'general';
-  saveData(); closeModal(); renderMaterials(); showToast('تم تحديث المجموعة');
+  saveData('materialGroups'); closeModal(); renderMaterials(); showToast('تم تحديث المجموعة');
 }
 
 function openAddMaterialItemModal(gid) {
   const g = appData.materialGroups.find(x => x.id === gid);
-  document.getElementById('modalTitle').textContent = `إضافة خامة في: ${g ? g.name : ''}`;
-  document.getElementById('modalBody').innerHTML = `
+  const methodSelectHtml = renderCustomSelect({
+    id: 'miMethod',
+    value: 'm2',
+    title: 'طريقة تسعير الخامة',
+    options: matMethodOptions()
+  });
+  openModal(`إضافة خامة في: ${g ? g.name : ''}`, `
     <div class="space-y-2 text-xs">
       <div class="grid grid-cols-4 gap-2">
         <input id="miEmoji" value="🧵" class="col-span-1 p-2.5 text-center text-lg bg-zinc-50 dark:bg-zinc-800 border rounded-lg" />
         <input id="miName" placeholder="اسم الخامة" class="col-span-3 p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-lg" />
       </div>
       <div class="grid grid-cols-2 gap-2">
-        <select id="miMethod" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-lg font-bold">
-          <option value="kg">1. السعر للكيلو (كجم)</option>
-          <option value="m2">2. السعر للمتر المربع (م²)</option>
-          <option value="linear">3. السعر بالمتر الطولي (م.ط)</option>
-          <option value="unit">4. السعر للوحدة (قطعة)</option>
-        </select>
+        <div>${methodSelectHtml}</div>
         <input id="miCost" type="number" step="0.1" placeholder="سعر الشراء بالسوق" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-lg" />
       </div>
       <div class="grid grid-cols-2 gap-2">
@@ -474,8 +472,7 @@ function openAddMaterialItemModal(gid) {
       <input id="miNote" placeholder="ملاحظات فنية (تظهر للعميل)" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-lg" />
       ${buildSpecInputsHtml(g ? g.specType : 'general', {})}
       <button onclick="saveMaterialItem('${escAttr(gid)}')" class="w-full bg-red-600 text-white py-2.5 rounded-xl font-bold">حفظ الخامة</button>
-    </div>`;
-  document.getElementById('modal').classList.remove('hidden');
+    </div>`);
 }
 
 function saveMaterialItem(gid) {
@@ -498,7 +495,7 @@ function saveMaterialItem(gid) {
     createdAt: Date.now(),
     media: []
   });
-  saveData(); closeModal(); renderMaterials(); showToast('تمت إضافة الخامة');
+  saveData('materialGroups'); closeModal(); renderMaterials(); showToast('تمت إضافة الخامة');
 }
 
 function deleteMaterialGroup(gid) {
@@ -513,7 +510,7 @@ function deleteMaterialGroup(gid) {
     }
     if (currentMatGroupId === gid) currentMatGroupId = null;
     appData.materialGroups = appData.materialGroups.filter(g => g.id !== gid);
-    saveData(); renderMaterials(); showToast('تم حذف المجموعة');
+    saveData('materialGroups'); renderMaterials(); showToast('تم حذف المجموعة');
   });
 }
 
@@ -526,6 +523,6 @@ function deleteMaterialItem(gid, mid) {
       for (const m of it.media) await deleteMediaBinaryFiles(m);
     }
     g.items = g.items.filter(i => i.id !== mid);
-    saveData(); closeMaterialPage(); renderMaterials(); showToast('تم الحذف');
+    saveData('materialGroups'); closeMaterialPage(); renderMaterials(); showToast('تم الحذف');
   });
 }

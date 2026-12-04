@@ -40,7 +40,7 @@ function openTab(tab, resetToRoot = false) {
     stopActiveVoiceRecorderIfAny(true);
   }
   activeTab = tab;
-  ['products', 'materials', 'calculator', 'clients', 'portfolio', 'backup'].forEach(id => {
+  ['products', 'materials', 'calculator', 'clients', 'portfolio', 'calendar', 'backup'].forEach(id => {
     const sec = document.getElementById('tab-' + id);
     if (sec) sec.classList.toggle('hidden', id !== tab);
     const nav = document.getElementById('nav-' + id);
@@ -50,6 +50,14 @@ function openTab(tab, resetToRoot = false) {
       nav.classList.toggle('dark:text-zinc-400', id !== tab);
     }
   });
+  const calBtn = document.getElementById('headerCalBadge');
+  if (calBtn) {
+    calBtn.classList.toggle('border-red-500', tab === 'calendar');
+    calBtn.classList.toggle('bg-red-50', tab === 'calendar');
+    calBtn.classList.toggle('text-red-600', tab === 'calendar');
+    calBtn.classList.toggle('dark:bg-red-950/60', tab === 'calendar');
+    calBtn.classList.toggle('dark:text-red-400', tab === 'calendar');
+  }
   if (tab === 'products') { closeProductPage(); renderProductsGrid(); }
   if (tab === 'materials') { closeMaterialPage(); renderMaterials(); }
   if (tab === 'calculator') { closePricingPage(); renderPricingGrid(); }
@@ -58,39 +66,65 @@ function openTab(tab, resetToRoot = false) {
     renderClients();
   }
   if (tab === 'portfolio') { closePortfolioPage(); renderPortfolio(); }
-  if (tab === 'backup') { updateStorageStatusUI(); }
-  renderLucide();
+  if (tab === 'calendar' && typeof renderCalendarTab === 'function') { renderCalendarTab(); }
+  if (tab === 'backup') {
+    updateStorageStatusUI();
+    renderLucide(byId('tab-backup'));
+  }
+  if (typeof updateHeaderCalendarBadge === 'function') updateHeaderCalendarBadge();
 }
 
 window.onload = async () => {
   initTheme();
+  renderLucide(document.querySelector('header'));
+  renderLucide(document.querySelector('nav'));
   initMediaProgressListener();
   await initPersistentStorage();
   initBackButtonSupport();
+  if (typeof startReminderMonitor === 'function') startReminderMonitor();
 
   const capApp = getCapPlugin('App');
   if (capApp && capApp.addListener) {
     try {
       capApp.addListener('appStateChange', ({ isActive }) => {
-        if (isActive) recheckStorageOnResume();
+        if (isActive) {
+          recheckStorageOnResume();
+          if (typeof checkDueReminders === 'function') checkDueReminders();
+          if (typeof checkPendingNativeReminderTap === 'function') checkPendingNativeReminderTap();
+        }
       });
     } catch (e) {}
   }
-  window.addEventListener('focus', () => recheckStorageOnResume());
+  window.addEventListener('focus', () => {
+    recheckStorageOnResume();
+    if (typeof checkDueReminders === 'function') checkDueReminders();
+  });
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) recheckStorageOnResume();
+    if (!document.hidden) {
+      recheckStorageOnResume();
+      if (typeof checkDueReminders === 'function') checkDueReminders();
+    }
   });
   document.addEventListener('keydown', (e) => {
-    const lb = document.getElementById('lightbox');
-    if (lb && !lb.classList.contains('hidden')) {
-      if (e.key === 'Escape') closeLightbox();
-      else if (e.key === 'ArrowLeft') lbStep(1);
-      else if (e.key === 'ArrowRight') lbStep(-1);
+    if (e.key === 'Escape') {
+      const alarm = document.getElementById('alarmRingOverlay');
+      if (alarm && !alarm.classList.contains('hidden')) { closeAlarmRingOverlay(); return; }
+      const lb = document.getElementById('lightbox');
+      if (lb && !lb.classList.contains('hidden')) { closeLightbox(); return; }
+      const remMod = document.getElementById('uiReminderOverlay');
+      if (remMod && !remMod.classList.contains('hidden')) { closeReminderModal(); return; }
+      const catMod = document.getElementById('uiCatalogOverlay');
+      if (catMod && !catMod.classList.contains('hidden')) { closeCatalogPicker(); return; }
+      const selMod = document.getElementById('uiSelectOverlay');
+      if (selMod && !selMod.classList.contains('hidden')) { closeCustomSelect(); return; }
+      const mod = document.getElementById('modal');
+      if (mod && !mod.classList.contains('hidden')) { closeModal(); return; }
       return;
     }
-    const mod = document.getElementById('modal');
-    if (mod && !mod.classList.contains('hidden') && e.key === 'Escape') {
-      closeModal();
+    const lb = document.getElementById('lightbox');
+    if (lb && !lb.classList.contains('hidden')) {
+      if (e.key === 'ArrowLeft') lbStep(1);
+      else if (e.key === 'ArrowRight') lbStep(-1);
     }
   });
 
@@ -101,16 +135,14 @@ let _pendingConfirmFn = null;
 
 function confirmAction(title, message, onConfirm) {
   _pendingConfirmFn = onConfirm;
-  document.getElementById('modalTitle').textContent = title || 'تأكيد الحذف';
-  document.getElementById('modalBody').innerHTML = `
+  openModal(title || 'تأكيد الحذف', `
     <div class="space-y-4 text-xs">
       <p class="text-zinc-600 dark:text-zinc-300 leading-relaxed">${escHtml(message || 'هل أنت متأكد من إتمام الحذف؟ لا يمكن التراجع عن هذه الخطوة.')}</p>
       <div class="grid grid-cols-2 gap-2">
         <button onclick="closeModal()" class="py-2.5 rounded-xl bg-zinc-100 dark:bg-zinc-800 font-bold">إلغاء</button>
         <button onclick="executeConfirmedAction()" class="py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold">تأكيد الحذف</button>
       </div>
-    </div>`;
-  document.getElementById('modal').classList.remove('hidden');
+    </div>`);
 }
 
 function executeConfirmedAction() {

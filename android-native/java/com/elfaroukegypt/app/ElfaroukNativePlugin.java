@@ -2,6 +2,8 @@ package com.elfaroukegypt.app;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlarmManager;
+import android.app.NotificationManager;
 import android.content.ClipData;
 import android.content.ContentResolver;
 import android.content.Context;
@@ -13,12 +15,19 @@ import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Matrix;
+import android.media.AudioAttributes;
 import android.media.ExifInterface;
 import android.media.MediaMetadataRetriever;
+import android.media.Ringtone;
+import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.ParcelFileDescriptor;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
 import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
@@ -53,8 +62,11 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -65,6 +77,7 @@ import java.util.concurrent.Executors;
         @Permission(alias = "camera", strings = { Manifest.permission.CAMERA }),
         @Permission(alias = "audio", strings = { Manifest.permission.RECORD_AUDIO, Manifest.permission.MODIFY_AUDIO_SETTINGS }),
         @Permission(alias = "cameraVideo", strings = { Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO }),
+        @Permission(alias = "notifications", strings = { "android.permission.POST_NOTIFICATIONS" }),
         @Permission(alias = "legacyStorage", strings = {
             Manifest.permission.READ_EXTERNAL_STORAGE,
             Manifest.permission.WRITE_EXTERNAL_STORAGE
@@ -80,9 +93,20 @@ public class ElfaroukNativePlugin extends Plugin {
     };
 
     private final ExecutorService ioExecutor = Executors.newFixedThreadPool(3);
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final Map<String, Uri> safUriCache = Collections.synchronizedMap(
+        new LinkedHashMap<String, Uri>(64, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<String, Uri> eldest) {
+                return size() > 128;
+            }
+        }
+    );
     private LocalMediaServer mediaServer;
     private File pendingCameraTempFile;
     private String pendingMediaKind;
+    private Ringtone activeRingtone;
+    private JSObject pendingReminderTap;
 
     @Override
     public void load() {
@@ -92,10 +116,20 @@ public class ElfaroukNativePlugin extends Plugin {
             mediaServer.start();
         } catch (IOException ignored) {
         }
+        if (getActivity() != null) {
+            captureReminderTapFromIntent(getActivity().getIntent(), false);
+        }
+    }
+
+    @Override
+    protected void handleOnNewIntent(Intent intent) {
+        super.handleOnNewIntent(intent);
+        captureReminderTapFromIntent(intent, true);
     }
 
     @Override
     protected void handleOnDestroy() {
+        stopRingtoneInternal();
         if (mediaServer != null) {
             mediaServer.stop();
         }
@@ -272,11 +306,18 @@ public class ElfaroukNativePlugin extends Plugin {
     }
 
     private Uri findOrCreateSafPath(Uri treeUri, String relPath, boolean createDirs, boolean createFile, String mimeType) {
+        if (treeUri == null) return null;
+        String clean = normalizeRelPath(relPath);
+        String cacheKey = (!clean.isEmpty()) ? (treeUri.toString() + "|" + clean) : "";
+        if (!createDirs && !createFile && !cacheKey.isEmpty()) {
+            Uri cached = safUriCache.get(cacheKey);
+            if (cached != null) return cached;
+        }
+
         ContentResolver cr = getContext().getContentResolver();
         Uri appRoot = resolveSafAppRoot(treeUri, createDirs || createFile);
         if (appRoot == null) return null;
 
-        String clean = normalizeRelPath(relPath);
         if (clean.isEmpty()) return appRoot;
 
         String[] parts = clean.split("/");
@@ -295,14 +336,19 @@ public class ElfaroukNativePlugin extends Plugin {
             }
             if (match != null) {
                 Uri nextUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, match.docId);
-                if (isLast) return nextUri;
+                if (isLast) {
+                    if (!cacheKey.isEmpty()) safUriCache.put(cacheKey, nextUri);
+                    return nextUri;
+                }
                 curDir = nextUri;
             } else {
                 if (isLast) {
                     if (!createFile) return null;
                     try {
                         String mt = (mimeType != null && !mimeType.isEmpty()) ? mimeType : LocalMediaServer.guessMimeType(part);
-                        return DocumentsContract.createDocument(cr, curDir, mt, part);
+                        Uri created = DocumentsContract.createDocument(cr, curDir, mt, part);
+                        if (created != null && !cacheKey.isEmpty()) safUriCache.put(cacheKey, created);
+                        return created;
                     } catch (Exception e) {
                         return null;
                     }
@@ -447,6 +493,7 @@ public class ElfaroukNativePlugin extends Plugin {
         } catch (Exception ignored) {}
         getContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit().putString(KEY_SAF_URI, treeUri.toString()).apply();
+        safUriCache.clear();
 
         ioExecutor.execute(() -> {
             JSObject ret = buildStatusObject();
@@ -459,6 +506,7 @@ public class ElfaroukNativePlugin extends Plugin {
     public void clearSafFolder(PluginCall call) {
         getContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit().remove(KEY_SAF_URI).apply();
+        safUriCache.clear();
         ioExecutor.execute(() -> call.resolve(buildStatusObject()));
     }
 
@@ -1377,11 +1425,13 @@ public class ElfaroukNativePlugin extends Plugin {
             return true;
         } else if ("saf".equals(mode)) {
             Uri treeUri = getPersistedSafTreeUri();
+            if (treeUri != null) safUriCache.remove(treeUri.toString() + "|" + normalizeRelPath(relPath));
             Uri existing = findOrCreateSafPath(treeUri, relPath, true, false, mime);
             if (existing != null) {
                 try {
                     DocumentsContract.deleteDocument(getContext().getContentResolver(), existing);
                 } catch (Exception ignored) {}
+                if (treeUri != null) safUriCache.remove(treeUri.toString() + "|" + normalizeRelPath(relPath));
             }
             Uri target = findOrCreateSafPath(treeUri, relPath, true, true, mime);
             if (target == null) return false;
@@ -1424,9 +1474,11 @@ public class ElfaroukNativePlugin extends Plugin {
                 os = new FileOutputStream(directTmp);
             } else if ("saf".equals(mode)) {
                 Uri treeUri = getPersistedSafTreeUri();
+                if (treeUri != null) safUriCache.remove(treeUri.toString() + "|" + normalizeRelPath(relPath));
                 Uri existing = findOrCreateSafPath(treeUri, relPath, true, false, mime);
                 if (existing != null) {
                     try { DocumentsContract.deleteDocument(getContext().getContentResolver(), existing); } catch (Exception ignored) {}
+                    if (treeUri != null) safUriCache.remove(treeUri.toString() + "|" + normalizeRelPath(relPath));
                 }
                 Uri target = findOrCreateSafPath(treeUri, relPath, true, true, mime);
                 if (target == null) throw new IOException("Cannot create SAF document");
@@ -1486,6 +1538,7 @@ public class ElfaroukNativePlugin extends Plugin {
         } else if ("saf".equals(mode)) {
             Uri treeUri = getPersistedSafTreeUri();
             Uri u = findOrCreateSafPath(treeUri, relPath, false, false, null);
+            if (treeUri != null) safUriCache.remove(treeUri.toString() + "|" + normalizeRelPath(relPath));
             if (u != null) {
                 try {
                     return DocumentsContract.deleteDocument(getContext().getContentResolver(), u);
@@ -1610,5 +1663,186 @@ public class ElfaroukNativePlugin extends Plugin {
         ByteArrayOutputStream bos = new ByteArrayOutputStream();
         bmp.compress(Bitmap.CompressFormat.JPEG, quality, bos);
         return bos.toByteArray();
+    }
+
+    /* ==================== REMINDER ALARMS, PERMISSIONS & RINGTONE ==================== */
+
+    private void captureReminderTapFromIntent(Intent intent, boolean notifyNow) {
+        if (intent == null) return;
+        String clientId = intent.getStringExtra("reminderClientId");
+        if (clientId == null || clientId.trim().isEmpty()) return;
+        String logId = intent.getStringExtra("reminderLogId");
+        String remId = intent.getStringExtra("reminderId");
+        intent.removeExtra("reminderClientId");
+        intent.removeExtra("reminderLogId");
+        intent.removeExtra("reminderId");
+
+        JSObject payload = new JSObject();
+        payload.put("hasTap", true);
+        payload.put("clientId", clientId);
+        payload.put("logId", logId != null ? logId : "");
+        payload.put("reminderId", remId != null ? remId : "");
+        if (notifyNow) {
+            notifyListeners("reminderTapped", payload);
+        } else {
+            pendingReminderTap = payload;
+        }
+    }
+
+    private JSObject buildReminderPermStatus() {
+        boolean notifGranted = true;
+        if (Build.VERSION.SDK_INT >= 33) {
+            notifGranted = ContextCompat.checkSelfPermission(getContext(), "android.permission.POST_NOTIFICATIONS") == PackageManager.PERMISSION_GRANTED;
+        }
+        if (notifGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            NotificationManager nm = (NotificationManager) getContext().getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null && !nm.areNotificationsEnabled()) notifGranted = false;
+        }
+        boolean exactAllowed = true;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            AlarmManager am = (AlarmManager) getContext().getSystemService(Context.ALARM_SERVICE);
+            exactAllowed = am != null && am.canScheduleExactAlarms();
+        }
+        JSObject ret = new JSObject();
+        ret.put("notificationsGranted", notifGranted);
+        ret.put("exactAlarmsAllowed", exactAllowed);
+        ret.put("sdkInt", Build.VERSION.SDK_INT);
+        return ret;
+    }
+
+    @PluginMethod
+    public void syncAlarms(PluginCall call) {
+        String alarmsJson = call.getString("alarmsJson", "[]");
+        ioExecutor.execute(() -> {
+            ReminderAlarmScheduler.syncAlarms(getContext(), alarmsJson);
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
+    public void getReminderPermissionStatus(PluginCall call) {
+        call.resolve(buildReminderPermStatus());
+    }
+
+    @PluginMethod
+    public void requestNotificationPermission(PluginCall call) {
+        if (Build.VERSION.SDK_INT >= 33) {
+            if (ContextCompat.checkSelfPermission(getContext(), "android.permission.POST_NOTIFICATIONS") == PackageManager.PERMISSION_GRANTED) {
+                call.resolve(buildReminderPermStatus());
+            } else {
+                requestPermissionForAlias("notifications", call, "onNotificationPermResult");
+            }
+        } else {
+            call.resolve(buildReminderPermStatus());
+        }
+    }
+
+    @PermissionCallback
+    private void onNotificationPermResult(PluginCall call) {
+        if (call == null) return;
+        call.resolve(buildReminderPermStatus());
+    }
+
+    @PluginMethod
+    public void openExactAlarmSettings(PluginCall call) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            try {
+                Intent intent = new Intent("android.settings.REQUEST_SCHEDULE_EXACT_ALARM");
+                intent.setData(Uri.parse("package:" + getContext().getPackageName()));
+                startActivityForResult(call, intent, "onExactAlarmSettingsResult");
+                return;
+            } catch (Exception ignored) {
+            }
+        }
+        call.resolve(buildReminderPermStatus());
+    }
+
+    @ActivityCallback
+    private void onExactAlarmSettingsResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        call.resolve(buildReminderPermStatus());
+    }
+
+    @PluginMethod
+    public void getPendingReminderTap(PluginCall call) {
+        if (pendingReminderTap != null) {
+            JSObject out = pendingReminderTap;
+            pendingReminderTap = null;
+            call.resolve(out);
+            return;
+        }
+        if (getActivity() != null) {
+            captureReminderTapFromIntent(getActivity().getIntent(), false);
+            if (pendingReminderTap != null) {
+                JSObject out = pendingReminderTap;
+                pendingReminderTap = null;
+                call.resolve(out);
+                return;
+            }
+        }
+        JSObject empty = new JSObject();
+        empty.put("hasTap", false);
+        call.resolve(empty);
+    }
+
+    private void stopRingtoneInternal() {
+        mainHandler.post(() -> {
+            if (activeRingtone != null) {
+                try {
+                    if (activeRingtone.isPlaying()) activeRingtone.stop();
+                } catch (Exception ignored) {
+                }
+                activeRingtone = null;
+            }
+        });
+    }
+
+    @PluginMethod
+    public void startAlarmRingtone(PluginCall call) {
+        mainHandler.post(() -> {
+            try {
+                if (activeRingtone != null && activeRingtone.isPlaying()) activeRingtone.stop();
+                Uri uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
+                if (uri == null) uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+                if (uri != null) {
+                    activeRingtone = RingtoneManager.getRingtone(getContext(), uri);
+                    if (activeRingtone != null) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                            activeRingtone.setAudioAttributes(new AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_ALARM)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                                .build());
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                            activeRingtone.setLooping(true);
+                        }
+                        activeRingtone.play();
+                        mainHandler.postDelayed(this::stopRingtoneInternal, 18000L);
+                    }
+                }
+                Vibrator vib = (Vibrator) getContext().getSystemService(Context.VIBRATOR_SERVICE);
+                if (vib != null && vib.hasVibrator()) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        vib.vibrate(VibrationEffect.createWaveform(new long[]{0L, 350L, 200L, 350L}, -1));
+                    } else {
+                        vib.vibrate(new long[]{0L, 350L, 200L, 350L}, -1);
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        });
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void stopAlarmRingtone(PluginCall call) {
+        stopRingtoneInternal();
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        call.resolve(ret);
     }
 }

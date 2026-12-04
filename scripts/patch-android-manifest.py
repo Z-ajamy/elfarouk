@@ -14,6 +14,11 @@ PERMISSIONS = [
     ("android.permission.READ_MEDIA_IMAGES", {}),
     ("android.permission.READ_MEDIA_VIDEO", {}),
     ("android.permission.READ_MEDIA_AUDIO", {}),
+    ("android.permission.POST_NOTIFICATIONS", {}),
+    ("android.permission.SCHEDULE_EXACT_ALARM", {}),
+    ("android.permission.WAKE_LOCK", {}),
+    ("android.permission.VIBRATE", {}),
+    ("android.permission.RECEIVE_BOOT_COMPLETED", {}),
     ("android.permission.MANAGE_EXTERNAL_STORAGE", {f"{{{TOOLS_NS}}}ignore": "ScopedStorage"}),
     ("android.permission.READ_EXTERNAL_STORAGE", {f"{{{ANDROID_NS}}}maxSdkVersion": "32"}),
     ("android.permission.WRITE_EXTERNAL_STORAGE", {f"{{{ANDROID_NS}}}maxSdkVersion": "29"}),
@@ -103,6 +108,32 @@ def patch_manifest(manifest_path: str) -> None:
             f"{{{ANDROID_NS}}}name": "android.support.FILE_PROVIDER_PATHS",
             f"{{{ANDROID_NS}}}resource": "@xml/file_paths",
         })
+
+    # Ensure ReminderAlarmReceiver & ReminderBootReceiver are registered
+    existing_receivers = {
+        r.attrib.get(f"{{{ANDROID_NS}}}name") for r in app_el.findall("receiver")
+    }
+    if ".ReminderAlarmReceiver" not in existing_receivers and "com.elfaroukegypt.app.ReminderAlarmReceiver" not in existing_receivers:
+        ET.SubElement(app_el, "receiver", {
+            f"{{{ANDROID_NS}}}name": "com.elfaroukegypt.app.ReminderAlarmReceiver",
+            f"{{{ANDROID_NS}}}enabled": "true",
+            f"{{{ANDROID_NS}}}exported": "false",
+        })
+
+    if ".ReminderBootReceiver" not in existing_receivers and "com.elfaroukegypt.app.ReminderBootReceiver" not in existing_receivers:
+        boot_rx = ET.SubElement(app_el, "receiver", {
+            f"{{{ANDROID_NS}}}name": "com.elfaroukegypt.app.ReminderBootReceiver",
+            f"{{{ANDROID_NS}}}enabled": "true",
+            f"{{{ANDROID_NS}}}exported": "true",
+        })
+        boot_if = ET.SubElement(boot_rx, "intent-filter")
+        for action_name in (
+            "android.intent.action.BOOT_COMPLETED",
+            "android.intent.action.MY_PACKAGE_REPLACED",
+            "android.intent.action.TIME_SET",
+            "android.intent.action.TIMEZONE_CHANGED",
+        ):
+            ET.SubElement(boot_if, "action", {f"{{{ANDROID_NS}}}name": action_name})
 
     ET.indent(tree, space="    ")
     tree.write(manifest_path, encoding="utf-8", xml_declaration=True)

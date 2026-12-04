@@ -204,7 +204,7 @@ public class LocalMediaServer {
             }
             resp.append("Access-Control-Allow-Origin: *\r\n");
             resp.append("Access-Control-Expose-Headers: Content-Range, Content-Length, Accept-Ranges\r\n");
-            resp.append("Cache-Control: no-cache\r\n");
+            resp.append("Cache-Control: ").append(relPath.startsWith("media/thumbs/") ? "private, max-age=3600" : "no-cache").append("\r\n");
             resp.append("Connection: close\r\n\r\n");
 
             rawOut.write(resp.toString().getBytes(StandardCharsets.UTF_8));

@@ -100,8 +100,25 @@ function debounce(fn, waitMs = 130) {
   };
 }
 
+function byId(id) {
+  return document.getElementById(id);
+}
+
+function valOf(id, fallback = '') {
+  const el = document.getElementById(id);
+  return el ? el.value : fallback;
+}
+
+function trimOf(id) {
+  const el = document.getElementById(id);
+  return el ? String(el.value || '').trim() : '';
+}
+
 function renderLucide(rootEl) {
   if (!window.lucide) return;
+  if (rootEl && typeof rootEl.querySelector === 'function' && !rootEl.querySelector('i[data-lucide]')) {
+    return;
+  }
   try {
     if (rootEl && window.lucide.icons) {
       window.lucide.createIcons({ icons: window.lucide.icons, root: rootEl });

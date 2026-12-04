@@ -26,6 +26,11 @@
       </div>
 
       <div class="flex items-center gap-1.5 shrink-0">
+        <button id="headerCalBadge" onclick="openTab('calendar')" title="التقويم ومنبهات العملاء"
+          class="relative w-9 h-9 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 hover:bg-red-50 hover:text-red-600 dark:hover:bg-zinc-700 border border-zinc-200/80 dark:border-zinc-700 flex items-center justify-center transition active:scale-95">
+          <i data-lucide="calendar-days" class="w-4 h-4"></i>
+          <span id="headerCalCount" class="hidden absolute -top-1 -left-1 min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-extrabold flex items-center justify-center shadow-sm">0</span>
+        </button>
         <button onclick="toggleTheme()" title="تبديل الوضع الليلي/النهاري"
           class="w-9 h-9 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-200 dark:hover:bg-zinc-700 border border-zinc-200/80 dark:border-zinc-700 flex items-center justify-center transition active:scale-95">
           <i id="themeIcon" data-lucide="moon" class="w-4 h-4"></i>
@@ -157,6 +162,10 @@
             <input id="clientSearch" oninput="debouncedRenderClients()" type="text" placeholder="ابحث باسم العميل أو الهاتف أو المنطقة..."
               class="w-full pr-9 pl-3 py-2 text-sm bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl" />
           </div>
+          <button onclick="openTab('calendar')" title="التقويم ومنبهات العملاء" class="relative p-2.5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-200 hover:border-red-500 shrink-0">
+            <i data-lucide="calendar-days" class="w-4 h-4 text-red-600"></i>
+            <span id="clientsCalBadge" class="hidden absolute -top-1 -left-1 min-w-[16px] h-[16px] px-1 rounded-full bg-red-600 text-white text-[9px] font-extrabold flex items-center justify-center">0</span>
+          </button>
           <button onclick="openManageStatusesModal()" title="إدارة حالات العملاء" class="p-2.5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-200 hover:border-red-500 shrink-0">
             <i data-lucide="tags" class="w-4 h-4"></i>
           </button>
@@ -204,7 +213,10 @@
       <div id="portfolioPageView" class="hidden space-y-3"></div>
     </section>
 
-    <!-- ==================== TAB 6: BACKUP & INDEPENDENT STORAGE ==================== -->
+    <!-- ==================== TAB 6: CALENDAR & REMINDERS ==================== -->
+    <section id="tab-calendar" class="hidden space-y-3"></section>
+
+    <!-- ==================== TAB 7: BACKUP & INDEPENDENT STORAGE ==================== -->
     <section id="tab-backup" class="hidden space-y-3">
       <div class="bg-white dark:bg-zinc-900 rounded-2xl p-4 border border-zinc-200 dark:border-zinc-800 shadow-sm space-y-3.5">
         <div class="flex items-center justify-between gap-2">
@@ -331,9 +343,68 @@
     <div id="lbCaption" class="p-3 text-center text-xs text-zinc-300 bg-gradient-to-t from-black/85 to-transparent"></div>
   </div>
 
+  <!-- Custom Styled Dropdown Overlay -->
+  <div id="uiSelectOverlay" onclick="if(event.target===this) closeCustomSelect()" class="fixed inset-0 bg-black/60 backdrop-blur-[2px] z-[80] hidden flex items-end sm:items-center justify-center p-3">
+    <div class="bg-white dark:bg-zinc-900 w-full max-w-md rounded-3xl p-4 max-h-[82vh] flex flex-col gap-3 shadow-2xl border border-zinc-200/80 dark:border-zinc-800 animate-fade-up">
+      <div class="flex items-center justify-between border-b border-zinc-100 dark:border-zinc-800 pb-2 shrink-0">
+        <h3 id="uiSelectTitle" class="text-sm font-extrabold font-display">اختر من القائمة</h3>
+        <button type="button" onclick="closeCustomSelect()" class="p-1.5 rounded-xl text-zinc-400 hover:text-red-600 hover:bg-zinc-100 dark:hover:bg-zinc-800"><i data-lucide="x" class="w-5 h-5"></i></button>
+      </div>
+      <div id="uiSelectSearchWrap" class="relative hidden shrink-0">
+        <i data-lucide="search" class="w-4 h-4 text-zinc-400 absolute right-3 top-2.5"></i>
+        <input id="uiSelectSearch" oninput="renderCustomSelectOptions()" type="text" placeholder="ابحث في الخيارات..."
+          class="w-full pr-9 pl-3 py-2 text-xs bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl" />
+      </div>
+      <div id="uiSelectGroups" class="hidden flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar shrink-0"></div>
+      <div id="uiSelectList" class="overflow-y-auto space-y-1.5 pr-0.5 flex-1"></div>
+    </div>
+  </div>
+
+  <!-- Hierarchical Catalog Picker Overlay -->
+  <div id="uiCatalogOverlay" onclick="if(event.target===this) closeCatalogPicker()" class="fixed inset-0 bg-black/60 backdrop-blur-[2px] z-[85] hidden flex items-end sm:items-center justify-center p-3">
+    <div class="bg-white dark:bg-zinc-900 w-full max-w-lg rounded-3xl p-4 max-h-[85vh] overflow-y-auto space-y-3 shadow-2xl border border-zinc-200/80 dark:border-zinc-800 animate-fade-up">
+      <div class="flex items-center justify-between border-b border-zinc-100 dark:border-zinc-800 pb-2">
+        <h3 id="uiCatalogTitle" class="text-sm font-extrabold font-display">اختيار نوع المنتج من الكتالوج</h3>
+        <button type="button" onclick="closeCatalogPicker()" class="p-1.5 rounded-xl text-zinc-400 hover:text-red-600 hover:bg-zinc-100 dark:hover:bg-zinc-800"><i data-lucide="x" class="w-5 h-5"></i></button>
+      </div>
+      <div id="uiCatalogBody" class="space-y-3"></div>
+    </div>
+  </div>
+
+  <!-- Note Reminder / Alarm Editor Overlay -->
+  <div id="uiReminderOverlay" onclick="if(event.target===this) closeReminderModal()" class="fixed inset-0 bg-black/60 backdrop-blur-[2px] z-[88] hidden flex items-end sm:items-center justify-center p-3">
+    <div class="bg-white dark:bg-zinc-900 w-full max-w-md rounded-3xl p-4 max-h-[88vh] overflow-y-auto space-y-3 shadow-2xl border border-zinc-200/80 dark:border-zinc-800 animate-fade-up">
+      <div class="flex items-center justify-between border-b border-zinc-100 dark:border-zinc-800 pb-2">
+        <h3 id="uiReminderTitle" class="text-sm font-extrabold font-display">ضبط منبه في الكالندر</h3>
+        <button type="button" onclick="closeReminderModal()" class="p-1.5 rounded-xl text-zinc-400 hover:text-red-600 hover:bg-zinc-100 dark:hover:bg-zinc-800"><i data-lucide="x" class="w-5 h-5"></i></button>
+      </div>
+      <div id="uiReminderBody" class="space-y-3"></div>
+    </div>
+  </div>
+
+  <!-- Active Alarm Ringing Overlay -->
+  <div id="alarmRingOverlay" class="fixed inset-0 bg-black/75 backdrop-blur-sm z-[95] hidden flex items-center justify-center p-4">
+    <div class="bg-white dark:bg-zinc-900 w-full max-w-md rounded-3xl p-4 max-h-[86vh] overflow-y-auto space-y-3 shadow-2xl border-2 border-red-500 animate-fade-up">
+      <div class="flex items-center justify-between border-b border-zinc-100 dark:border-zinc-800 pb-2.5">
+        <div class="flex items-center gap-2">
+          <div class="w-9 h-9 rounded-2xl bg-red-600 text-white flex items-center justify-center animate-pulse">
+            <i data-lucide="bell-ring" class="w-5 h-5"></i>
+          </div>
+          <div>
+            <h3 class="text-sm font-extrabold font-display text-red-600 dark:text-red-400">منبه متابعة عميل</h3>
+            <div class="text-[10px] text-zinc-500">تذكير مجدول في الكالندر</div>
+          </div>
+        </div>
+        <button type="button" onclick="dismissAllActiveAlarms()" class="px-2.5 py-1.5 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-[11px] font-bold hover:text-red-600">إغلاق الصوت</button>
+      </div>
+      <div id="alarmRingBody" class="space-y-2.5"></div>
+    </div>
+  </div>
+
   <!-- Modular App Scripts -->
   <script src="js/utils.js"></script>
   <script src="js/data.js"></script>
+  <script src="js/ui.js"></script>
   <script src="js/storage.js"></script>
   <script src="js/media.js"></script>
   <script src="js/nav.js"></script>
@@ -341,6 +412,7 @@
   <script src="js/materials.js"></script>
   <script src="js/pricing.js"></script>
   <script src="js/clients.js"></script>
+  <script src="js/calendar.js"></script>
   <script src="js/portfolio.js"></script>
   <script src="js/app.js"></script>
 </body>

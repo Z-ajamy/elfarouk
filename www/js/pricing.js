@@ -97,9 +97,15 @@ function renderPricingGrid() {
     return;
   }
 
+  const childCountMap = new Map();
+  for (let i = 0; i < appData.pricingNodes.length; i++) {
+    const pid = appData.pricingNodes[i].parentId;
+    if (pid) childCountMap.set(pid, (childCountMap.get(pid) || 0) + 1);
+  }
+
   const typeBadge = (n) => {
     if (n.type === 'folder') {
-      const cnt = appData.pricingNodes.filter(k => k.parentId === n.id).length;
+      const cnt = childCountMap.get(n.id) || 0;
       return cnt ? `${cnt} عنصر` : 'مجلد';
     }
     if (n.type === 'general_item') return 'سعر عام';
@@ -153,7 +159,7 @@ function renderPricingGrid() {
 
 function togglePricingStar(id) {
   const n = appData.pricingNodes.find(x => x.id === id);
-  if (n) { n.starred = !n.starred; saveData(); renderPricingGrid(); }
+  if (n) { n.starred = !n.starred; saveData('pricingNodes'); renderPricingGrid(); }
 }
 
 function deletePricingNode(id) {
@@ -175,17 +181,18 @@ function deletePricingNode(id) {
       currentPriceFolderId = target ? target.parentId : null;
     }
     appData.pricingNodes = appData.pricingNodes.filter(n => !toDel.has(n.id));
-    saveData(); renderPricingGrid(); showToast('تم الحذف');
+    saveData('pricingNodes'); renderPricingGrid(); showToast('تم الحذف');
   });
 }
 
 function openAddPricingHere() {
   const rootType = getCurrentPriceRootType();
   if (!rootType) return;
-  document.getElementById('modalTitle').textContent = rootType === 'ready' ? 'إضافة مجلد أو ملف إكسيل' : (rootType === 'custom' ? 'إضافة مجلد أو تسعيرة مخصصة' : 'إضافة مجلد في السعر العام');
+  const title = rootType === 'ready' ? 'إضافة مجلد أو ملف إكسيل' : (rootType === 'custom' ? 'إضافة مجلد أو تسعيرة مخصصة' : 'إضافة مجلد في السعر العام');
+  let bodyHtml = '';
 
   if (rootType === 'ready') {
-    document.getElementById('modalBody').innerHTML = `
+    bodyHtml = `
       <div class="space-y-3 text-xs">
         <div class="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-900 space-y-2">
           <div class="font-bold text-emerald-800 dark:text-emerald-300">رفع ملف إكسيل جاهز (.xlsx / .xls / .csv):</div>
@@ -204,20 +211,44 @@ function openAddPricingHere() {
         </div>
       </div>`;
   } else if (rootType === 'custom') {
-    document.getElementById('modalBody').innerHTML = `
+    const kindSelectHtml = renderCustomSelect({
+      id: 'pnKind',
+      value: 'custom_item',
+      title: 'نوع العنصر',
+      options: [
+        { value: 'custom_item', label: 'تسعيرة مخصصة جديدة', sublabel: 'تجميع ماتيريالز + مارجين', emoji: '🛠️' },
+        { value: 'folder', label: 'مجلد فرعي', sublabel: 'لتنظيم عروض الأسعار', emoji: '📁' }
+      ],
+      onChange: (val) => {
+        const wrap = document.getElementById('pnProdWrap');
+        if (wrap) wrap.classList.toggle('hidden', val !== 'custom_item');
+      }
+    });
+    const prodPickerHtml = renderCatalogPickerField({
+      id: 'pnProdId',
+      value: '',
+      title: 'ربط بنوع منتج من الكتالوج (اختياري)',
+      placeholder: 'اختر نوع المنتج من الكتالوج (مجلد بمجلد)...',
+      onChange: (pid, node) => {
+        const nmEl = document.getElementById('pnName');
+        if (nmEl && node && !nmEl.value.trim()) nmEl.value = `تسعيرة: ${node.name}`;
+      }
+    });
+    bodyHtml = `
       <div class="space-y-2.5 text-xs">
         <div class="grid grid-cols-4 gap-2">
           <input id="pnEmoji" value="🛠️" class="col-span-1 p-2 text-center text-lg bg-zinc-50 dark:bg-zinc-800 border rounded-lg" />
           <input id="pnName" placeholder="الاسم (مثلاً: لافيدا 37×15 جمالون)" class="col-span-3 p-2 bg-zinc-50 dark:bg-zinc-800 border rounded-lg" />
         </div>
-        <select id="pnKind" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-lg font-bold">
-          <option value="custom_item">تسعيرة مخصصة جديدة (تجميع ماتيريالز + مارجين)</option>
-          <option value="folder">مجلد فرعي</option>
-        </select>
+        <div>${kindSelectHtml}</div>
+        <div id="pnProdWrap">
+          <label class="block text-[11px] font-bold text-zinc-500 mb-1">ربط بمنتج في الكتالوج (اختياري — هرمي)</label>
+          ${prodPickerHtml}
+        </div>
         <button onclick="saveNewCustomOrFolder()" class="w-full bg-red-600 text-white py-2.5 rounded-xl font-bold">إنشاء</button>
       </div>`;
   } else {
-    document.getElementById('modalBody').innerHTML = `
+    bodyHtml = `
       <div class="space-y-2.5 text-xs">
         <div class="grid grid-cols-4 gap-2">
           <input id="pnEmoji" value="📁" class="col-span-1 p-2 text-center text-lg bg-zinc-50 dark:bg-zinc-800 border rounded-lg" />
@@ -226,8 +257,7 @@ function openAddPricingHere() {
         <button onclick="saveNewPricingFolder('general')" class="w-full bg-red-600 text-white py-2.5 rounded-xl font-bold">إنشاء مجلد</button>
       </div>`;
   }
-  document.getElementById('modal').classList.remove('hidden');
-  renderLucide(document.getElementById('modalBody'));
+  openModal(title, bodyHtml);
 }
 
 function saveNewPricingFolder(rootType) {
@@ -238,7 +268,7 @@ function saveNewPricingFolder(rootType) {
     name, emoji: document.getElementById('pnEmoji').value.trim() || '📁',
     type: 'folder', starred: false, createdAt: Date.now()
   });
-  saveData(); closeModal(); renderPricingGrid(); showToast('تم إنشاء المجلد');
+  saveData('pricingNodes'); closeModal(); renderPricingGrid(); showToast('تم إنشاء المجلد');
 }
 
 function saveNewCustomOrFolder() {
@@ -252,11 +282,11 @@ function saveNewCustomOrFolder() {
     type: kind, starred: false, createdAt: Date.now()
   };
   if (kind === 'custom_item') {
-    newNode.linkedProductId = null;
+    newNode.linkedProductId = (document.getElementById('pnProdId') ? document.getElementById('pnProdId').value : '') || null;
     newNode.config = { areaLabel: '', areaM2: 0, margin: 50, lines: [] };
   }
   appData.pricingNodes.push(newNode);
-  saveData(); closeModal();
+  saveData('pricingNodes'); closeModal();
   if (kind === 'custom_item') openCustomBuilder(newNode.id);
   else renderPricingGrid();
 }
@@ -280,60 +310,87 @@ function openGeneralCalc(nodeId) {
 
   if (cid === 'shams_group') {
     showDepth = false; isDiscreteCount = true; widthLbl = 'العدد (شمسية)';
+    const shamsSelectHtml = renderCustomSelect({
+      id: 'gcSub',
+      value: '10500',
+      title: 'اختر نوع ومقاس الشمسية',
+      searchable: true,
+      groupTabs: true,
+      options: [
+        { value: '10500', label: 'عادي خشب — مربعة 3×3', sublabel: '10,500 ج', group: 'عادي خشب', emoji: '🪵' },
+        { value: '10000', label: 'عادي خشب — مثمنة 3×3', sublabel: '10,000 ج', group: 'عادي خشب', emoji: '🪵' },
+        { value: '12800', label: 'عادي خشب — مربعة 4×4', sublabel: '12,800 ج', group: 'عادي خشب', emoji: '🪵' },
+        { value: '12300', label: 'عادي خشب — مثمنة 4×4', sublabel: '12,300 ج', group: 'عادي خشب', emoji: '🪵' },
+        { value: '19500', label: 'عادي ألومنيوم — مربعة 3×3', sublabel: '19,500 ج', group: 'عادي ألومنيوم', emoji: '🔩' },
+        { value: '19000', label: 'عادي ألومنيوم — مثمنة 3×3', sublabel: '19,000 ج', group: 'عادي ألومنيوم', emoji: '🔩' },
+        { value: '22500', label: 'عادي ألومنيوم — مربعة 4×4', sublabel: '22,500 ج', group: 'عادي ألومنيوم', emoji: '🔩' },
+        { value: '22000', label: 'عادي ألومنيوم — مثمنة 4×4', sublabel: '22,000 ج', group: 'عادي ألومنيوم', emoji: '🔩' },
+        { value: '18500', label: 'كانتليفر خشب — مربعة 3×3', sublabel: '18,500 ج', group: 'كانتليفر خشب', emoji: '⛱️' },
+        { value: '18000', label: 'كانتليفر خشب — مثمنة 3×3', sublabel: '18,000 ج', group: 'كانتليفر خشب', emoji: '⛱️' },
+        { value: '23500', label: 'كانتليفر خشب — مربعة 4×4', sublabel: '23,500 ج', group: 'كانتليفر خشب', emoji: '⛱️' },
+        { value: '23000', label: 'كانتليفر خشب — مثمنة 4×4', sublabel: '23,000 ج', group: 'كانتليفر خشب', emoji: '⛱️' },
+        { value: '28500', label: 'كانتليفر ألومنيوم — مربعة 3×3', sublabel: '28,500 ج', group: 'كانتليفر ألومنيوم', emoji: '🏖️' },
+        { value: '28000', label: 'كانتليفر ألومنيوم — مثمنة 3×3', sublabel: '28,000 ج', group: 'كانتليفر ألومنيوم', emoji: '🏖️' },
+        { value: '34500', label: 'كانتليفر ألومنيوم — مربعة 4×4', sublabel: '34,500 ج', group: 'كانتليفر ألومنيوم', emoji: '🏖️' },
+        { value: '34000', label: 'كانتليفر ألومنيوم — مثمنة 4×4', sublabel: '34,000 ج', group: 'كانتليفر ألومنيوم', emoji: '🏖️' }
+      ],
+      onChange: () => runGeneralCalc(cid, node.name)
+    });
     subSelectHtml = `
       <div>
         <label class="block text-xs font-bold mb-1">اختر نوع ومقاس الشمسية</label>
-        <select id="gcSub" onchange="runGeneralCalc('${escAttr(cid)}', '${escAttr(node.name)}')" class="w-full p-2.5 text-sm bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl">
-          <option value="10500">عادي خشب — مربعة 3×3 (10,500 ج)</option>
-          <option value="10000">عادي خشب — مثمنة 3×3 (10,000 ج)</option>
-          <option value="12800">عادي خشب — مربعة 4×4 (12,800 ج)</option>
-          <option value="12300">عادي خشب — مثمنة 4×4 (12,300 ج)</option>
-          <option value="19500">عادي ألومنيوم — مربعة 3×3 (19,500 ج)</option>
-          <option value="19000">عادي ألومنيوم — مثمنة 3×3 (19,000 ج)</option>
-          <option value="22500">عادي ألومنيوم — مربعة 4×4 (22,500 ج)</option>
-          <option value="22000">عادي ألومنيوم — مثمنة 4×4 (22,000 ج)</option>
-          <option value="18500">كانتليفر خشب — مربعة 3×3 (18,500 ج)</option>
-          <option value="18000">كانتليفر خشب — مثمنة 3×3 (18,000 ج)</option>
-          <option value="23500">كانتليفر خشب — مربعة 4×4 (23,500 ج)</option>
-          <option value="23000">كانتليفر خشب — مثمنة 4×4 (23,000 ج)</option>
-          <option value="28500">كانتليفر ألومنيوم — مربعة 3×3 (28,500 ج)</option>
-          <option value="28000">كانتليفر ألومنيوم — مثمنة 3×3 (28,000 ج)</option>
-          <option value="34500">كانتليفر ألومنيوم — مربعة 4×4 (34,500 ج)</option>
-          <option value="34000">كانتليفر ألومنيوم — مثمنة 4×4 (34,000 ج)</option>
-        </select>
+        ${shamsSelectHtml}
       </div>`;
   } else if (cid === 'fc_group') {
     showDepth = false; isDiscreteCount = true; widthLbl = 'العدد (قطعة)';
     subSelectHtml = `
       <div>
         <label class="block text-xs font-bold mb-1">المقاس</label>
-        <select id="gcSub" onchange="runGeneralCalc('${escAttr(cid)}', '${escAttr(node.name)}')" class="w-full p-2.5 text-sm bg-zinc-50 dark:bg-zinc-800 border rounded-xl">
-          <option value="100000">فول كاسيت 5 متر (100,000 ج)</option>
-          <option value="85000">فول كاسيت 4 متر (85,000 ج)</option>
-        </select>
+        ${renderCustomSelect({
+          id: 'gcSub',
+          value: '100000',
+          title: 'اختر مقاس الفول كاسيت',
+          options: [
+            { value: '100000', label: 'فول كاسيت 5 متر', sublabel: '100,000 ج', emoji: '📦' },
+            { value: '85000', label: 'فول كاسيت 4 متر', sublabel: '85,000 ج', emoji: '📦' }
+          ],
+          onChange: () => runGeneralCalc(cid, node.name)
+        })}
       </div>`;
   } else if (cid === 'glass_group') {
     showMount = true;
     subSelectHtml = `
       <div>
         <label class="block text-xs font-bold mb-1">نوع الزجاج</label>
-        <select id="gcSub" onchange="runGeneralCalc('${escAttr(cid)}', '${escAttr(node.name)}')" class="w-full p-2.5 text-sm bg-zinc-50 dark:bg-zinc-800 border rounded-xl">
-          <option value="fixed">زجاج ثابت (3,000/م²)</option>
-          <option value="folding">زجاج فولدنج (5,700/م²)</option>
-          <option value="sliding">زجاج سلايدنج (5,500/م²)</option>
-          <option value="accordion">زجاج كورديون (8,700/م²)</option>
-          <option value="triplex">زجاج تربلكس 3×6مم (7,000/م² + قاعدة التثبيت)</option>
-        </select>
+        ${renderCustomSelect({
+          id: 'gcSub',
+          value: 'fixed',
+          title: 'اختر نوع الزجاج',
+          options: [
+            { value: 'fixed', label: 'زجاج ثابت', sublabel: '3,000/م²', emoji: '🪞' },
+            { value: 'folding', label: 'زجاج فولدنج', sublabel: '5,700/م²', emoji: '🪟' },
+            { value: 'sliding', label: 'زجاج سلايدنج', sublabel: '5,500/م²', emoji: '↔️' },
+            { value: 'accordion', label: 'زجاج كورديون', sublabel: '8,700/م²', emoji: '🚪' },
+            { value: 'triplex', label: 'زجاج تربلكس 3×6مم', sublabel: '7,000/م² + قاعدة التثبيت', emoji: '🛡️' }
+          ],
+          onChange: () => runGeneralCalc(cid, node.name)
+        })}
       </div>`;
   } else if (cid === 'curtain_group') {
     subSelectHtml = `
       <div>
         <label class="block text-xs font-bold mb-1">نوع الستارة</label>
-        <select id="gcSub" onchange="runGeneralCalc('${escAttr(cid)}', '${escAttr(node.name)}')" class="w-full p-2.5 text-sm bg-zinc-50 dark:bg-zinc-800 border rounded-xl">
-          <option value="pvc">ستارة PVC (1,800/م² + 15,000 موتور)</option>
-          <option value="fv">ستارة Face View (4,500/م² + 5,000 موتور)</option>
-          <option value="claro">ستارة كلارو ثابتة (1,200/م²)</option>
-        </select>
+        ${renderCustomSelect({
+          id: 'gcSub',
+          value: 'pvc',
+          title: 'اختر نوع الستارة',
+          options: [
+            { value: 'pvc', label: 'ستارة PVC', sublabel: '1,800/م² + 15,000 موتور', emoji: '🪟' },
+            { value: 'fv', label: 'ستارة Face View', sublabel: '4,500/م² + 5,000 موتور', emoji: '✨' },
+            { value: 'claro', label: 'ستارة كلارو ثابتة', sublabel: '1,200/م²', emoji: '📌' }
+          ],
+          onChange: () => runGeneralCalc(cid, node.name)
+        })}
       </div>`;
   } else if (cid === 'logo') {
     showDepth = false; isDiscreteCount = true; widthLbl = 'العدد (لوجو)';
@@ -342,6 +399,31 @@ function openGeneralCalc(nodeId) {
   }
 
   if (['lavida_m', 'wire', 'claro', 'fixed_nolight', 'fixed_light', 'tensile', 'panel'].includes(cid)) showMount = true;
+
+  const mountSelectHtml = showMount ? renderCustomSelect({
+    id: 'gcMount',
+    value: 'none',
+    title: 'طريقة التثبيت',
+    options: [
+      { value: 'none', label: 'قياسي' },
+      { value: 'plates', label: 'بلتات' },
+      { value: 'columns', label: 'أعمدة' }
+    ],
+    onChange: () => runGeneralCalc(cid, node.name)
+  }) : '';
+
+  const govSelectHtml = renderCustomSelect({
+    id: 'gcGov',
+    value: 'cairo',
+    title: 'المحافظة (النقل)',
+    options: [
+      { value: 'cairo', label: 'القاهرة / الجيزة', sublabel: '0 ج' },
+      { value: 'sokhna', label: 'السخنة', sublabel: '2,000/نقلة' },
+      { value: 'coast', label: 'الساحل / إسكندرية / أسوان', sublabel: '5,000/نقلة' },
+      { value: 'pickup', label: 'بدون نقل (تسليم مصنع)' }
+    ],
+    onChange: () => runGeneralCalc(cid, node.name)
+  });
 
   page.innerHTML = `
     <div class="flex items-center justify-between gap-2">
@@ -375,20 +457,11 @@ function openGeneralCalc(nodeId) {
       <div class="grid ${showMount ? 'grid-cols-2' : 'grid-cols-1'} gap-2">
         ${showMount ? `<div>
           <label class="block text-xs font-bold mb-1">التثبيت</label>
-          <select id="gcMount" onchange="runGeneralCalc('${escAttr(cid)}', '${escAttr(node.name)}')" class="w-full p-2.5 text-sm bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl">
-            <option value="none">قياسي</option>
-            <option value="plates">بلتات</option>
-            <option value="columns">أعمدة</option>
-          </select>
+          ${mountSelectHtml}
         </div>` : ''}
         <div>
           <label class="block text-xs font-bold mb-1">المحافظة (النقل)</label>
-          <select id="gcGov" onchange="runGeneralCalc('${escAttr(cid)}', '${escAttr(node.name)}')" class="w-full p-2.5 text-sm bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl">
-            <option value="cairo">القاهرة / الجيزة (0 ج)</option>
-            <option value="sokhna">السخنة (2,000/نقلة)</option>
-            <option value="coast">الساحل / إسكندرية / أسوان (5,000/نقلة)</option>
-            <option value="pickup">بدون نقل (تسليم مصنع)</option>
-          </select>
+          ${govSelectHtml}
         </div>
       </div>
 
@@ -422,7 +495,7 @@ function runGeneralCalc(cid, nodeName = '') {
   const gov = document.getElementById('gcGov').value;
   const subEl = document.getElementById('gcSub');
   const sub = subEl ? subEl.value : '';
-  const subText = subEl && subEl.selectedOptions[0] ? subEl.selectedOptions[0].textContent : '';
+  const subText = (typeof getCustomSelectSelectedLabel === 'function' ? getCustomSelectSelectedLabel('gcSub') : '') || '';
 
   const alerts = [];
   let area = w * d;
@@ -531,8 +604,7 @@ function jumpToProductPricing(productId) {
     return;
   }
   if (linked.length > 1) {
-    document.getElementById('modalTitle').textContent = `صفحات التسعير المرتبطة بـ: ${prod.name}`;
-    document.getElementById('modalBody').innerHTML = `
+    openModal(`صفحات التسعير المرتبطة بـ: ${prod.name}`, `
       <div class="space-y-2 text-xs">
         ${linked.map(l => `
           <button onclick="closeModal(); openTab('calculator'); openCustomBuilder('${escAttr(l.id)}')" class="w-full text-right p-3 rounded-xl bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 font-bold flex items-center justify-between hover:border-red-500">
@@ -540,9 +612,7 @@ function jumpToProductPricing(productId) {
             <i data-lucide="chevron-left" class="w-4 h-4 text-zinc-400"></i>
           </button>`).join('')}
         <button onclick="closeModal(); createLinkedCustomSheet('${escAttr(prod.id)}')" class="w-full bg-red-600 text-white py-2.5 rounded-xl font-bold">+ إنشاء صفحة تسعير مخصصة جديدة لهذا المنتج</button>
-      </div>`;
-    document.getElementById('modal').classList.remove('hidden');
-    renderLucide(document.getElementById('modalBody'));
+      </div>`);
     return;
   }
   createLinkedCustomSheet(productId);
@@ -563,7 +633,7 @@ function createLinkedCustomSheet(productId) {
     config: { areaLabel: '', areaM2: 0, margin: 50, lines: [] }
   };
   appData.pricingNodes.push(newNode);
-  saveData();
+  saveData('pricingNodes');
   openTab('calculator');
   openCustomBuilder(newNode.id);
   showToast('تم إنشاء صفحة تسعير مرتبطة بالمنتج');
@@ -580,13 +650,37 @@ function openCustomBuilder(nodeId) {
   const page = document.getElementById('pricingPageView');
   page.classList.remove('hidden');
 
-  const catalogOpts = `<option value="">— غير مرتبط بمنتج في الكتالوج —</option>` +
-    appData.nodes.map(n => `<option value="${escAttr(n.id)}" ${node.linkedProductId === n.id ? 'selected' : ''}>${escHtml(n.emoji || '')} ${escHtml(n.name)}</option>`).join('');
+  const catalogPickerHtml = renderCatalogPickerField({
+    id: 'csLinked',
+    value: node.linkedProductId || '',
+    title: 'ربط عرض السعر بمنتج في الكتالوج',
+    placeholder: 'اختر نوع المنتج من الكتالوج (مجلد بمجلد — اختياري)...',
+    onChange: () => saveCustomSheetHeader()
+  });
 
-  const matOptions = appData.materialGroups.map(g => `
-    <optgroup label="${escAttr((g.emoji || '') + ' ' + g.name)}">
-      ${g.items.map(i => `<option value="${escAttr(i.id)}">${escHtml(i.name)} — (السوق: ${fmt(i.cost)} ج/${matUnitLabel(i.priceMethod)})</option>`).join('')}
-    </optgroup>`).join('');
+  const matPickOptions = [];
+  (appData.materialGroups || []).forEach(g => {
+    const grpLabel = `${g.emoji ? g.emoji + ' ' : ''}${g.name}`;
+    (g.items || []).forEach(i => {
+      matPickOptions.push({
+        value: i.id,
+        label: i.name,
+        sublabel: `السوق: ${fmt(i.cost)} ج/${matUnitLabel(i.priceMethod)}`,
+        emoji: i.emoji || '🧵',
+        group: grpLabel
+      });
+    });
+  });
+  const matPickerHtml = renderCustomSelect({
+    id: 'cbMatPick',
+    value: matPickOptions[0] ? matPickOptions[0].value : '',
+    title: 'اختر خامة من قاعدة الماتيريالز',
+    placeholder: 'لا توجد خامات مسجلة بعد',
+    searchable: true,
+    groupTabs: true,
+    options: matPickOptions,
+    btnClass: 'bg-white dark:bg-zinc-900'
+  });
 
   const c = node.config;
   page.innerHTML = `
@@ -616,8 +710,8 @@ function openCustomBuilder(nodeId) {
           class="w-full text-base font-extrabold font-display bg-transparent border-b border-zinc-200 dark:border-zinc-700 pb-1.5 focus:border-red-600 focus:outline-none" />
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
           <div>
-            <label class="block text-[11px] text-zinc-500 mb-0.5">ربط بمنتج في الكتالوج (اختياري)</label>
-            <select id="csLinked" onchange="saveCustomSheetHeader()" class="w-full p-2 bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl">${catalogOpts}</select>
+            <label class="block text-[11px] text-zinc-500 mb-0.5">ربط بمنتج في الكتالوج (اختياري — هرمي)</label>
+            ${catalogPickerHtml}
           </div>
           <div class="grid grid-cols-2 gap-1.5">
             <div>
@@ -634,7 +728,7 @@ function openCustomBuilder(nodeId) {
 
       <div class="bg-zinc-50 dark:bg-zinc-800/50 p-3 rounded-2xl border border-zinc-200 dark:border-zinc-700 space-y-2">
         <label class="block text-[11px] font-bold text-zinc-500">اختر خامة من قاعدة الماتيريالز</label>
-        <select id="cbMatPick" class="w-full min-w-0 p-2.5 text-xs bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-xl">${matOptions}</select>
+        ${matPickerHtml}
         <div class="grid grid-cols-2 gap-2">
           <button onclick="addCustomMatLine()" class="bg-red-600 hover:bg-red-700 text-white py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1 shadow-sm">
             <i data-lucide="plus" class="w-4 h-4"></i> إضافة خامة
@@ -693,7 +787,7 @@ function saveCustomSheetHeader() {
   node.linkedProductId = document.getElementById('csLinked').value || null;
   node.config.areaLabel = document.getElementById('csAreaLbl').value.trim();
   node.config.areaM2 = Math.max(0, Number(document.getElementById('csAreaM2').value) || 0);
-  saveData();
+  saveData('pricingNodes');
 }
 
 function addCustomMatLine() {
@@ -715,7 +809,7 @@ function addCustomMatLine() {
     defaultPrice: it.cost,
     unitPrice: it.cost
   });
-  saveData(); renderCustomLines();
+  saveData('pricingNodes'); renderCustomLines();
 }
 
 function addCustomFreeLine() {
@@ -725,7 +819,7 @@ function addCustomFreeLine() {
     matId: null, title: 'بند مخصص (مصنعيات / نقل)', matName: 'بند حر',
     priceMethod: 'unit', calcMode: 'unit', qty: 1, factor: 1, defaultPrice: 0, unitPrice: 1000
   });
-  saveData(); renderCustomLines();
+  saveData('pricingNodes'); renderCustomLines();
 }
 
 function syncSheetMaterialPrices() {
@@ -742,7 +836,7 @@ function syncSheetMaterialPrices() {
       }
     }
   });
-  saveData(); renderCustomLines();
+  saveData('pricingNodes'); renderCustomLines();
   showToast(updated ? `تم تحديث أسعار ${updated} بند من الماتيريالز` : 'لا توجد بنود مرتبطة بماتيريالز');
 }
 
@@ -756,7 +850,7 @@ function duplicateCustomSheet() {
   copy.starred = false;
   copy.createdAt = Date.now();
   appData.pricingNodes.push(copy);
-  saveData();
+  saveData('pricingNodes');
   openCustomBuilder(copy.id);
   showToast('تم إنشاء نسخة جديدة قابلة للتعديل');
 }
@@ -841,15 +935,22 @@ function renderCustomLines() {
         </div>
 
         <div class="w-full">
-          <select onchange="editCustomLine(${idx}, 'calcMode', this.value)" class="w-full p-2 text-xs bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-lg font-bold">
-            <option value="m2" ${l.calcMode === 'm2' ? 'selected' : ''}>مساحة (م²)</option>
-            <option value="dims_m2" ${l.calcMode === 'dims_m2' ? 'selected' : ''}>طول × عرض (م²)</option>
-            <option value="linear" ${l.calcMode === 'linear' ? 'selected' : ''}>متر طولي (م.ط)</option>
-            <option value="kg" ${l.calcMode === 'kg' ? 'selected' : ''}>وزن مباشر (كجم)</option>
-            <option value="meters_kg" ${l.calcMode === 'meters_kg' ? 'selected' : ''}>أمتار × وزن المتر</option>
-            <option value="count_kg" ${l.calcMode === 'count_kg' ? 'selected' : ''}>عدد × وزن القطعة</option>
-            <option value="unit" ${l.calcMode === 'unit' ? 'selected' : ''}>عدد / وحدة</option>
-          </select>
+          ${renderCustomSelect({
+            id: `cbLineMode_${idx}`,
+            value: l.calcMode || 'm2',
+            title: 'طريقة حساب البند',
+            btnClass: 'bg-white dark:bg-zinc-900 py-2 rounded-lg',
+            options: [
+              { value: 'm2', label: 'مساحة (م²)' },
+              { value: 'dims_m2', label: 'طول × عرض (م²)' },
+              { value: 'linear', label: 'متر طولي (م.ط)' },
+              { value: 'kg', label: 'وزن مباشر (كجم)' },
+              { value: 'meters_kg', label: 'أمتار × وزن المتر' },
+              { value: 'count_kg', label: 'عدد × وزن القطعة' },
+              { value: 'unit', label: 'عدد / وحدة' }
+            ],
+            onChange: (val) => editCustomLine(idx, 'calcMode', val)
+          })}
         </div>
 
         <div class="grid ${needsFactor ? 'grid-cols-3' : 'grid-cols-2'} gap-2">
@@ -885,7 +986,7 @@ function toggleCustomLine(idx) {
   const node = appData.pricingNodes.find(n => n.id === activeCustomNodeId);
   if (!node || !node.config.lines[idx]) return;
   node.config.lines[idx].enabled = node.config.lines[idx].enabled === false ? true : false;
-  saveData(); renderCustomLines();
+  saveData('pricingNodes'); renderCustomLines();
 }
 
 function duplicateCustomLine(idx) {
@@ -894,7 +995,7 @@ function duplicateCustomLine(idx) {
   const copy = JSON.parse(JSON.stringify(node.config.lines[idx]));
   copy.title = (copy.title || copy.matName) + ' (2)';
   node.config.lines.splice(idx + 1, 0, copy);
-  saveData(); renderCustomLines(); showToast('تم تكرار البند');
+  saveData('pricingNodes'); renderCustomLines(); showToast('تم تكرار البند');
 }
 
 function moveCustomLine(idx, dir) {
@@ -904,7 +1005,7 @@ function moveCustomLine(idx, dir) {
   if (target < 0 || target >= node.config.lines.length) return;
   const arr = node.config.lines;
   [arr[idx], arr[target]] = [arr[target], arr[idx]];
-  saveData(); renderCustomLines();
+  saveData('pricingNodes'); renderCustomLines();
 }
 
 function editCustomLine(idx, key, val) {
@@ -916,7 +1017,7 @@ function editCustomLine(idx, key, val) {
     if (key === 'calcMode') renderCustomLines();
   } else {
     line[key] = Math.max(0, Number(toAsciiDigits(val)) || 0);
-    saveData();
+    saveData('pricingNodes');
     updateCustomTotals();
     const cards = document.getElementById('cbLines').children;
     if (cards[idx]) {
@@ -941,7 +1042,7 @@ function editCustomLine(idx, key, val) {
     }
     return;
   }
-  saveData();
+  saveData('pricingNodes');
   updateCustomTotals();
 }
 
@@ -949,7 +1050,7 @@ function removeCustomLine(idx) {
   const node = appData.pricingNodes.find(n => n.id === activeCustomNodeId);
   if (!node) return;
   node.config.lines.splice(idx, 1);
-  saveData(); renderCustomLines();
+  saveData('pricingNodes'); renderCustomLines();
 }
 
 function syncMarginNum(v) {
@@ -983,13 +1084,15 @@ function updateCustomTotals(overrideMargin) {
   } else {
     row.classList.add('hidden');
   }
-  saveData();
+  saveData('pricingNodes');
 }
 
 /* ==================== 3. READY EXCEL VIEWER (LAZY PAYLOAD + PAGINATION FOR 20K+ ROWS) ==================== */
 let xlZoom = 100;
+const _colLetterCache = [];
 
 function colIndexToLetter(c) {
+  if (_colLetterCache[c]) return _colLetterCache[c];
   let s = '';
   let n = c + 1;
   while (n > 0) {
@@ -997,6 +1100,7 @@ function colIndexToLetter(c) {
     s = String.fromCharCode(65 + rem) + s;
     n = Math.floor((n - 1) / 26);
   }
+  _colLetterCache[c] = s;
   return s;
 }
 
@@ -1040,7 +1144,7 @@ async function uploadExcelFile(ev) {
       ...savedPaths
     };
     appData.pricingNodes.push(newNode);
-    saveData();
+    saveData('pricingNodes');
     hideMediaProgress();
     closeModal();
     openExcelViewer(newNode.id);
@@ -1216,8 +1320,9 @@ function renderExcelTable() {
       const row = rows[r] || [];
       let rowMatched = false;
       for (let c = 0; c < row.length; c++) {
-        const val = row[c] !== undefined && row[c] !== null ? String(row[c]) : '';
-        if (val && normalizeAr(val).includes(q)) {
+        const raw = row[c];
+        if (raw === '' || raw === undefined || raw === null) continue;
+        if (normalizeAr(String(raw)).includes(q)) {
           matchCellCount++;
           rowMatched = true;
         }

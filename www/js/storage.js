@@ -14,6 +14,8 @@ let appData = null;
 let _coreDbPromise = null;
 let _saveTimer = null;
 let _flushQueue = Promise.resolve();
+const _dirtyTables = new Set();
+let _lastHeaderBadgeState = '';
 let _storageStatus = {
   isNative: false,
   activeMode: 'web',
@@ -376,13 +378,22 @@ function flushDirtyRows(options = {}) {
 
 async function _performFlushDirtyRows(options = {}) {
   if (!appData) return;
-  const { markUserEdited = true, skipExternal = false } = options;
+  const { markUserEdited = true, skipExternal = false, useDirtySet = false } = options;
   const canWriteExternal = !skipExternal && (
     (getNativePlugin() && _storageStatus.activeMode !== 'none') || !!_webDirHandle
   );
 
+  let targetTables = TABLES;
+  if (useDirtySet && _dirtyTables.size > 0) {
+    targetTables = Array.from(_dirtyTables).filter(t => TABLES.includes(t));
+    _dirtyTables.clear();
+  } else {
+    _dirtyTables.clear();
+  }
+  if (!targetTables.length) targetTables = TABLES;
+
   let changedCount = 0;
-  for (const t of TABLES) {
+  for (const t of targetTables) {
     const prevMap = _rowHashes[t];
     const currList = appData[t] || [];
     const currIds = new Set();
@@ -423,9 +434,19 @@ async function _performFlushDirtyRows(options = {}) {
   }
 }
 
-function saveData() {
+function saveData(tableHint = null) {
+  if (Array.isArray(tableHint)) {
+    tableHint.forEach(t => { if (t) _dirtyTables.add(t); });
+  } else if (typeof tableHint === 'string' && tableHint) {
+    _dirtyTables.add(tableHint);
+  } else {
+    TABLES.forEach(t => _dirtyTables.add(t));
+  }
+  if (_dirtyTables.has('nodes') && typeof invalidateCatalogIndex === 'function') {
+    invalidateCatalogIndex();
+  }
   clearTimeout(_saveTimer);
-  _saveTimer = setTimeout(() => { flushDirtyRows({ markUserEdited: true }); }, 160);
+  _saveTimer = setTimeout(() => { flushDirtyRows({ markUserEdited: true, useDirtySet: true }); }, 200);
 }
 
 /* ==================== MEDIA & EXCEL BINARY PERSISTENCE ==================== */
@@ -675,8 +696,8 @@ function countSummary(data) {
 }
 
 function showExternalConflictModal(extData, localData) {
-  document.getElementById('modalTitle').textContent = 'تم العثور على بيانات محفوظة مسبقاً';
-  document.getElementById('modalBody').innerHTML = `
+  window._pendingConflictData = { extData, localData };
+  openModal('تم العثور على بيانات محفوظة مسبقاً', `
     <div class="space-y-3 text-xs">
       <div class="p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-900 space-y-1">
         <div class="font-extrabold text-emerald-800 dark:text-emerald-300">البيانات الموجودة في المجلد المستقل:</div>
@@ -693,9 +714,7 @@ function showExternalConflictModal(extData, localData) {
       <button onclick="resolveExternalConflict('merge')" class="w-full py-2.5 px-3 rounded-xl bg-zinc-900 dark:bg-zinc-700 text-white font-bold">
         دمج التعديلات المحلية مع الداتا الموجودة
       </button>
-    </div>`;
-  window._pendingConflictData = { extData, localData };
-  document.getElementById('modal').classList.remove('hidden');
+    </div>`);
 }
 
 async function resolveExternalConflict(choice) {
@@ -725,12 +744,14 @@ async function resolveExternalConflict(choice) {
 }
 
 function refreshAllViewsAfterStorageChange() {
+  if (typeof invalidateCatalogIndex === 'function') invalidateCatalogIndex();
   currentFolderId = null;
   currentMatGroupId = null;
   currentPriceFolderId = null;
   activeClientId = null;
   if (typeof openTab === 'function') openTab(activeTab || 'products');
   updateStorageStatusUI();
+  if (typeof syncAllScheduledReminders === 'function') syncAllScheduledReminders();
 }
 
 async function initPersistentStorage() {
@@ -1055,8 +1076,10 @@ async function updateStorageStatusUI(lastChangedCount = 0) {
 
   const isIndependent = _storageStatus.activeMode === 'direct' || _storageStatus.activeMode === 'saf' || _storageStatus.activeMode === 'web-fs';
   const needsPerm = _storageStatus.isNative && _storageStatus.activeMode === 'none';
+  const badgeStateKey = needsPerm ? 'perm' : (isIndependent ? 'ind' : 'web');
 
-  if (headerPill) {
+  if (headerPill && _lastHeaderBadgeState !== badgeStateKey) {
+    _lastHeaderBadgeState = badgeStateKey;
     if (needsPerm) {
       headerPill.className = 'h-9 px-2.5 rounded-xl bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-800 flex items-center gap-1.5 text-[11px] font-extrabold animate-pulse';
       headerPill.innerHTML = '<span class="w-2 h-2 rounded-full bg-amber-500"></span><span>تفعيل الحفظ المستقل</span>';
@@ -1069,6 +1092,9 @@ async function updateStorageStatusUI(lastChangedCount = 0) {
       renderLucide(headerPill);
     }
   }
+
+  const isBackupTabActive = (typeof activeTab !== 'undefined' && activeTab === 'backup');
+  if (!isBackupTabActive) return;
 
   if (badge) {
     if (needsPerm) {

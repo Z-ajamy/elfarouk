@@ -1,0 +1,1203 @@
+// Elfarouk Egypt — Calendar, Multi-Alarm Note Reminders & Native Alarm Sync
+
+let _draftNoteClientId = null;
+let _draftNoteReminders = [];
+let _highlightLogId = null;
+
+let _calYear = new Date().getFullYear();
+let _calMonth = new Date().getMonth(); // 0-11
+let _calSelectedDate = '';
+let _calFilter = 'upcoming';
+let _calLimit = 40;
+
+let _remModalState = null;
+let _remCheckInterval = null;
+let _remNextTimeout = null;
+let _syncAlarmsTimer = null;
+let _earliestDueCheckMs = 0; // 0 = unknown, Infinity = none due
+let _activeRingItems = [];
+let _alarmAudioCtx = null;
+let _alarmChimeInterval = null;
+let _alarmAutoStopTimer = null;
+let _nativePermCache = null;
+
+const AR_MONTHS = [
+  'يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو',
+  'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'
+];
+const AR_WEEKDAYS_FULL = ['الأحد', 'الإثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
+const AR_WEEKDAYS_SAT_FIRST = ['سبت', 'أحد', 'إثنين', 'ثلاثاء', 'أربعاء', 'خميس', 'جمعة'];
+
+function localDateStr(d = new Date()) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function localTimeStr(d = new Date()) {
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+function addDaysToDateStr(dateStr, days) {
+  const parts = String(dateStr || localDateStr()).split('-').map(Number);
+  const d = (parts.length === 3 && parts[0] && parts[1] && parts[2])
+    ? new Date(parts[0], parts[1] - 1, parts[2])
+    : new Date();
+  d.setDate(d.getDate() + (Number(days) || 0));
+  return localDateStr(d);
+}
+
+function parseReminderTimestamp(dateStr, timeStr) {
+  const dParts = toAsciiDigits(dateStr || '').trim().split('-').map(Number);
+  const tParts = toAsciiDigits(timeStr || '').trim().split(':').map(Number);
+  if (dParts.length !== 3 || !dParts[0] || !dParts[1] || !dParts[2]) return 0;
+  const hh = (tParts.length >= 1 && isFinite(tParts[0])) ? tParts[0] : 9;
+  const mm = (tParts.length >= 2 && isFinite(tParts[1])) ? tParts[1] : 0;
+  const dt = new Date(dParts[0], dParts[1] - 1, dParts[2], hh, mm, 0, 0);
+  const ts = dt.getTime();
+  return isFinite(ts) ? ts : 0;
+}
+
+function formatTime12hAr(timeStr) {
+  const parts = toAsciiDigits(timeStr || '').split(':').map(Number);
+  if (parts.length < 2 || !isFinite(parts[0]) || !isFinite(parts[1])) return timeStr || '';
+  let h = parts[0];
+  const m = String(parts[1]).padStart(2, '0');
+  const period = h >= 12 ? 'م' : 'ص';
+  h = h % 12;
+  if (h === 0) h = 12;
+  return `${h}:${m} ${period}`;
+}
+
+function formatDateFriendlyAr(dateStr) {
+  const today = localDateStr();
+  const tomorrow = addDaysToDateStr(today, 1);
+  const yesterday = addDaysToDateStr(today, -1);
+  const parts = String(dateStr || '').split('-').map(Number);
+  if (parts.length !== 3 || !parts[0]) return dateStr || '';
+  const dt = new Date(parts[0], parts[1] - 1, parts[2]);
+  const wk = AR_WEEKDAYS_FULL[dt.getDay()] || '';
+  if (dateStr === today) return `اليوم (${dateStr})`;
+  if (dateStr === tomorrow) return `غداً (${dateStr})`;
+  if (dateStr === yesterday) return `أمس (${dateStr})`;
+  return `${wk} ${dateStr}`;
+}
+
+function deterministicNotifId(remId) {
+  const s = String(remId || '');
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  const pos = (h >>> 0) % 2000000000;
+  return 10000 + pos;
+}
+
+function getAllReminders() {
+  const list = [];
+  if (!appData || !Array.isArray(appData.clients)) return list;
+  appData.clients.forEach(c => {
+    (c.logs || []).forEach(l => {
+      (l.reminders || []).forEach(r => {
+        if (!r || !r.id) return;
+        const atMs = Number(r.atMs) || parseReminderTimestamp(r.date, r.time);
+        list.push({
+          client: c,
+          log: l,
+          reminder: { ...r, atMs }
+        });
+      });
+    });
+  });
+  return list;
+}
+
+function findReminderContext(clientId, logId, remId) {
+  const client = (appData.clients || []).find(c => c.id === clientId);
+  if (!client) return null;
+  const log = (client.logs || []).find(l => l.id === logId);
+  if (!log) return null;
+  if (!Array.isArray(log.reminders)) log.reminders = [];
+  const idx = log.reminders.findIndex(r => r.id === remId);
+  return { client, log, reminder: idx >= 0 ? log.reminders[idx] : null, idx };
+}
+
+/* ==================== DRAFT REMINDERS IN CLIENT COMPOSER ==================== */
+function ensureDraftRemindersForClient(cid) {
+  if (_draftNoteClientId !== cid) {
+    _draftNoteClientId = cid;
+    _draftNoteReminders = [];
+  }
+}
+
+function consumeDraftRemindersForClient(cid) {
+  if (_draftNoteClientId !== cid || !_draftNoteReminders.length) return [];
+  const copy = _draftNoteReminders.map(r => ({
+    ...r,
+    id: r.id || uid('rem'),
+    atMs: parseReminderTimestamp(r.date, r.time),
+    done: false,
+    firedAt: 0,
+    createdAt: r.createdAt || Date.now()
+  }));
+  _draftNoteReminders = [];
+  return copy;
+}
+
+function removeDraftReminder(idx) {
+  if (idx < 0 || idx >= _draftNoteReminders.length) return;
+  _draftNoteReminders.splice(idx, 1);
+  renderDraftRemindersUI();
+}
+
+function renderDraftRemindersUI() {
+  const strip = document.getElementById('draftRemindersStrip');
+  const badge = document.getElementById('draftRemCountBadge');
+  if (badge) {
+    if (_draftNoteReminders.length > 0) {
+      badge.textContent = String(_draftNoteReminders.length);
+      badge.classList.remove('hidden');
+    } else {
+      badge.classList.add('hidden');
+    }
+  }
+  if (!strip) return;
+  if (!_draftNoteReminders.length) {
+    strip.classList.add('hidden');
+    strip.innerHTML = '';
+    return;
+  }
+  strip.classList.remove('hidden');
+  strip.innerHTML = `
+    <div class="bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/80 rounded-xl p-2.5 space-y-1.5">
+      <div class="flex items-center justify-between gap-2 text-[11px]">
+        <span class="font-extrabold text-amber-800 dark:text-amber-300 flex items-center gap-1">
+          <i data-lucide="alarm-clock" class="w-3.5 h-3.5"></i>
+          منبهات مجدولة لهذه الملاحظة (${_draftNoteReminders.length})
+        </span>
+        <button type="button" onclick="openDraftReminderModal()" class="text-red-600 dark:text-red-400 font-extrabold hover:underline">+ منبه آخر</button>
+      </div>
+      <div class="space-y-1.5">
+        ${_draftNoteReminders.map((r, i) => `
+          <div class="bg-white dark:bg-zinc-900 border border-amber-200/80 dark:border-zinc-700 rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]">
+            <div class="min-w-0 flex-1">
+              <div class="font-bold text-zinc-900 dark:text-zinc-100 flex items-center gap-1.5 flex-wrap">
+                <span>📅 ${escHtml(formatDateFriendlyAr(r.date))}</span>
+                <span class="text-red-600 dark:text-red-400 font-extrabold">⏰ ${escHtml(formatTime12hAr(r.time))}</span>
+              </div>
+              ${r.desc ? `<div class="text-[10px] text-zinc-500 dark:text-zinc-400 truncate mt-0.5">${escHtml(r.desc)}</div>` : ''}
+            </div>
+            <div class="flex items-center gap-1 shrink-0">
+              <button type="button" onclick="openReminderModal({ mode: 'draft', draftIndex: ${i} })" class="p-1 text-zinc-400 hover:text-zinc-800 dark:hover:text-white"><i data-lucide="pencil" class="w-3.5 h-3.5"></i></button>
+              <button type="button" onclick="removeDraftReminder(${i})" class="p-1 text-zinc-400 hover:text-red-600"><i data-lucide="x" class="w-3.5 h-3.5"></i></button>
+            </div>
+          </div>`).join('')}
+      </div>
+    </div>`;
+  renderLucide(strip);
+}
+
+function openDraftReminderModal() {
+  if (!activeClientId) return;
+  ensureDraftRemindersForClient(activeClientId);
+  openReminderModal({ mode: 'draft', clientId: activeClientId });
+}
+
+/* ==================== RENDER REMINDERS ON SAVED CLIENT NOTES ==================== */
+function renderLogRemindersHtml(clientId, log) {
+  const rems = Array.isArray(log.reminders) ? log.reminders : [];
+  if (!rems.length) return '';
+  const now = Date.now();
+  const sorted = [...rems].sort((a, b) => (a.atMs || 0) - (b.atMs || 0));
+
+  return `
+    <div class="mt-2 pt-2 border-t border-zinc-100 dark:border-zinc-800 space-y-1.5">
+      <div class="flex items-center justify-between gap-2 text-[10px]">
+        <span class="font-extrabold text-zinc-500 dark:text-zinc-400 flex items-center gap-1">
+          <i data-lucide="calendar" class="w-3 h-3 text-red-600"></i>
+          تنبيهات الكالندر (${sorted.length})
+        </span>
+        <button type="button" onclick="openReminderModal({ mode: 'log', clientId: '${escAttr(clientId)}', logId: '${escAttr(log.id)}' })"
+          class="font-extrabold text-red-600 dark:text-red-400 hover:underline">+ إضافة منبه</button>
+      </div>
+      <div class="space-y-1">
+        ${sorted.map(r => {
+          const atMs = Number(r.atMs) || parseReminderTimestamp(r.date, r.time);
+          const isOverdue = !r.done && atMs <= now;
+          const badge = r.done
+            ? '<span class="px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 font-bold">تم</span>'
+            : (isOverdue
+              ? '<span class="px-1.5 py-0.5 rounded bg-red-100 dark:bg-red-950 text-red-700 dark:text-red-300 font-bold">مستحق</span>'
+              : '<span class="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 font-bold">مجدول</span>');
+          return `
+            <div class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl border text-[11px] ${r.done ? 'bg-zinc-50/70 dark:bg-zinc-800/40 border-zinc-200/70 dark:border-zinc-800 opacity-70' : (isOverdue ? 'bg-red-50/70 dark:bg-red-950/30 border-red-200 dark:border-red-900' : 'bg-zinc-50 dark:bg-zinc-800/80 border-zinc-200 dark:border-zinc-700')}">
+              <button type="button" onclick="toggleReminderDone('${escAttr(clientId)}', '${escAttr(log.id)}', '${escAttr(r.id)}')"
+                title="${r.done ? 'إعادة التفعيل' : 'تحديد كمكتمل'}" class="shrink-0 p-0.5 text-zinc-500 hover:text-emerald-600">
+                <i data-lucide="${r.done ? 'check-circle' : 'circle'}" class="w-4 h-4 ${r.done ? 'text-emerald-600' : ''}"></i>
+              </button>
+              <div class="min-w-0 flex-1 ${r.done ? 'line-through' : ''}">
+                <div class="flex items-center gap-1.5 flex-wrap font-bold">
+                  <span>${escHtml(formatDateFriendlyAr(r.date))}</span>
+                  <span class="text-red-600 dark:text-red-400">${escHtml(formatTime12hAr(r.time))}</span>
+                  ${badge}
+                </div>
+                ${r.desc ? `<div class="text-[10px] text-zinc-600 dark:text-zinc-300 mt-0.5 whitespace-pre-wrap">${escHtml(r.desc)}</div>` : ''}
+              </div>
+              <div class="flex items-center gap-0.5 shrink-0">
+                <button type="button" onclick="openReminderModal({ mode: 'log', clientId: '${escAttr(clientId)}', logId: '${escAttr(log.id)}', reminderId: '${escAttr(r.id)}' })"
+                  class="p-1 text-zinc-400 hover:text-zinc-900 dark:hover:text-white"><i data-lucide="pencil" class="w-3 h-3"></i></button>
+                <button type="button" onclick="deleteLogReminder('${escAttr(clientId)}', '${escAttr(log.id)}', '${escAttr(r.id)}')"
+                  class="p-1 text-zinc-400 hover:text-red-600"><i data-lucide="trash-2" class="w-3 h-3"></i></button>
+              </div>
+            </div>`;
+        }).join('')}
+      </div>
+    </div>`;
+}
+
+/* ==================== REMINDER EDITOR MODAL (DRAFT / LOG / CALENDAR) ==================== */
+function openReminderModal(opts = {}) {
+  const overlay = document.getElementById('uiReminderOverlay');
+  if (!overlay) return;
+
+  const mode = opts.mode || 'draft';
+  const clientId = opts.clientId || activeClientId || ((appData.clients && appData.clients[0]) ? appData.clients[0].id : '');
+  const logId = opts.logId || '';
+  const reminderId = opts.reminderId || '';
+  const draftIndex = typeof opts.draftIndex === 'number' ? opts.draftIndex : -1;
+
+  let existing = null;
+  if (mode === 'draft' && draftIndex >= 0 && _draftNoteReminders[draftIndex]) {
+    existing = _draftNoteReminders[draftIndex];
+  } else if (mode === 'log' && reminderId) {
+    const ctx = findReminderContext(clientId, logId, reminderId);
+    if (ctx && ctx.reminder) existing = ctx.reminder;
+  }
+
+  const nowPlusHour = new Date(Date.now() + 60 * 60 * 1000);
+  const defDate = existing ? existing.date : (opts.defaultDate || localDateStr());
+  const defTime = existing ? existing.time : `${String(nowPlusHour.getHours()).padStart(2, '0')}:00`;
+  const defDesc = existing ? (existing.desc || '') : '';
+
+  _remModalState = { mode, clientId, logId, reminderId, draftIndex };
+
+  const isEditing = !!existing;
+  document.getElementById('uiReminderTitle').textContent = isEditing ? 'تعديل المنبه / الموعد' : 'ضبط منبه في الكالندر';
+
+  let calendarTargetHtml = '';
+  if (mode === 'calendar' && !isEditing) {
+    const clients = appData.clients || [];
+    if (!clients.length) {
+      document.getElementById('uiReminderBody').innerHTML = `
+        <div class="text-center py-6 space-y-3 text-xs">
+          <div class="text-3xl">👥</div>
+          <div class="font-bold text-zinc-600 dark:text-zinc-300">أضف عميلاً أولاً لتتمكن من ربط الموعد بملاحظته</div>
+          <button type="button" onclick="closeReminderModal(); openTab('clients'); openAddClientModal();" class="bg-red-600 text-white px-4 py-2.5 rounded-xl font-bold">+ إضافة عميل جديد</button>
+        </div>`;
+      overlay.classList.remove('hidden');
+      renderLucide(overlay);
+      return;
+    }
+    const cliOptions = clients.map(c => ({
+      value: c.id,
+      label: c.name,
+      sublabel: `${c.phone || ''} ${c.area ? '• ' + c.area : ''}`.trim()
+    }));
+    calendarTargetHtml = `
+      <div class="space-y-2 border-b border-zinc-100 dark:border-zinc-800 pb-2.5">
+        <div>
+          <label class="block text-[11px] font-bold text-zinc-500 mb-1">العميل</label>
+          ${renderCustomSelect({
+            id: 'remClientPick',
+            value: clientId,
+            options: cliOptions,
+            title: 'اختر العميل',
+            searchable: true,
+            onChange: (newCid) => { if (_remModalState) _remModalState.clientId = newCid; }
+          })}
+        </div>
+        <div>
+          <label class="block text-[11px] font-bold text-zinc-500 mb-1">نص الملاحظة المرتبطة</label>
+          <textarea id="remNewNoteText" rows="2" placeholder="اكتب نص الملاحظة للعميل (مثلاً: متابعة عرض السعر أو موعد المعاينة)..."
+            class="w-full p-2.5 text-xs bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl"></textarea>
+        </div>
+      </div>`;
+  }
+
+  let existingListPreview = '';
+  if (mode === 'draft' && _draftNoteReminders.length > 0 && !isEditing) {
+    existingListPreview = renderRemModalQueuedList(_draftNoteReminders);
+  } else if (mode === 'log' && logId && !isEditing) {
+    const ctx = findReminderContext(clientId, logId, '');
+    if (ctx && ctx.log && Array.isArray(ctx.log.reminders) && ctx.log.reminders.length > 0) {
+      existingListPreview = renderRemModalQueuedList(ctx.log.reminders);
+    }
+  }
+
+  document.getElementById('uiReminderBody').innerHTML = `
+    <div class="space-y-3 text-xs">
+      ${calendarTargetHtml}
+
+      <div class="space-y-1.5">
+        <label class="block text-[11px] font-bold text-zinc-500">التاريخ (اليوم)</label>
+        <input id="remDate" type="date" value="${escAttr(defDate)}" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl font-bold" />
+        <div class="flex items-center gap-1.5 flex-wrap">
+          <button type="button" onclick="setRemPresetDate(0)" class="px-2.5 py-1 rounded-lg bg-zinc-100 dark:bg-zinc-800 hover:bg-red-50 hover:text-red-600 font-bold text-[11px]">اليوم</button>
+          <button type="button" onclick="setRemPresetDate(1)" class="px-2.5 py-1 rounded-lg bg-zinc-100 dark:bg-zinc-800 hover:bg-red-50 hover:text-red-600 font-bold text-[11px]">غداً</button>
+          <button type="button" onclick="setRemPresetDate(2)" class="px-2.5 py-1 rounded-lg bg-zinc-100 dark:bg-zinc-800 hover:bg-red-50 hover:text-red-600 font-bold text-[11px]">بعد يومين</button>
+          <button type="button" onclick="setRemPresetDate(7)" class="px-2.5 py-1 rounded-lg bg-zinc-100 dark:bg-zinc-800 hover:bg-red-50 hover:text-red-600 font-bold text-[11px]">بعد أسبوع</button>
+        </div>
+      </div>
+
+      <div class="space-y-1.5">
+        <label class="block text-[11px] font-bold text-zinc-500">الساعة (موعد التنبيه)</label>
+        <input id="remTime" type="time" value="${escAttr(defTime)}" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl font-bold" />
+        <div class="flex items-center gap-1.5 flex-wrap">
+          ${[
+            ['10:00', '10:00 ص'],
+            ['12:00', '12:00 م'],
+            ['14:00', '2:00 م'],
+            ['16:00', '4:00 م'],
+            ['18:00', '6:00 م'],
+            ['20:00', '8:00 م']
+          ].map(([val, lbl]) => `<button type="button" onclick="setRemPresetTime('${val}')" class="px-2 py-1 rounded-lg bg-zinc-100 dark:bg-zinc-800 hover:bg-red-50 hover:text-red-600 font-bold text-[11px]">${lbl}</button>`).join('')}
+        </div>
+      </div>
+
+      <div class="space-y-1">
+        <label class="block text-[11px] font-bold text-zinc-500">وصف التنبيه (اختياري)</label>
+        <input id="remDesc" value="${escAttr(defDesc)}" placeholder="مثلاً: مكالمة تأكيد المقاس / تذكير قبل المعاينة بساعة..."
+          class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl" />
+      </div>
+
+      <div id="remModalQueuedWrap">${existingListPreview}</div>
+
+      <div class="space-y-2 pt-1">
+        <button type="button" onclick="saveReminderFromModal(false)" class="w-full bg-red-600 hover:bg-red-700 text-white py-2.5 rounded-xl font-extrabold flex items-center justify-center gap-1.5 shadow-sm">
+          <i data-lucide="bell-ring" class="w-4 h-4"></i>
+          <span>${isEditing ? 'حفظ تعديل المنبه' : 'حفظ المنبه'}</span>
+        </button>
+        ${!isEditing ? `
+          <button type="button" onclick="saveReminderFromModal(true)" class="w-full bg-zinc-900 dark:bg-zinc-800 hover:opacity-90 text-white py-2.5 rounded-xl font-bold flex items-center justify-center gap-1.5">
+            <i data-lucide="plus" class="w-4 h-4 text-red-400"></i>
+            <span>حفظ وإضافة منبه آخر لنفس الملاحظة</span>
+          </button>` : ''}
+      </div>
+    </div>`;
+
+  overlay.classList.remove('hidden');
+  renderLucide(overlay);
+}
+
+function renderRemModalQueuedList(list) {
+  if (!list || !list.length) return '';
+  return `
+    <div class="bg-zinc-50 dark:bg-zinc-800/70 border border-zinc-200 dark:border-zinc-700 rounded-xl p-2.5 space-y-1">
+      <div class="text-[10px] font-extrabold text-zinc-500">المنبهات المضافة لهذه الملاحظة (${list.length}):</div>
+      ${list.map(r => `
+        <div class="text-[11px] font-bold flex items-center gap-1.5 flex-wrap text-zinc-800 dark:text-zinc-200">
+          <span>🔔 ${escHtml(r.date)}</span>
+          <span class="text-red-600 dark:text-red-400">${escHtml(formatTime12hAr(r.time))}</span>
+          ${r.desc ? `<span class="text-zinc-500 font-normal truncate">— ${escHtml(r.desc)}</span>` : ''}
+        </div>`).join('')}
+    </div>`;
+}
+
+function setRemPresetDate(offsetDays) {
+  const el = document.getElementById('remDate');
+  if (el) el.value = addDaysToDateStr(localDateStr(), offsetDays);
+}
+
+function setRemPresetTime(hhmm) {
+  const el = document.getElementById('remTime');
+  if (el) el.value = hhmm;
+}
+
+function closeReminderModal() {
+  const overlay = document.getElementById('uiReminderOverlay');
+  if (overlay) overlay.classList.add('hidden');
+  _remModalState = null;
+}
+
+async function saveReminderFromModal(addAnother = false) {
+  if (!_remModalState) return;
+  const dateStr = (document.getElementById('remDate') ? document.getElementById('remDate').value : '').trim();
+  const timeStr = (document.getElementById('remTime') ? document.getElementById('remTime').value : '').trim();
+  const desc = (document.getElementById('remDesc') ? document.getElementById('remDesc').value : '').trim();
+
+  if (!dateStr || !timeStr) return showToast('اختر اليوم والساعة أولاً');
+  const atMs = parseReminderTimestamp(dateStr, timeStr);
+  if (!atMs) return showToast('تاريخ أو وقت غير صالح');
+
+  const st = _remModalState;
+  const isEditing = (st.mode === 'draft' && st.draftIndex >= 0) || (st.mode === 'log' && !!st.reminderId);
+
+  if (st.mode === 'draft') {
+    ensureDraftRemindersForClient(st.clientId || activeClientId);
+    if (st.draftIndex >= 0 && _draftNoteReminders[st.draftIndex]) {
+      _draftNoteReminders[st.draftIndex] = {
+        ..._draftNoteReminders[st.draftIndex],
+        date: dateStr, time: timeStr, atMs, desc, done: false, firedAt: 0
+      };
+    } else {
+      _draftNoteReminders.push({
+        id: uid('rem'), date: dateStr, time: timeStr, atMs, desc, done: false, firedAt: 0, createdAt: Date.now()
+      });
+    }
+    renderDraftRemindersUI();
+    showToast(isEditing ? 'تم تحديث المنبه' : 'تمت إضافة المنبه للملاحظة (احفظ الملاحظة لتفعيله)');
+    if (addAnother) {
+      const descEl = document.getElementById('remDesc');
+      if (descEl) descEl.value = '';
+      const qWrap = document.getElementById('remModalQueuedWrap');
+      if (qWrap) qWrap.innerHTML = renderRemModalQueuedList(_draftNoteReminders);
+    } else {
+      closeReminderModal();
+    }
+    return;
+  }
+
+  if (st.mode === 'calendar') {
+    const pickedClientEl = document.getElementById('remClientPick');
+    const cid = pickedClientEl ? pickedClientEl.value : st.clientId;
+    const c = (appData.clients || []).find(x => x.id === cid);
+    if (!c) return showToast('اختر العميل أولاً');
+    const noteEl = document.getElementById('remNewNoteText');
+    const noteTxt = (noteEl ? noteEl.value.trim() : '') || desc || 'موعد متابعة مجدول';
+    const newLog = {
+      id: uid('l'),
+      date: localDateStr(),
+      createdAt: Date.now(),
+      starred: false,
+      type: 'text',
+      text: noteTxt,
+      file: null,
+      audio: null,
+      media: null,
+      reminders: [{
+        id: uid('rem'),
+        date: dateStr,
+        time: timeStr,
+        atMs,
+        desc,
+        done: false,
+        firedAt: 0,
+        createdAt: Date.now()
+      }]
+    };
+    c.logs = c.logs || [];
+    c.logs.push(newLog);
+    c.updatedAt = Date.now();
+    saveData('clients');
+    await ensureNativeReminderPermissionIfNeeded();
+    syncAllScheduledReminders();
+
+    if (addAnother) {
+      _remModalState = { mode: 'log', clientId: c.id, logId: newLog.id, reminderId: '', draftIndex: -1 };
+      const descEl = document.getElementById('remDesc');
+      if (descEl) descEl.value = '';
+      if (noteEl && noteEl.parentElement && noteEl.parentElement.parentElement) {
+        noteEl.parentElement.parentElement.classList.add('hidden');
+      }
+      const qWrap = document.getElementById('remModalQueuedWrap');
+      if (qWrap) qWrap.innerHTML = renderRemModalQueuedList(newLog.reminders);
+      showToast('تم حفظ الملاحظة والمنبه — أضف المنبه التالي');
+    } else {
+      closeReminderModal();
+      showToast('تمت إضافة الموعد وربطه بملاحظة العميل');
+    }
+    if (activeTab === 'calendar') renderCalendarTab();
+    if (activeTab === 'clients' && activeClientId === c.id) renderClientDetail(c.id);
+    return;
+  }
+
+  // mode === 'log'
+  const ctx = findReminderContext(st.clientId, st.logId, st.reminderId);
+  if (!ctx) { closeReminderModal(); return; }
+  if (ctx.reminder) {
+    ctx.reminder.date = dateStr;
+    ctx.reminder.time = timeStr;
+    ctx.reminder.atMs = atMs;
+    ctx.reminder.desc = desc;
+    ctx.reminder.done = false;
+    ctx.reminder.firedAt = 0;
+  } else {
+    ctx.log.reminders.push({
+      id: uid('rem'),
+      date: dateStr,
+      time: timeStr,
+      atMs,
+      desc,
+      done: false,
+      firedAt: 0,
+      createdAt: Date.now()
+    });
+  }
+  ctx.client.updatedAt = Date.now();
+  saveData('clients');
+  await ensureNativeReminderPermissionIfNeeded();
+  syncAllScheduledReminders();
+
+  if (addAnother) {
+    const descEl = document.getElementById('remDesc');
+    if (descEl) descEl.value = '';
+    const qWrap = document.getElementById('remModalQueuedWrap');
+    if (qWrap) qWrap.innerHTML = renderRemModalQueuedList(ctx.log.reminders);
+    showToast('تم حفظ المنبه — يمكنك إضافة منبه آخر');
+  } else {
+    closeReminderModal();
+    showToast(isEditing ? 'تم تحديث المنبه' : 'تم ضبط المنبه في الكالندر');
+  }
+  refreshReminderViews(ctx.client.id, ctx.log);
+}
+
+function refreshReminderViews(clientId, logObj) {
+  if (activeTab === 'clients' && activeClientId === clientId) renderClientDetail(clientId);
+  if (activeTab === 'calendar') renderCalendarTab();
+  const editLogList = document.getElementById('editLogRemindersList');
+  if (editLogList && logObj && typeof renderEditLogRemindersSection === 'function') {
+    editLogList.innerHTML = renderEditLogRemindersSection(clientId, logObj);
+    renderLucide(editLogList);
+  }
+}
+
+function toggleReminderDone(clientId, logId, remId) {
+  const ctx = findReminderContext(clientId, logId, remId);
+  if (!ctx || !ctx.reminder) return;
+  ctx.reminder.done = !ctx.reminder.done;
+  if (ctx.reminder.done) ctx.reminder.firedAt = Date.now();
+  ctx.client.updatedAt = Date.now();
+  saveData('clients');
+  syncAllScheduledReminders();
+  refreshReminderViews(clientId, ctx.log);
+  showToast(ctx.reminder.done ? 'تم إنهاء التنبيه' : 'تمت إعادة تفعيل التنبيه');
+}
+
+function deleteLogReminder(clientId, logId, remId) {
+  const ctx = findReminderContext(clientId, logId, remId);
+  if (!ctx || ctx.idx < 0) return;
+  ctx.log.reminders.splice(ctx.idx, 1);
+  ctx.client.updatedAt = Date.now();
+  saveData('clients');
+  syncAllScheduledReminders();
+  refreshReminderViews(clientId, ctx.log);
+  showToast('تم حذف المنبه');
+}
+
+/* ==================== CALENDAR TAB VIEW ==================== */
+function stepCalendarMonth(delta) {
+  _calMonth += delta;
+  if (_calMonth < 0) { _calMonth = 11; _calYear--; }
+  if (_calMonth > 11) { _calMonth = 0; _calYear++; }
+  _calLimit = 40;
+  renderCalendarTab();
+}
+
+function jumpCalendarToday() {
+  const now = new Date();
+  _calYear = now.getFullYear();
+  _calMonth = now.getMonth();
+  _calSelectedDate = localDateStr(now);
+  _calFilter = 'today';
+  _calLimit = 40;
+  renderCalendarTab();
+}
+
+function selectCalendarDay(dateStr) {
+  _calSelectedDate = dateStr;
+  _calFilter = 'selected';
+  _calLimit = 40;
+  renderCalendarTab();
+}
+
+function setCalendarFilter(filter) {
+  _calFilter = filter;
+  _calLimit = 40;
+  renderCalendarTab();
+}
+
+function loadMoreCalendarReminders() {
+  _calLimit += 40;
+  renderCalendarTab();
+}
+
+async function refreshNativeReminderPermStatus() {
+  const native = getNativePlugin();
+  if (!native || !native.getReminderPermissionStatus) return null;
+  try {
+    _nativePermCache = await native.getReminderPermissionStatus();
+    return _nativePermCache;
+  } catch (e) {
+    return null;
+  }
+}
+
+async function ensureNativeReminderPermissionIfNeeded() {
+  const native = getNativePlugin();
+  if (!native || !native.requestNotificationPermission) return;
+  try {
+    const st = await native.getReminderPermissionStatus();
+    _nativePermCache = st;
+    if (!st.notificationsGranted) {
+      await native.requestNotificationPermission();
+      _nativePermCache = await native.getReminderPermissionStatus();
+    }
+  } catch (e) {}
+}
+
+async function requestCalendarPermissionsUI() {
+  const native = getNativePlugin();
+  if (!native) return;
+  try {
+    if (native.requestNotificationPermission) {
+      await native.requestNotificationPermission();
+    }
+    const st = await native.getReminderPermissionStatus();
+    _nativePermCache = st;
+    if (st && !st.exactAlarmsAllowed && native.openExactAlarmSettings) {
+      await native.openExactAlarmSettings();
+    }
+    renderCalendarTab();
+  } catch (e) {
+    showToast('تأكد من صلاحيات الإشعارات والمنبهات من إعدادات الهاتف');
+  }
+}
+
+async function renderCalendarTab() {
+  const sec = document.getElementById('tab-calendar');
+  if (!sec) return;
+  if (!_calSelectedDate) _calSelectedDate = localDateStr();
+
+  if (isNativeAndroid() && !_nativePermCache) {
+    refreshNativeReminderPermStatus().then(st => {
+      if (st && activeTab === 'calendar') renderCalendarTabBody(sec, st);
+    });
+  }
+  renderCalendarTabBody(sec, _nativePermCache);
+}
+
+function renderCalendarTabBody(sec, permSt) {
+  const today = localDateStr();
+  const now = Date.now();
+  const all = getAllReminders();
+
+  const dayMap = new Map();
+  let todayCount = 0;
+  let selectedCount = 0;
+  let upcomingCount = 0;
+  let overdueCount = 0;
+  let doneCount = 0;
+  const filtered = [];
+
+  for (let i = 0; i < all.length; i++) {
+    const item = all[i];
+    const r = item.reminder;
+    if (r.date) {
+      let entry = dayMap.get(r.date);
+      if (!entry) {
+        entry = { active: 0, overdue: 0, done: 0 };
+        dayMap.set(r.date, entry);
+      }
+      if (r.done) entry.done++;
+      else if (r.atMs <= now || r.date === today) entry.overdue++;
+      else entry.active++;
+    }
+    if (r.date === _calSelectedDate) selectedCount++;
+    if (r.done) {
+      doneCount++;
+    } else {
+      if (r.date === today) todayCount++;
+      if (r.atMs > now) upcomingCount++;
+      else overdueCount++;
+    }
+    const matchesFilter =
+      (_calFilter === 'today' && r.date === today && !r.done) ||
+      (_calFilter === 'selected' && r.date === _calSelectedDate) ||
+      (_calFilter === 'upcoming' && !r.done && r.atMs > now) ||
+      (_calFilter === 'overdue' && !r.done && r.atMs <= now) ||
+      (_calFilter === 'done' && !!r.done) ||
+      (_calFilter === 'all');
+    if (matchesFilter) filtered.push(item);
+  }
+
+  const firstDay = new Date(_calYear, _calMonth, 1);
+  const daysInMonth = new Date(_calYear, _calMonth + 1, 0).getDate();
+  const startOffset = (firstDay.getDay() + 1) % 7; // Saturday = 0
+
+  let cellsHtml = '';
+  for (let i = 0; i < startOffset; i++) {
+    cellsHtml += `<div class="h-11 rounded-xl"></div>`;
+  }
+  for (let d = 1; d <= daysInMonth; d++) {
+    const ds = `${_calYear}-${String(_calMonth + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    const info = dayMap.get(ds);
+    const isToday = ds === today;
+    const isSelected = ds === _calSelectedDate && _calFilter === 'selected';
+    const totalActive = info ? (info.overdue + info.active) : 0;
+
+    let dotHtml = '';
+    if (info) {
+      if (info.overdue > 0) dotHtml = `<span class="w-1.5 h-1.5 rounded-full ${isSelected ? 'bg-white' : 'bg-red-600'}"></span>`;
+      else if (info.active > 0) dotHtml = `<span class="w-1.5 h-1.5 rounded-full ${isSelected ? 'bg-white' : 'bg-amber-500'}"></span>`;
+      else if (info.done > 0) dotHtml = `<span class="w-1.5 h-1.5 rounded-full ${isSelected ? 'bg-white' : 'bg-emerald-500'}"></span>`;
+    }
+
+    cellsHtml += `
+      <button type="button" onclick="selectCalendarDay('${ds}')"
+        class="h-11 rounded-xl flex flex-col items-center justify-center gap-0.5 text-xs font-extrabold transition relative border ${isSelected ? 'bg-red-600 text-white border-red-600 shadow-sm' : (isToday ? 'bg-red-50 dark:bg-red-950/50 text-red-700 dark:text-red-300 border-red-300 dark:border-red-800' : 'bg-zinc-50/70 dark:bg-zinc-800/50 text-zinc-800 dark:text-zinc-200 border-transparent hover:border-zinc-300 dark:hover:border-zinc-600')}">
+        <span>${d}</span>
+        <span class="flex items-center gap-0.5 h-2">
+          ${dotHtml}
+          ${totalActive > 1 ? `<span class="text-[9px] leading-none ${isSelected ? 'text-white/90' : 'text-zinc-500'}">${totalActive}</span>` : ''}
+        </span>
+      </button>`;
+  }
+
+  filtered.sort((a, b) => {
+    if (!!a.reminder.done !== !!b.reminder.done) return a.reminder.done ? 1 : -1;
+    if (_calFilter === 'done') return (b.reminder.atMs || 0) - (a.reminder.atMs || 0);
+    return (a.reminder.atMs || 0) - (b.reminder.atMs || 0);
+  });
+  const visibleItems = filtered.slice(0, _calLimit);
+  const remItems = filtered.length - visibleItems.length;
+
+  const permBanner = (permSt && (!permSt.notificationsGranted || !permSt.exactAlarmsAllowed)) ? `
+    <div class="bg-amber-50 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-800 rounded-2xl p-3 text-xs space-y-2">
+      <div class="font-extrabold text-amber-900 dark:text-amber-200 flex items-center gap-1.5">
+        <i data-lucide="bell-ring" class="w-4 h-4 text-amber-600 shrink-0"></i>
+        <span>تفعيل رنين المنبهات عند إغلاق التطبيق</span>
+      </div>
+      <p class="text-[11px] text-amber-800 dark:text-amber-300 leading-relaxed">
+        ${!permSt.notificationsGranted ? 'فعّل إذن الإشعارات ' : ''}${!permSt.exactAlarmsAllowed ? 'وإذن المنبهات الدقيقة ' : ''}ليرن المنبه في الوقت المحدد حتى لو التطبيق مغلق.
+      </p>
+      <button type="button" onclick="requestCalendarPermissionsUI()" class="px-3 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-extrabold">
+        تفعيل الصلاحيات الآن
+      </button>
+    </div>` : '';
+
+  const filterBtn = (key, label, count) => {
+    const act = _calFilter === key;
+    return `<button type="button" onclick="setCalendarFilter('${key}')" class="px-3 py-1.5 rounded-full text-xs font-bold shrink-0 border transition ${act ? 'bg-red-600 text-white border-transparent' : 'bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 border-zinc-200 dark:border-zinc-800'}">${label} (${count})</button>`;
+  };
+
+  const agendaHtml = visibleItems.length ? visibleItems.map(({ client, log, reminder }) => {
+    const isOverdue = !reminder.done && reminder.atMs <= now;
+    const phoneNorm = normalizeEgyptPhone(client.phone || '');
+    return `
+      <div class="bg-white dark:bg-zinc-900 rounded-2xl p-3.5 border ${reminder.done ? 'border-zinc-200 dark:border-zinc-800 opacity-75' : (isOverdue ? 'border-red-400 ring-1 ring-red-400/30' : 'border-zinc-200 dark:border-zinc-800')} shadow-sm space-y-2">
+        <div class="flex items-start justify-between gap-2">
+          <div class="flex items-start gap-2.5 min-w-0 flex-1">
+            <button type="button" onclick="toggleReminderDone('${escAttr(client.id)}', '${escAttr(log.id)}', '${escAttr(reminder.id)}')"
+              class="mt-0.5 p-1 rounded-lg text-zinc-400 hover:text-emerald-600 shrink-0">
+              <i data-lucide="${reminder.done ? 'check-circle' : 'circle'}" class="w-5 h-5 ${reminder.done ? 'text-emerald-600' : ''}"></i>
+            </button>
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <span class="text-xs font-extrabold text-red-600 dark:text-red-400">⏰ ${escHtml(formatTime12hAr(reminder.time))}</span>
+                <span class="text-[11px] font-bold text-zinc-500">• ${escHtml(formatDateFriendlyAr(reminder.date))}</span>
+                ${reminder.done
+                  ? '<span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300">مكتمل</span>'
+                  : (isOverdue ? '<span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-red-100 dark:bg-red-950 text-red-700 dark:text-red-300">مستحق الآن</span>' : '')}
+              </div>
+              <div class="text-sm font-extrabold font-display text-zinc-900 dark:text-white mt-0.5 truncate">${escHtml(client.name)}</div>
+              ${reminder.desc ? `<div class="text-xs font-bold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 px-2.5 py-1 rounded-lg mt-1 inline-block">${escHtml(reminder.desc)}</div>` : ''}
+            </div>
+          </div>
+          <div class="flex items-center gap-1 shrink-0">
+            <button type="button" onclick="openReminderModal({ mode: 'log', clientId: '${escAttr(client.id)}', logId: '${escAttr(log.id)}', reminderId: '${escAttr(reminder.id)}' })"
+              class="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-900 dark:hover:text-white"><i data-lucide="pencil" class="w-3.5 h-3.5"></i></button>
+            <button type="button" onclick="deleteLogReminder('${escAttr(client.id)}', '${escAttr(log.id)}', '${escAttr(reminder.id)}')"
+              class="p-1.5 rounded-lg text-zinc-400 hover:text-red-600"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
+          </div>
+        </div>
+
+        ${log.text ? `<div class="text-xs text-zinc-600 dark:text-zinc-300 bg-zinc-50 dark:bg-zinc-800/70 px-3 py-2 rounded-xl line-clamp-2 whitespace-pre-wrap">${escHtml(log.text)}</div>` : ''}
+
+        <div class="flex items-center justify-between gap-2 pt-1 flex-wrap">
+          <div class="flex items-center gap-1.5">
+            ${phoneNorm.tel ? `<a href="tel:${escAttr(phoneNorm.tel)}" class="px-2.5 py-1 rounded-lg bg-zinc-900 dark:bg-zinc-800 text-white text-[11px] font-bold flex items-center gap-1"><i data-lucide="phone" class="w-3 h-3"></i> اتصال</a>` : ''}
+            ${phoneNorm.wa ? `<a href="https://wa.me/${escAttr(phoneNorm.wa)}" target="_blank" class="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold flex items-center gap-1"><i data-lucide="message-circle" class="w-3 h-3"></i> واتساب</a>` : ''}
+          </div>
+          <button type="button" onclick="openClientNoteFromReminder('${escAttr(client.id)}', '${escAttr(log.id)}')"
+            class="text-[11px] font-extrabold text-red-600 dark:text-red-400 hover:underline flex items-center gap-1">
+            <span>فتح الملاحظة عند العميل</span>
+            <i data-lucide="chevron-left" class="w-3.5 h-3.5"></i>
+          </button>
+        </div>
+      </div>`;
+  }).join('') : `
+    <div class="text-center py-10 bg-white dark:bg-zinc-900 rounded-2xl border border-dashed border-zinc-300 dark:border-zinc-700 space-y-2">
+      <div class="text-3xl">🗓️</div>
+      <div class="text-xs font-bold text-zinc-500">لا توجد منبهات في هذه القائمة</div>
+      <button type="button" onclick="openReminderModal({ mode: 'calendar', defaultDate: '${escAttr(_calSelectedDate || today)}' })"
+        class="bg-red-600 text-white px-4 py-2 rounded-xl text-xs font-bold">+ إضافة موعد وملاحظة لعميل</button>
+    </div>`;
+
+  sec.innerHTML = `
+    <div class="flex items-center justify-between gap-2">
+      <button type="button" onclick="openTab('clients')" class="text-xs font-bold text-zinc-600 dark:text-zinc-300 hover:text-red-600 flex items-center gap-1 bg-white dark:bg-zinc-900 px-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800">
+        <i data-lucide="arrow-right" class="w-4 h-4"></i> العملاء
+      </button>
+      <h2 class="text-sm font-extrabold font-display flex items-center gap-1.5">
+        <i data-lucide="calendar-days" class="w-4 h-4 text-red-600"></i>
+        التقويم والمنبهات
+      </h2>
+      <button type="button" onclick="openReminderModal({ mode: 'calendar', defaultDate: '${escAttr(_calSelectedDate || today)}' })"
+        class="bg-red-600 hover:bg-red-700 text-white px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1 shadow-sm">
+        <i data-lucide="plus" class="w-4 h-4"></i> موعد
+      </button>
+    </div>
+
+    ${permBanner}
+
+    <div class="bg-white dark:bg-zinc-900 rounded-2xl p-3.5 border border-zinc-200 dark:border-zinc-800 shadow-sm space-y-3">
+      <div class="flex items-center justify-between gap-2">
+        <div class="flex items-center gap-1">
+          <button type="button" onclick="stepCalendarMonth(-1)" class="p-1.5 rounded-xl bg-zinc-100 dark:bg-zinc-800 hover:text-red-600"><i data-lucide="chevron-right" class="w-4 h-4"></i></button>
+          <button type="button" onclick="stepCalendarMonth(1)" class="p-1.5 rounded-xl bg-zinc-100 dark:bg-zinc-800 hover:text-red-600"><i data-lucide="chevron-left" class="w-4 h-4"></i></button>
+        </div>
+        <div class="text-sm font-extrabold font-display">${AR_MONTHS[_calMonth]} ${_calYear}</div>
+        <button type="button" onclick="jumpCalendarToday()" class="px-2.5 py-1 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-[11px] font-bold hover:text-red-600">اليوم</button>
+      </div>
+
+      <div class="grid grid-cols-7 gap-1 text-center text-[10px] font-extrabold text-zinc-400">
+        ${AR_WEEKDAYS_SAT_FIRST.map(w => `<div class="py-1">${w}</div>`).join('')}
+      </div>
+
+      <div class="grid grid-cols-7 gap-1">
+        ${cellsHtml}
+      </div>
+    </div>
+
+    <div class="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+      ${filterBtn('upcoming', 'القادمة', upcomingCount)}
+      ${filterBtn('today', 'اليوم', todayCount)}
+      ${filterBtn('selected', _calSelectedDate, selectedCount)}
+      ${filterBtn('overdue', 'مستحقة', overdueCount)}
+      ${filterBtn('all', 'الكل', all.length)}
+      ${filterBtn('done', 'المكتملة', doneCount)}
+    </div>
+
+    <div class="space-y-2.5">
+      ${agendaHtml}
+      ${remItems > 0 ? `<button type="button" onclick="loadMoreCalendarReminders()" class="w-full py-2.5 rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-xs font-extrabold text-red-600">عرض المزيد (متبقي ${remItems})</button>` : ''}
+    </div>`;
+
+  renderLucide(sec);
+}
+
+function openClientNoteFromReminder(clientId, logId) {
+  stopAlarmRingSound();
+  closeAlarmRingOverlay();
+  _highlightLogId = logId || null;
+  activeClientId = clientId;
+  _clientLogsLimit = 200;
+  openTab('clients');
+  setTimeout(() => {
+    if (_highlightLogId) {
+      const card = document.getElementById(`clientLog_${_highlightLogId}`);
+      if (card) {
+        card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        card.classList.add('ring-2', 'ring-red-500');
+        setTimeout(() => card.classList.remove('ring-2', 'ring-red-500'), 3500);
+      }
+      _highlightLogId = null;
+    }
+  }, 120);
+}
+
+/* ==================== FOREGROUND MONITOR, SOUND & NATIVE SYNC ==================== */
+function updateHeaderCalendarBadge(allCached) {
+  const today = localDateStr();
+  const now = Date.now();
+  const all = allCached || getAllReminders();
+  let urgentCount = 0;
+  let activeTotal = 0;
+  for (let i = 0; i < all.length; i++) {
+    const r = all[i].reminder;
+    if (!r.done) {
+      activeTotal++;
+      if (r.atMs <= now || r.date === today) urgentCount++;
+    }
+  }
+
+  const badge = document.getElementById('headerCalCount');
+  if (badge) {
+    if (urgentCount > 0) {
+      badge.textContent = urgentCount > 99 ? '99+' : String(urgentCount);
+      badge.classList.remove('hidden');
+    } else {
+      badge.classList.add('hidden');
+    }
+  }
+
+  const cliBadge = document.getElementById('clientsCalBadge');
+  if (cliBadge) {
+    cliBadge.textContent = activeTotal > 0 ? String(activeTotal) : '';
+    cliBadge.classList.toggle('hidden', activeTotal === 0);
+  }
+}
+
+function syncAllScheduledReminders() {
+  const now = Date.now();
+  const all = getAllReminders();
+  updateHeaderCalendarBadge(all);
+
+  let earliestUnfired = Infinity;
+  const activeFuture = [];
+  for (let i = 0; i < all.length; i++) {
+    const item = all[i];
+    const r = item.reminder;
+    if (r.done) continue;
+    if (!r.firedAt && r.atMs > 0 && r.atMs < earliestUnfired) {
+      earliestUnfired = r.atMs;
+    }
+    if (r.atMs > now - 15000) activeFuture.push(item);
+  }
+  _earliestDueCheckMs = earliestUnfired;
+  activeFuture.sort((a, b) => a.reminder.atMs - b.reminder.atMs);
+
+  // Schedule tight local JS timeout for the very next reminder
+  clearTimeout(_remNextTimeout);
+  if (earliestUnfired < Infinity) {
+    const delay = earliestUnfired - now;
+    if (delay > 0 && delay <= 6 * 60 * 60 * 1000) {
+      _remNextTimeout = setTimeout(() => checkDueReminders(), delay + 250);
+    }
+  }
+
+  // Coalesce Android native AlarmManager sync calls
+  const native = getNativePlugin();
+  if (native && native.syncAlarms) {
+    clearTimeout(_syncAlarmsTimer);
+    _syncAlarmsTimer = setTimeout(() => {
+      try {
+        const payload = activeFuture.slice(0, 120).map(({ client, log, reminder }) => ({
+          id: reminder.id,
+          notifId: deterministicNotifId(reminder.id),
+          atMs: reminder.atMs,
+          title: `تذكير: ${client.name}`,
+          body: [reminder.desc, log.text].filter(Boolean).join(' — ') || 'لديك موعد متابعة مسجل مع العميل',
+          clientId: client.id,
+          logId: log.id
+        }));
+        native.syncAlarms({ alarmsJson: JSON.stringify(payload) });
+      } catch (e) {}
+    }, 60);
+  }
+}
+
+function playSingleChimeNotes() {
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    if (!_alarmAudioCtx) _alarmAudioCtx = new AC();
+    if (_alarmAudioCtx.state === 'suspended') _alarmAudioCtx.resume();
+    const ctx = _alarmAudioCtx;
+    const notes = [587.33, 739.99, 880.0, 1174.66]; // D5 F#5 A5 D6
+    notes.forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, ctx.currentTime + idx * 0.14);
+      gain.gain.setValueAtTime(0.0001, ctx.currentTime + idx * 0.14);
+      gain.gain.exponentialRampToValueAtTime(0.22, ctx.currentTime + idx * 0.14 + 0.03);
+      gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + idx * 0.14 + 0.35);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(ctx.currentTime + idx * 0.14);
+      osc.stop(ctx.currentTime + idx * 0.14 + 0.38);
+    });
+  } catch (e) {}
+}
+
+function playAlarmRingSound() {
+  stopAlarmRingSound();
+  const native = getNativePlugin();
+  if (native && native.startAlarmRingtone) {
+    try { native.startAlarmRingtone(); } catch (e) {}
+  }
+  playSingleChimeNotes();
+  try { if (navigator.vibrate) navigator.vibrate([300, 150, 300, 150, 400]); } catch (e) {}
+  _alarmChimeInterval = setInterval(() => {
+    playSingleChimeNotes();
+    try { if (navigator.vibrate) navigator.vibrate([250, 150, 250]); } catch (e) {}
+  }, 2400);
+  _alarmAutoStopTimer = setTimeout(() => stopAlarmRingSound(), 20000);
+}
+
+function stopAlarmRingSound() {
+  clearInterval(_alarmChimeInterval);
+  _alarmChimeInterval = null;
+  clearTimeout(_alarmAutoStopTimer);
+  _alarmAutoStopTimer = null;
+  const native = getNativePlugin();
+  if (native && native.stopAlarmRingtone) {
+    try { native.stopAlarmRingtone(); } catch (e) {}
+  }
+}
+
+function closeAlarmRingOverlay() {
+  stopAlarmRingSound();
+  const overlay = document.getElementById('alarmRingOverlay');
+  if (overlay) overlay.classList.add('hidden');
+  _activeRingItems = [];
+}
+
+function showInAppAlarmModal(dueItems) {
+  if (!dueItems || !dueItems.length) return;
+  _activeRingItems = dueItems;
+  const overlay = document.getElementById('alarmRingOverlay');
+  const body = document.getElementById('alarmRingBody');
+  if (!overlay || !body) return;
+
+  body.innerHTML = dueItems.map(({ client, log, reminder }) => `
+    <div class="bg-zinc-50 dark:bg-zinc-800/80 border border-red-200 dark:border-red-900/70 rounded-2xl p-3 space-y-2 text-xs">
+      <div class="flex items-start justify-between gap-2">
+        <div class="min-w-0">
+          <div class="text-sm font-extrabold font-display text-zinc-900 dark:text-white">${escHtml(client.name)}</div>
+          <div class="text-[11px] font-bold text-red-600 dark:text-red-400 mt-0.5">
+            ⏰ ${escHtml(formatTime12hAr(reminder.time))} • ${escHtml(formatDateFriendlyAr(reminder.date))}
+          </div>
+        </div>
+        ${client.phone ? `<a href="tel:${escAttr(normalizeEgyptPhone(client.phone).tel)}" class="px-2.5 py-1 rounded-xl bg-zinc-900 text-white text-[11px] font-bold shrink-0">اتصال</a>` : ''}
+      </div>
+      ${reminder.desc ? `<div class="bg-amber-50 dark:bg-amber-950/50 text-amber-900 dark:text-amber-200 font-bold px-2.5 py-1.5 rounded-xl">${escHtml(reminder.desc)}</div>` : ''}
+      ${log.text ? `<div class="text-zinc-600 dark:text-zinc-300 text-[11px] leading-relaxed whitespace-pre-wrap">${escHtml(log.text)}</div>` : ''}
+      <div class="grid grid-cols-3 gap-1.5 pt-1">
+        <button type="button" onclick="acknowledgeRingItem('${escAttr(client.id)}', '${escAttr(log.id)}', '${escAttr(reminder.id)}')"
+          class="py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-[11px]">✓ تم</button>
+        <button type="button" onclick="snoozeRingItem('${escAttr(client.id)}', '${escAttr(log.id)}', '${escAttr(reminder.id)}', 10)"
+          class="py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-extrabold text-[11px]">تأجيل 10د</button>
+        <button type="button" onclick="openClientNoteFromReminder('${escAttr(client.id)}', '${escAttr(log.id)}')"
+          class="py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white font-extrabold text-[11px]">فتح الملاحظة</button>
+      </div>
+    </div>`).join('');
+
+  overlay.classList.remove('hidden');
+  renderLucide(overlay);
+  playAlarmRingSound();
+}
+
+function acknowledgeRingItem(cid, lid, rid) {
+  const ctx = findReminderContext(cid, lid, rid);
+  if (ctx && ctx.reminder) {
+    ctx.reminder.done = true;
+    ctx.reminder.firedAt = Date.now();
+    saveData('clients');
+    syncAllScheduledReminders();
+  }
+  _activeRingItems = _activeRingItems.filter(x => x.reminder.id !== rid);
+  if (_activeRingItems.length) showInAppAlarmModal(_activeRingItems);
+  else closeAlarmRingOverlay();
+  refreshReminderViews(cid, null);
+}
+
+function snoozeRingItem(cid, lid, rid, minutes = 10) {
+  const ctx = findReminderContext(cid, lid, rid);
+  if (ctx && ctx.reminder) {
+    const nextDt = new Date(Date.now() + minutes * 60 * 1000);
+    ctx.reminder.date = localDateStr(nextDt);
+    ctx.reminder.time = localTimeStr(nextDt);
+    ctx.reminder.atMs = nextDt.getTime();
+    ctx.reminder.firedAt = 0;
+    ctx.reminder.done = false;
+    saveData('clients');
+    syncAllScheduledReminders();
+    showToast(`تم تأجيل المنبه ${minutes} دقائق`);
+  }
+  _activeRingItems = _activeRingItems.filter(x => x.reminder.id !== rid);
+  if (_activeRingItems.length) showInAppAlarmModal(_activeRingItems);
+  else closeAlarmRingOverlay();
+  refreshReminderViews(cid, null);
+}
+
+function dismissAllActiveAlarms() {
+  closeAlarmRingOverlay();
+  updateHeaderCalendarBadge();
+}
+
+function checkDueReminders() {
+  if (!appData || !Array.isArray(appData.clients)) return;
+  const now = Date.now();
+  if (_earliestDueCheckMs > 0 && now < _earliestDueCheckMs) return;
+
+  const dueList = [];
+  let changed = false;
+
+  appData.clients.forEach(c => {
+    (c.logs || []).forEach(l => {
+      (l.reminders || []).forEach(r => {
+        if (!r || r.done || r.firedAt) return;
+        const atMs = Number(r.atMs) || parseReminderTimestamp(r.date, r.time);
+        if (atMs > 0 && atMs <= now) {
+          r.firedAt = now;
+          changed = true;
+          dueList.push({ client: c, log: l, reminder: { ...r, atMs } });
+        }
+      });
+    });
+  });
+
+  if (changed) {
+    saveData('clients');
+    syncAllScheduledReminders();
+    if (activeTab === 'clients' && activeClientId) renderClientDetail(activeClientId);
+    if (activeTab === 'calendar') renderCalendarTab();
+  }
+  if (dueList.length) {
+    showInAppAlarmModal(dueList);
+  }
+}
+
+async function checkPendingNativeReminderTap() {
+  const native = getNativePlugin();
+  if (!native || !native.getPendingReminderTap) return;
+  try {
+    const res = await native.getPendingReminderTap();
+    if (res && res.hasTap && res.clientId) {
+      openClientNoteFromReminder(res.clientId, res.logId || '');
+    }
+  } catch (e) {}
+}
+
+function startReminderMonitor() {
+  // Unlock Web Audio silently on first user interaction
+  const unlock = () => {
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC && !_alarmAudioCtx) {
+        _alarmAudioCtx = new AC();
+        if (_alarmAudioCtx.state === 'suspended') _alarmAudioCtx.resume();
+      }
+    } catch (e) {}
+    window.removeEventListener('pointerdown', unlock);
+    window.removeEventListener('keydown', unlock);
+  };
+  window.addEventListener('pointerdown', unlock, { passive: true });
+  window.addEventListener('keydown', unlock, { passive: true });
+
+  const native = getNativePlugin();
+  if (native && native.addListener) {
+    try {
+      native.addListener('reminderTapped', (info) => {
+        if (info && info.clientId) {
+          openClientNoteFromReminder(info.clientId, info.logId || '');
+        }
+      });
+    } catch (e) {}
+  }
+
+  syncAllScheduledReminders();
+  checkDueReminders();
+  checkPendingNativeReminderTap();
+
+  clearInterval(_remCheckInterval);
+  _remCheckInterval = setInterval(() => {
+    checkDueReminders();
+  }, 10000);
+}

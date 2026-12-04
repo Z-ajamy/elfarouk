@@ -3,11 +3,25 @@ let activeTab = 'products';
 let lastBackPressTime = 0;
 
 function handleBackNavigation() {
+  // 0. Close Active Alarm Ring Overlay
+  const alarm = document.getElementById('alarmRingOverlay');
+  if (alarm && !alarm.classList.contains('hidden')) { closeAlarmRingOverlay(); return true; }
+
   // 1. Close Fullscreen Lightbox
   const lb = document.getElementById('lightbox');
   if (lb && !lb.classList.contains('hidden')) { closeLightbox(); return true; }
 
-  // 2. Close Modal
+  // 2. Close Stacked Pickers / Overlays
+  const remMod = document.getElementById('uiReminderOverlay');
+  if (remMod && !remMod.classList.contains('hidden')) { closeReminderModal(); return true; }
+
+  const catMod = document.getElementById('uiCatalogOverlay');
+  if (catMod && !catMod.classList.contains('hidden')) { closeCatalogPicker(); return true; }
+
+  const selMod = document.getElementById('uiSelectOverlay');
+  if (selMod && !selMod.classList.contains('hidden')) { closeCustomSelect(); return true; }
+
+  // 3. Close Modal
   const mod = document.getElementById('modal');
   if (mod && !mod.classList.contains('hidden')) { closeModal(); return true; }
 

@@ -67,19 +67,17 @@ function renderProductsGrid() {
 
   const visible = items.slice(0, _prodLimit);
   const remaining = items.length - visible.length;
+  const childCountMap = new Map();
+  for (let i = 0; i < appData.nodes.length; i++) {
+    const pid = appData.nodes[i].parentId;
+    if (pid) childCountMap.set(pid, (childCountMap.get(pid) || 0) + 1);
+  }
 
   let html = visible.map(n => {
-    const subCount = appData.nodes.filter(k => k.parentId === n.id).length;
+    const subCount = n.type === 'folder' ? (childCountMap.get(n.id) || 0) : 0;
     const isFolder = n.type === 'folder';
-    const heroInfo = getHeroMediaInfo(n);
-    const hero = heroInfo.item;
-    const inlineSrc = hero ? (hero.thumbUrl || (hero.kind === 'image' ? hero.dataUrl : '') || '') : '';
-    const encodedThumb = (hero && !inlineSrc && (hero.thumbPath || hero.thumbBlobKey || (hero.kind === 'image' ? (hero.filePath || hero.blobKey) : '')))
-      ? encodeURIComponent(JSON.stringify({
-          kind: hero.kind, filePath: hero.filePath || '', thumbPath: hero.thumbPath || '',
-          blobKey: hero.blobKey || '', thumbBlobKey: hero.thumbBlobKey || ''
-        }))
-      : '';
+    const hero = getHeroMediaInfo(n).item;
+    const heroSpec = getMediaThumbSpec(hero);
 
     return `
       <div class="relative bg-white dark:bg-zinc-900 border ${n.starred ? 'border-red-500 ring-1 ring-red-500/30' : 'border-zinc-200 dark:border-zinc-800'} tile-card rounded-2xl p-3 shadow-[0_2px_8px_rgba(0,0,0,0.03)] hover:shadow-md flex flex-col items-center text-center justify-between min-h-[142px]">
@@ -93,10 +91,9 @@ function renderProductsGrid() {
         </div>
 
         <div onclick="${isFolder ? `navigateFolder('${escAttr(n.id)}')` : `openProductDetail('${escAttr(n.id)}')`}" class="flex-1 flex flex-col items-center justify-center py-2 cursor-pointer w-full">
-          ${(inlineSrc || encodedThumb) ? `
+          ${heroSpec.hasVisual ? `
             <div class="w-12 h-12 rounded-2xl bg-zinc-100 dark:bg-zinc-800 overflow-hidden mb-2 border border-zinc-200 dark:border-zinc-700 shrink-0">
-              <img ${inlineSrc ? `src="${escAttr(inlineSrc)}"` : ''} ${encodedThumb ? `data-media-json="${encodedThumb}"` : ''}
-                loading="lazy" decoding="async" class="w-full h-full object-cover ${inlineSrc ? '' : 'opacity-0'} transition-opacity" />
+              ${buildMediaThumbImgTag(hero, 'w-full h-full object-cover transition-opacity')}
             </div>
           ` : `<div class="w-12 h-12 rounded-2xl bg-zinc-100 dark:bg-zinc-800/90 flex items-center justify-center text-2xl mb-2 shadow-inner">${escHtml(n.emoji || (isFolder ? '📁' : '📦'))}</div>`}
           <div class="text-xs font-extrabold leading-snug line-clamp-2">${escHtml(n.name)}</div>
@@ -133,13 +130,12 @@ function navigateFolder(id) {
 }
 
 function toggleStar(id) {
-  const n = appData.nodes.find(x => x.id === id);
-  if (n) { n.starred = !n.starred; saveData(); renderProductsGrid(); }
+  const n = getCatalogNodeById(id);
+  if (n) { n.starred = !n.starred; saveData('nodes'); renderProductsGrid(); }
 }
 
 function openAddNodeModal() {
   const parentNode = currentFolderId ? appData.nodes.find(n => n.id === currentFolderId) : null;
-  document.getElementById('modalTitle').textContent = parentNode ? `إضافة داخل: ${parentNode.name}` : 'إضافة قسم رئيسي جديد';
 
   const matCheckboxes = (appData.materialGroups || []).map(g => `
     <div class="border border-zinc-200 dark:border-zinc-700 rounded-lg p-2 space-y-1">
@@ -151,24 +147,30 @@ function openAddNodeModal() {
         </label>`).join('')}
     </div>`).join('');
 
-  document.getElementById('modalBody').innerHTML = `
+  const nTypeSelect = renderCustomSelect({
+    id: 'nType',
+    value: 'folder',
+    title: 'نوع العنصر',
+    options: [
+      { value: 'folder', label: 'مجلد', sublabel: 'يحتوي أنواع أخرى بداخله', emoji: '📁' },
+      { value: 'product', label: 'منتج نهائي', sublabel: 'صفحة منتج مباشر', emoji: '📦' }
+    ]
+  });
+
+  openModal(parentNode ? `إضافة داخل: ${parentNode.name}` : 'إضافة قسم رئيسي جديد', `
     <div class="space-y-2.5 text-xs">
       <div class="grid grid-cols-4 gap-2">
         <input id="nEmoji" value="⛱️" placeholder="إيموجي" class="col-span-1 p-2.5 text-center text-lg bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-lg" />
         <input id="nName" placeholder="الاسم (مثلاً: شمسية 6×6)" class="col-span-3 p-2.5 bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-lg" />
       </div>
-      <select id="nType" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-lg">
-        <option value="folder">مجلد (يحتوي أنواع أخرى بداخله)</option>
-        <option value="product">منتج نهائي</option>
-      </select>
+      <div>${nTypeSelect}</div>
       <textarea id="nDesc" rows="2" placeholder="الوصف والشرح (اختياري)" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-lg"></textarea>
       <div>
         <div class="font-bold mb-1">ربط بالماتيريالز (اختياري — مفتاح مرجعي):</div>
         <div class="space-y-1.5 max-h-40 overflow-y-auto">${matCheckboxes}</div>
       </div>
       <button onclick="saveNewNode()" class="w-full bg-red-600 text-white py-2.5 rounded-xl font-bold">حفظ</button>
-    </div>`;
-  document.getElementById('modal').classList.remove('hidden');
+    </div>`);
 }
 
 function saveNewNode() {
@@ -187,11 +189,11 @@ function saveNewNode() {
     materialIds: matIds,
     media: []
   });
-  saveData(); closeModal(); renderProductsGrid(); showToast('تمت الإضافة');
+  saveData('nodes'); closeModal(); renderProductsGrid(); showToast('تمت الإضافة');
 }
 
 function deleteNode(id) {
-  const target = appData.nodes.find(n => n.id === id);
+  const target = getCatalogNodeById(id);
   confirmAction('حذف من الكتالوج', `هل أنت متأكد من حذف «${target ? target.name : 'هذا العنصر'}»؟`, async () => {
     const toDelete = new Set([id]);
     let added = true;
@@ -210,7 +212,7 @@ function deleteNode(id) {
       currentFolderId = target ? target.parentId : null;
     }
     appData.nodes = appData.nodes.filter(n => !toDelete.has(n.id));
-    saveData(); closeProductPage(); renderProductsGrid(); showToast('تم الحذف');
+    saveData('nodes'); closeProductPage(); renderProductsGrid(); showToast('تم الحذف');
   });
 }
 
@@ -248,14 +250,6 @@ function openProductDetail(id) {
       <span class="text-xs font-bold">اضغط لالتقاط صورة / تصوير فيديو / اختيار من المعرض</span>
     </button>`);
 
-  const heroInlineSrc = heroItem ? (heroItem.thumbUrl || (heroItem.kind === 'image' ? heroItem.dataUrl : '') || '') : '';
-  const heroMetaJson = (heroItem && !heroInlineSrc && (heroItem.thumbPath || heroItem.thumbBlobKey || heroItem.filePath || heroItem.blobKey))
-    ? encodeURIComponent(JSON.stringify({
-        kind: heroItem.kind, filePath: heroItem.filePath || '', thumbPath: heroItem.thumbPath || '',
-        blobKey: heroItem.blobKey || '', thumbBlobKey: heroItem.thumbBlobKey || ''
-      }))
-    : '';
-
   page.innerHTML = `
     <div class="flex items-center justify-between gap-2">
       <button onclick="closeProductPage(); renderProductsGrid();" class="text-xs font-bold text-zinc-600 dark:text-zinc-300 hover:text-red-600 flex items-center gap-1 bg-white dark:bg-zinc-900 px-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800">
@@ -273,10 +267,7 @@ function openProductDetail(id) {
 
     <div class="bg-white dark:bg-zinc-900 rounded-2xl p-3.5 border border-zinc-200 dark:border-zinc-800 shadow-sm flex items-start gap-3">
       <div onclick="${heroItem ? `openLightbox('${escAttr(p.id)}', ${heroIdx}, 'node')` : ''}" class="w-20 h-20 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 flex items-center justify-center overflow-hidden shrink-0 ${heroItem ? 'cursor-pointer' : ''} relative">
-        ${heroItem && (heroInlineSrc || heroMetaJson)
-          ? `<img ${heroInlineSrc ? `src="${escAttr(heroInlineSrc)}"` : ''} ${heroMetaJson ? `data-media-json="${heroMetaJson}"` : ''} class="w-full h-full object-cover ${heroInlineSrc ? '' : 'opacity-0'}" />
-             ${heroItem.kind === 'video' ? `<span class="absolute inset-0 flex items-center justify-center bg-black/30"><i data-lucide="play" class="w-6 h-6 text-white fill-white"></i></span>` : ''}`
-          : `<span class="text-4xl">${escHtml(p.emoji || '📦')}</span>`}
+        ${renderHeroThumbContent(heroItem, `<span class="text-4xl">${escHtml(p.emoji || '📦')}</span>`)}
       </div>
 
       <div class="flex-1 min-w-0 pt-0.5">
@@ -356,21 +347,11 @@ function renderProductLinkedProjects(productId) {
 
   el.innerHTML = linked.map(w => {
     const media = w.media || [];
-    const heroInfo = getHeroMediaInfo(w);
-    const hero = heroInfo.item;
-    const inlineSrc = hero ? (hero.thumbUrl || (hero.kind === 'image' ? hero.dataUrl : '') || '') : '';
-    const encodedThumb = (hero && !inlineSrc && (hero.thumbPath || hero.thumbBlobKey || hero.filePath || hero.blobKey))
-      ? encodeURIComponent(JSON.stringify({
-          kind: hero.kind, filePath: hero.filePath || '', thumbPath: hero.thumbPath || '',
-          blobKey: hero.blobKey || '', thumbBlobKey: hero.thumbBlobKey || ''
-        }))
-      : '';
+    const hero = getHeroMediaInfo(w).item;
     return `
       <div onclick="openPortfolioFromAnywhere('${escAttr(w.id)}')" class="tile-card bg-zinc-50 dark:bg-zinc-800/70 rounded-xl p-2.5 border border-zinc-200 dark:border-zinc-700 hover:border-red-500 cursor-pointer flex flex-col gap-1.5">
         <div class="h-20 w-full rounded-lg overflow-hidden bg-zinc-200 dark:bg-zinc-900 flex items-center justify-center relative">
-          ${(inlineSrc || encodedThumb)
-            ? `<img ${inlineSrc ? `src="${escAttr(inlineSrc)}"` : ''} ${encodedThumb ? `data-media-json="${encodedThumb}"` : ''} loading="lazy" class="w-full h-full object-cover ${inlineSrc ? '' : 'opacity-0'}" />`
-            : `<i data-lucide="folder-open" class="w-6 h-6 text-red-600"></i>`}
+          ${renderHeroThumbContent(hero, `<i data-lucide="folder-open" class="w-6 h-6 text-red-600"></i>`, false)}
         </div>
         <div class="text-xs font-extrabold truncate">${escHtml(w.client || w.title)}</div>
         <div class="text-[10px] text-zinc-500 dark:text-zinc-400 truncate">${escHtml(w.area)} • ${media.length} ملف</div>
@@ -388,8 +369,7 @@ function openPortfolioFromAnywhere(wid) {
 function openLinkPortfolioToProductModal(productId) {
   const p = appData.nodes.find(n => n.id === productId);
   const unlinked = appData.portfolio.filter(w => w.productId !== productId);
-  document.getElementById('modalTitle').textContent = `ربط مشروع منفذ بـ: ${p ? p.name : ''}`;
-  document.getElementById('modalBody').innerHTML = `
+  openModal(`ربط مشروع منفذ بـ: ${p ? p.name : ''}`, `
     <div class="space-y-2 text-xs">
       <div class="space-y-1.5 max-h-64 overflow-y-auto">
         ${unlinked.length ? unlinked.map(w => `
@@ -402,37 +382,40 @@ function openLinkPortfolioToProductModal(productId) {
           </button>`).join('') : '<div class="text-center text-zinc-400 py-3">كل المشاريع المسجلة مرتبطة بالفعل</div>'}
       </div>
       <button onclick="closeModal(); openAddProjectModal('${escAttr(productId)}');" class="w-full bg-red-600 text-white py-2.5 rounded-xl font-bold mt-2">+ إنشاء مشروع جديد مرتبط بهذا المنتج</button>
-    </div>`;
-  document.getElementById('modal').classList.remove('hidden');
+    </div>`);
 }
 
 function linkPortfolioToProduct(wid, productId) {
   const w = appData.portfolio.find(x => x.id === wid);
   if (!w) return;
   w.productId = productId;
-  saveData(); closeModal(); renderProductLinkedProjects(productId); showToast('تم ربط المشروع بالمنتج');
+  saveData('portfolio'); closeModal(); renderProductLinkedProjects(productId); showToast('تم ربط المشروع بالمنتج');
 }
 
 function openProductSettingsModal(pid) {
   const p = appData.nodes.find(n => n.id === pid);
   if (!p) return;
-  document.getElementById('modalTitle').textContent = `إعدادات: ${p.name}`;
-  document.getElementById('modalBody').innerHTML = `
+  const epTypeSelect = renderCustomSelect({
+    id: 'epType',
+    value: p.type === 'folder' ? 'folder' : 'product',
+    title: 'نوع العنصر',
+    options: [
+      { value: 'folder', label: 'مجلد', sublabel: 'يحتوي عناصر فرعية', emoji: '📁' },
+      { value: 'product', label: 'منتج نهائي', sublabel: 'صفحة منتج مباشر', emoji: '📦' }
+    ]
+  });
+  openModal(`إعدادات: ${p.name}`, `
     <div class="space-y-2.5 text-xs">
       <div class="grid grid-cols-4 gap-2">
         <input id="epEmoji" value="${escAttr(p.emoji || '📦')}" class="col-span-1 p-2.5 text-center text-lg bg-zinc-50 dark:bg-zinc-800 border rounded-lg" />
         <input id="epName" value="${escAttr(p.name)}" class="col-span-3 p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-lg" />
       </div>
-      <select id="epType" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-lg font-bold">
-        <option value="folder" ${p.type === 'folder' ? 'selected' : ''}>مجلد (يحتوي عناصر فرعية)</option>
-        <option value="product" ${p.type !== 'folder' ? 'selected' : ''}>منتج نهائي</option>
-      </select>
+      <div>${epTypeSelect}</div>
       <textarea id="epDesc" rows="3" placeholder="وصف المنتج" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-lg">${escHtml(p.desc || '')}</textarea>
       <button onclick="saveProductEdits('${escAttr(p.id)}')" class="w-full bg-red-600 text-white py-2.5 rounded-xl font-bold">حفظ التعديلات</button>
       <button onclick="openEditProductMaterials('${escAttr(p.id)}')" class="w-full bg-zinc-900 dark:bg-zinc-800 text-white py-2.5 rounded-xl font-bold">تعديل الخامات المرتبطة</button>
       <button onclick="deleteNode('${escAttr(p.id)}')" class="w-full border border-red-300 text-red-600 py-2 rounded-xl font-bold">حذف من الكتالوج</button>
-    </div>`;
-  document.getElementById('modal').classList.remove('hidden');
+    </div>`);
 }
 
 function saveProductEdits(pid) {
@@ -444,15 +427,14 @@ function saveProductEdits(pid) {
   p.emoji = document.getElementById('epEmoji').value.trim() || '📦';
   p.type = document.getElementById('epType').value || p.type;
   p.desc = document.getElementById('epDesc').value.trim();
-  saveData(); closeModal(); openProductDetail(pid); showToast('تم حفظ التعديلات');
+  saveData('nodes'); closeModal(); openProductDetail(pid); showToast('تم حفظ التعديلات');
 }
 
 function openEditProductMaterials(pid) {
   const p = appData.nodes.find(n => n.id === pid);
   if (!p) return;
   const selected = new Set(p.materialIds || []);
-  document.getElementById('modalTitle').textContent = `ربط ماتيريالز لـ: ${p.name}`;
-  document.getElementById('modalBody').innerHTML = `
+  openModal(`ربط ماتيريالز لـ: ${p.name}`, `
     <div class="space-y-2 text-xs">
       <div class="space-y-2 max-h-72 overflow-y-auto">
         ${(appData.materialGroups || []).map(g => `
@@ -466,12 +448,12 @@ function openEditProductMaterials(pid) {
           </div>`).join('')}
       </div>
       <button onclick="saveProductMaterials('${escAttr(pid)}')" class="w-full bg-red-600 text-white py-2.5 rounded-xl font-bold">حفظ الربط</button>
-    </div>`;
+    </div>`);
 }
 
 function saveProductMaterials(pid) {
   const p = appData.nodes.find(n => n.id === pid);
   if (!p) return;
   p.materialIds = [...document.querySelectorAll('input[name="editMats"]:checked')].map(el => el.value);
-  saveData(); closeModal(); openProductDetail(pid); showToast('تم تحديث الماتيريالز المرتبطة');
+  saveData('nodes'); closeModal(); openProductDetail(pid); showToast('تم تحديث الماتيريالز المرتبطة');
 }

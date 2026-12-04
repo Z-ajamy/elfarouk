@@ -57,9 +57,49 @@ function getHeroMediaInfo(entity) {
   return { item: sorted[0], sortedIndex: 0 };
 }
 
-/* ==================== ASYNC THUMBNAIL HYDRATION ==================== */
+/* ==================== ASYNC THUMBNAIL HYDRATION (VIEWPORT LAZY + BOUNDED CONCURRENCY) ==================== */
+const _thumbQueue = [];
+let _activeThumbWorkers = 0;
+const _MAX_CONCURRENT_THUMBS = 6;
+let _thumbObserver = null;
+
+function getMediaThumbSpec(mediaItem) {
+  if (!mediaItem) return { inlineSrc: '', encodedThumb: '', hasVisual: false };
+  const inlineSrc = mediaItem.thumbUrl || (mediaItem.kind === 'image' ? mediaItem.dataUrl : '') || '';
+  const needsAsync = !inlineSrc && !!(
+    mediaItem.thumbPath ||
+    mediaItem.thumbBlobKey ||
+    (mediaItem.kind === 'image' ? (mediaItem.filePath || mediaItem.blobKey) : '')
+  );
+  const encodedThumb = needsAsync
+    ? encodeURIComponent(JSON.stringify({
+        kind: mediaItem.kind,
+        filePath: mediaItem.filePath || '',
+        thumbPath: mediaItem.thumbPath || '',
+        blobKey: mediaItem.blobKey || '',
+        thumbBlobKey: mediaItem.thumbBlobKey || ''
+      }))
+    : '';
+  return { inlineSrc, encodedThumb, hasVisual: !!(inlineSrc || encodedThumb) };
+}
+
+function buildMediaThumbImgTag(mediaItem, cls = 'w-full h-full object-cover transition-opacity') {
+  const spec = getMediaThumbSpec(mediaItem);
+  if (!spec.hasVisual) return '';
+  return `<img ${spec.inlineSrc ? `src="${escAttr(spec.inlineSrc)}"` : ''} ${spec.encodedThumb ? `data-media-json="${spec.encodedThumb}"` : ''} loading="lazy" decoding="async" class="${cls} ${spec.inlineSrc ? '' : 'opacity-0'}" />`;
+}
+
+function renderHeroThumbContent(heroItem, fallbackHtml, showPlayBadge = true) {
+  const spec = getMediaThumbSpec(heroItem);
+  if (!spec.hasVisual) return fallbackHtml;
+  const playOverlay = (showPlayBadge && heroItem && heroItem.kind === 'video')
+    ? `<span class="absolute inset-0 flex items-center justify-center bg-black/30"><i data-lucide="play" class="w-6 h-6 text-white fill-white"></i></span>`
+    : '';
+  return `${buildMediaThumbImgTag(heroItem, 'w-full h-full object-cover transition-opacity')}${playOverlay}`;
+}
+
 async function hydrateMediaThumb(imgEl, mediaItem) {
-  if (!imgEl || !mediaItem) return;
+  if (!imgEl || !mediaItem || !imgEl.isConnected) return;
   try {
     const res = await resolveMediaPlayableUrl(mediaItem, true);
     if (res && res.url && imgEl.isConnected) {
@@ -69,15 +109,50 @@ async function hydrateMediaThumb(imgEl, mediaItem) {
   } catch (e) {}
 }
 
+function enqueueThumbHydration(imgEl) {
+  if (!imgEl || imgEl.dataset.queued) return;
+  imgEl.dataset.queued = '1';
+  _thumbQueue.push(imgEl);
+  drainThumbQueue();
+}
+
+function drainThumbQueue() {
+  while (_activeThumbWorkers < _MAX_CONCURRENT_THUMBS && _thumbQueue.length > 0) {
+    const imgEl = _thumbQueue.shift();
+    if (!imgEl || !imgEl.isConnected || !imgEl.dataset.mediaJson) continue;
+    _activeThumbWorkers++;
+    let parsed = null;
+    try { parsed = JSON.parse(decodeURIComponent(imgEl.dataset.mediaJson)); } catch (e) {}
+    hydrateMediaThumb(imgEl, parsed).finally(() => {
+      _activeThumbWorkers = Math.max(0, _activeThumbWorkers - 1);
+      drainThumbQueue();
+    });
+  }
+}
+
+function getThumbObserver() {
+  if (_thumbObserver || typeof IntersectionObserver === 'undefined') return _thumbObserver;
+  _thumbObserver = new IntersectionObserver((entries) => {
+    entries.forEach(entry => {
+      if (!entry.isIntersecting) return;
+      _thumbObserver.unobserve(entry.target);
+      enqueueThumbHydration(entry.target);
+    });
+  }, { rootMargin: '250px 0px' });
+  return _thumbObserver;
+}
+
 function hydrateAllVisibleThumbs(rootEl) {
   if (!rootEl) return;
+  const obs = getThumbObserver();
   rootEl.querySelectorAll('img[data-media-json]').forEach(img => {
     if (img.dataset.hydrated) return;
     img.dataset.hydrated = '1';
-    try {
-      const m = JSON.parse(decodeURIComponent(img.dataset.mediaJson));
-      hydrateMediaThumb(img, m);
-    } catch (e) {}
+    if (obs) {
+      obs.observe(img);
+    } else {
+      enqueueThumbHydration(img);
+    }
   });
 }
 
@@ -87,14 +162,7 @@ function renderMediaGridHtml(entity, sourceType, targetId, emptyHtml) {
 
   return sorted.map((m, sortedPos) => {
     const isVid = m.kind === 'video';
-    const hasInlineThumb = !!(m.thumbUrl || (m.kind === 'image' && m.dataUrl));
-    const initialSrc = hasInlineThumb ? escAttr(m.thumbUrl || m.dataUrl) : '';
-    const encodedMeta = (!hasInlineThumb && (m.thumbPath || m.thumbBlobKey || m.filePath || m.blobKey))
-      ? encodeURIComponent(JSON.stringify({
-          kind: m.kind, filePath: m.filePath || '', thumbPath: m.thumbPath || '',
-          blobKey: m.blobKey || '', thumbBlobKey: m.thumbBlobKey || ''
-        }))
-      : '';
+    const spec = getMediaThumbSpec(m);
     const durLbl = isVid ? fmtDuration(m.durationMs) : '';
     const sizeLbl = m.size ? fmtBytes(m.size) : '';
 
@@ -102,10 +170,8 @@ function renderMediaGridHtml(entity, sourceType, targetId, emptyHtml) {
       <div onclick="openLightbox('${escAttr(targetId)}', ${sortedPos}, '${escAttr(sourceType)}')"
         class="relative aspect-square rounded-xl overflow-hidden border ${m.starred ? 'border-amber-400 ring-2 ring-amber-400/50' : 'border-zinc-200 dark:border-zinc-700'} bg-zinc-900 cursor-pointer group">
         ${isVid ? `
-          ${(initialSrc || encodedMeta) ? `
-            <img ${initialSrc ? `src="${initialSrc}"` : ''} ${encodedMeta ? `data-media-json="${encodedMeta}"` : ''}
-              loading="lazy" decoding="async"
-              class="w-full h-full object-cover ${initialSrc ? '' : 'opacity-0'} transition-opacity duration-200" />
+          ${spec.hasVisual ? `
+            ${buildMediaThumbImgTag(m, 'w-full h-full object-cover transition-opacity duration-200')}
             <div class="absolute inset-0 bg-black/35 group-hover:bg-black/25 transition"></div>
           ` : `<div class="w-full h-full bg-zinc-900"></div>`}
           <div class="absolute inset-0 flex items-center justify-center pointer-events-none">
@@ -118,9 +184,7 @@ function renderMediaGridHtml(entity, sourceType, targetId, emptyHtml) {
             ${sizeLbl ? `<span class="text-zinc-300 font-normal">${sizeLbl}</span>` : ''}
           </div>
         ` : `
-          <img ${initialSrc ? `src="${initialSrc}"` : ''} ${encodedMeta ? `data-media-json="${encodedMeta}"` : ''}
-            loading="lazy" decoding="async"
-            class="w-full h-full object-cover group-hover:scale-105 transition duration-300 ${initialSrc ? '' : 'opacity-0'}" />
+          ${buildMediaThumbImgTag(m, 'w-full h-full object-cover group-hover:scale-105 transition duration-300')}
         `}
 
         <button onclick="event.stopPropagation(); toggleEntityMediaStar('${escAttr(sourceType)}', '${escAttr(targetId)}', ${m._origIdx})"
@@ -160,11 +224,19 @@ function rerenderMediaOwner(sourceType, targetId) {
   else if (sourceType === 'client') renderClientDetail(targetId);
 }
 
+function tableForMediaSource(sourceType) {
+  if (sourceType === 'node') return 'nodes';
+  if (sourceType === 'material') return 'materialGroups';
+  if (sourceType === 'portfolio') return 'portfolio';
+  if (sourceType === 'client') return 'clients';
+  return null;
+}
+
 function toggleEntityMediaStar(sourceType, targetId, origIdx) {
   const ent = findMediaEntity(sourceType, targetId);
   if (!ent || !ent.media || !ent.media[origIdx]) return;
   ent.media[origIdx].starred = !ent.media[origIdx].starred;
-  saveData();
+  saveData(tableForMediaSource(sourceType));
   rerenderMediaOwner(sourceType, targetId);
   showToast(ent.media[origIdx].starred ? 'تم تثبيت الملف في الأعلى' : 'تم إلغاء التثبيت');
 }
@@ -179,7 +251,7 @@ function deleteEntityMedia(sourceType, targetId, origIdx) {
       if (targetLog) {
         if (targetLog.media) await deleteMediaBinaryFiles(targetLog.media);
         targetLog.media = null;
-        saveData();
+        saveData('clients');
         renderClientDetail(targetId);
       }
       showToast('تم حذف المرفق');
@@ -189,7 +261,7 @@ function deleteEntityMedia(sourceType, targetId, origIdx) {
     if (!ent || !Array.isArray(ent.media) || !ent.media[origIdx]) return;
     const removed = ent.media.splice(origIdx, 1)[0];
     await deleteMediaBinaryFiles(removed);
-    saveData();
+    saveData(tableForMediaSource(sourceType));
     rerenderMediaOwner(sourceType, targetId);
     showToast('تم حذف الملف');
   });
@@ -203,12 +275,10 @@ function openMediaCaptureModal(sourceType, targetId, onlyKind = 'all') {
     portfolio: 'إضافة صور أو فيديو لسابقة الأعمال',
     client: onlyKind === 'video' ? 'إضافة فيديو لمتابعة العميل' : (onlyKind === 'image' ? 'إضافة صورة لمتابعة العميل' : 'إضافة صور أو فيديو للعميل')
   };
-  document.getElementById('modalTitle').textContent = titleMap[sourceType] || 'إضافة صور أو فيديو';
-
   const showPhoto = onlyKind === 'all' || onlyKind === 'image';
   const showVideo = onlyKind === 'all' || onlyKind === 'video';
 
-  document.getElementById('modalBody').innerHTML = `
+  openModal(titleMap[sourceType] || 'إضافة صور أو فيديو', `
     <div class="grid grid-cols-1 gap-2.5 text-xs">
       ${showPhoto ? `
         <button onclick="closeModal(); handleMediaPickOrCapture('${escAttr(sourceType)}', '${escAttr(targetId)}', 'camera_photo')"
@@ -227,9 +297,7 @@ function openMediaCaptureModal(sourceType, targetId, onlyKind = 'all') {
         <i data-lucide="images" class="w-5 h-5 text-red-600"></i>
         <span>${onlyKind === 'video' ? 'اختيار فيديو من المعرض / الملفات' : (onlyKind === 'image' ? 'اختيار صورة من المعرض' : 'اختيار صور أو فيديوهات من المعرض')}</span>
       </button>
-    </div>`;
-  document.getElementById('modal').classList.remove('hidden');
-  renderLucide(document.getElementById('modalBody'));
+    </div>`);
 }
 
 async function handleMediaPickOrCapture(sourceType, targetId, action, kind = 'all') {
@@ -317,27 +385,21 @@ async function appendCapturedItemsToEntity(sourceType, targetId, items) {
   });
 
   if (sourceType === 'client') {
-    const c = appData.clients.find(x => x.id === targetId);
-    if (!c) return;
     const noteEl = document.getElementById('logText');
     const noteTxtBase = noteEl ? noteEl.value.trim() : '';
+    const draftReminders = typeof consumeDraftRemindersForClient === 'function' ? consumeDraftRemindersForClient(targetId) : [];
     formatted.forEach((mObj, i) => {
-      c.logs.push({
-        id: uid('l'),
-        date: new Date().toISOString().slice(0, 10),
-        createdAt: Date.now() + i,
-        starred: false,
-        type: mObj.kind,
-        text: noteTxtBase || (mObj.kind === 'video' ? 'فيديو متابعة/معاينة' : 'صورة متابعة/معاينة'),
-        file: null,
-        audio: null,
-        media: mObj
-      });
+      if (typeof appendClientLogEntry === 'function') {
+        appendClientLogEntry(targetId, {
+          type: mObj.kind,
+          createdAt: Date.now() + i,
+          text: noteTxtBase || (mObj.kind === 'video' ? 'فيديو متابعة/معاينة' : 'صورة متابعة/معاينة'),
+          media: mObj,
+          reminders: i === 0 ? draftReminders : []
+        }, '', i < formatted.length - 1);
+      }
     });
     if (noteEl) noteEl.value = '';
-    c.updatedAt = Date.now();
-    saveData();
-    renderClientDetail(targetId);
     showToast(formatted.length > 1 ? `تم حفظ ${formatted.length} ملفات` : (formatted[0].kind === 'video' ? 'تم حفظ الفيديو' : 'تم حفظ الصورة'));
     return;
   }
@@ -346,7 +408,7 @@ async function appendCapturedItemsToEntity(sourceType, targetId, items) {
   if (!ent) return;
   ent.media = ent.media || [];
   ent.media.push(...formatted);
-  saveData();
+  saveData(tableForMediaSource(sourceType));
   rerenderMediaOwner(sourceType, targetId);
   showToast(`تم حفظ ${formatted.length} ملف بنجاح`);
 }
@@ -509,8 +571,7 @@ async function openWebCameraModal(sourceType, targetId, mode = 'video') {
     return;
   }
 
-  document.getElementById('modalTitle').textContent = mode === 'video' ? 'تصوير فيديو بالكاميرا' : 'التقاط صورة بالكاميرا';
-  document.getElementById('modalBody').innerHTML = `
+  openModal(mode === 'video' ? 'تصوير فيديو بالكاميرا' : 'التقاط صورة بالكاميرا', `
     <div class="space-y-3 text-xs">
       <div class="relative rounded-2xl overflow-hidden bg-black aspect-video border border-zinc-700">
         <video id="webCamPreview" autoplay muted playsinline class="w-full h-full object-cover"></video>
@@ -527,8 +588,7 @@ async function openWebCameraModal(sourceType, targetId, mode = 'video') {
         `}
         <button onclick="stopWebCameraStream(); closeModal();" class="px-4 py-2.5 rounded-xl bg-zinc-200 dark:bg-zinc-800 font-bold">إلغاء</button>
       </div>
-    </div>`;
-  document.getElementById('modal').classList.remove('hidden');
+    </div>`);
   const prev = document.getElementById('webCamPreview');
   if (prev) prev.srcObject = _webCamStream;
 }

@@ -6,16 +6,29 @@ const debouncedRenderPortfolio = debounce(() => {
   renderPortfolio();
 }, 120);
 
+let _normGeoZonesCache = null;
+
+function getNormalizedGeoZones() {
+  if (_normGeoZonesCache) return _normGeoZonesCache;
+  _normGeoZonesCache = (EGYPT_GEO_ZONES || []).map(z => ({
+    zone: z,
+    names: [z.name, ...(z.aliases || [])].map(normalizeAr).filter(Boolean)
+  }));
+  return _normGeoZonesCache;
+}
+
 function findEgyptZone(text) {
   const nq = normalizeAr(text);
   if (!nq) return null;
   let bestZone = null;
   let bestScore = 0;
+  const zones = getNormalizedGeoZones();
 
-  for (const z of EGYPT_GEO_ZONES) {
-    const names = [z.name, ...(z.aliases || [])].map(normalizeAr).filter(Boolean);
+  for (let i = 0; i < zones.length; i++) {
+    const { zone, names } = zones[i];
     let score = 0;
-    for (const nm of names) {
+    for (let j = 0; j < names.length; j++) {
+      const nm = names[j];
       if (nq === nm) {
         score = Math.max(score, 100);
       } else if (nm.length >= 3 && nq.includes(nm)) {
@@ -26,7 +39,7 @@ function findEgyptZone(text) {
     }
     if (score > bestScore) {
       bestScore = score;
-      bestZone = z;
+      bestZone = zone;
     }
   }
   return bestZone;
@@ -123,23 +136,12 @@ function renderPortfolio() {
 
 function renderPortfolioCard(w, distKm) {
   const media = w.media || [];
-  const heroInfo = getHeroMediaInfo(w);
-  const hero = heroInfo.item;
-  const inlineSrc = hero ? (hero.thumbUrl || (hero.kind === 'image' ? hero.dataUrl : '') || '') : '';
-  const encodedThumb = (hero && !inlineSrc && (hero.thumbPath || hero.thumbBlobKey || hero.filePath || hero.blobKey))
-    ? encodeURIComponent(JSON.stringify({
-        kind: hero.kind, filePath: hero.filePath || '', thumbPath: hero.thumbPath || '',
-        blobKey: hero.blobKey || '', thumbBlobKey: hero.thumbBlobKey || ''
-      }))
-    : '';
+  const hero = getHeroMediaInfo(w).item;
 
   return `
     <div onclick="openPortfolioDetail('${escAttr(w.id)}')" class="tile-card bg-white dark:bg-zinc-900 rounded-2xl p-3 border border-zinc-200 dark:border-zinc-800 shadow-[0_2px_8px_rgba(0,0,0,0.03)] hover:border-red-500 cursor-pointer flex items-start gap-3">
       <div class="w-16 h-16 rounded-xl bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 overflow-hidden flex items-center justify-center shrink-0 relative">
-        ${(inlineSrc || encodedThumb)
-          ? `<img ${inlineSrc ? `src="${escAttr(inlineSrc)}"` : ''} ${encodedThumb ? `data-media-json="${encodedThumb}"` : ''} loading="lazy" class="w-full h-full object-cover ${inlineSrc ? '' : 'opacity-0'} transition-opacity" />
-             ${hero && hero.kind === 'video' ? `<span class="absolute inset-0 flex items-center justify-center bg-black/30"><i data-lucide="play" class="w-5 h-5 text-white fill-white"></i></span>` : ''}`
-          : `<i data-lucide="map-pinned" class="w-6 h-6 text-red-600"></i>`}
+        ${renderHeroThumbContent(hero, `<i data-lucide="map-pinned" class="w-6 h-6 text-red-600"></i>`)}
       </div>
       <div class="flex-1 min-w-0 space-y-1">
         <div class="flex items-start justify-between gap-1.5">
@@ -172,14 +174,6 @@ function openPortfolioDetail(wid) {
       <span class="text-xs font-bold">اضغط لالتقاط صورة / تصوير فيديو / اختيار من المعرض</span>
     </button>`);
 
-  const heroInlineSrc = hero ? (hero.thumbUrl || (hero.kind === 'image' ? hero.dataUrl : '') || '') : '';
-  const heroMetaJson = (hero && !heroInlineSrc && (hero.thumbPath || hero.thumbBlobKey || hero.filePath || hero.blobKey))
-    ? encodeURIComponent(JSON.stringify({
-        kind: hero.kind, filePath: hero.filePath || '', thumbPath: hero.thumbPath || '',
-        blobKey: hero.blobKey || '', thumbBlobKey: hero.thumbBlobKey || ''
-      }))
-    : '';
-
   page.innerHTML = `
     <div class="flex items-center justify-between gap-2">
       <button onclick="closePortfolioPage(); renderPortfolio();" class="text-xs font-bold text-zinc-600 dark:text-zinc-300 hover:text-red-600 flex items-center gap-1 bg-white dark:bg-zinc-900 px-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800">
@@ -197,10 +191,7 @@ function openPortfolioDetail(wid) {
 
     <div class="bg-white dark:bg-zinc-900 rounded-2xl p-3.5 border border-zinc-200 dark:border-zinc-800 shadow-sm flex items-start gap-3">
       <div onclick="${hero ? `openLightbox('${escAttr(w.id)}', ${heroIdx}, 'portfolio')` : ''}" class="w-20 h-20 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 flex items-center justify-center overflow-hidden shrink-0 ${hero ? 'cursor-pointer' : ''} relative">
-        ${hero && (heroInlineSrc || heroMetaJson)
-          ? `<img ${heroInlineSrc ? `src="${escAttr(heroInlineSrc)}"` : ''} ${heroMetaJson ? `data-media-json="${heroMetaJson}"` : ''} class="w-full h-full object-cover ${heroInlineSrc ? '' : 'opacity-0'}" />
-             ${hero.kind === 'video' ? `<span class="absolute inset-0 flex items-center justify-center bg-black/30"><i data-lucide="play" class="w-6 h-6 text-white fill-white"></i></span>` : ''}`
-          : `<i data-lucide="map-pinned" class="w-8 h-8 text-red-600"></i>`}
+        ${renderHeroThumbContent(hero, `<i data-lucide="map-pinned" class="w-8 h-8 text-red-600"></i>`)}
       </div>
       <div class="flex-1 min-w-0 space-y-1">
         <h2 class="text-base font-extrabold font-display leading-snug">${escHtml(w.title)}</h2>
@@ -265,31 +256,53 @@ async function sharePortfolioToClient(wid, mediaIdx = 0) {
 }
 
 function buildPortfolioLinkSelects(selProd, selClient, selPrice, prefix) {
-  const prodOpts = `<option value="">— غير مرتبط بمنتج في الكتالوج —</option>` +
-    appData.nodes.map(n => `<option value="${escAttr(n.id)}" ${selProd === n.id ? 'selected' : ''}>${escHtml(n.emoji || '')} ${escHtml(n.name)}</option>`).join('');
-  const cliOpts = `<option value="">— غير مرتبط ببروفايل عميل —</option>` +
-    appData.clients.map(c => `<option value="${escAttr(c.id)}" ${selClient === c.id ? 'selected' : ''}>${escHtml(c.name)}</option>`).join('');
-  const prOpts = `<option value="">— غير مرتبط بعرض سعر مخصص —</option>` +
-    appData.pricingNodes.filter(n => n.type === 'custom_item').map(p => `<option value="${escAttr(p.id)}" ${selPrice === p.id ? 'selected' : ''}>${escHtml(p.emoji || '📝')} ${escHtml(p.name)}</option>`).join('');
+  const prodPickerHtml = renderCatalogPickerField({
+    id: `${prefix}ProdId`,
+    value: selProd || '',
+    title: 'ربط المشروع بنوع منتج من الكتالوج',
+    placeholder: 'اختر نوع المنتج من الكتالوج (مجلد بمجلد)...'
+  });
+
+  const cliSelectHtml = renderCustomSelect({
+    id: `${prefix}ClientId`,
+    value: selClient || '',
+    title: 'ربط ببروفايل عميل',
+    searchable: true,
+    options: [
+      { value: '', label: '— غير مرتبط ببروفايل عميل —' },
+      ...(appData.clients || []).map(c => ({ value: c.id, label: c.name, sublabel: c.area || c.phone || '' }))
+    ]
+  });
+
+  const priceSelectHtml = renderCustomSelect({
+    id: `${prefix}PriceId`,
+    value: selPrice || '',
+    title: 'ربط بعرض سعر مخصص',
+    searchable: true,
+    options: [
+      { value: '', label: '— غير مرتبط بعرض سعر مخصص —' },
+      ...(appData.pricingNodes || []).filter(n => n.type === 'custom_item').map(p => ({ value: p.id, label: p.name, emoji: p.emoji || '📝' }))
+    ]
+  });
+
   return `
-    <div class="border-t border-zinc-200 dark:border-zinc-700 pt-2 space-y-1.5">
+    <div class="border-t border-zinc-200 dark:border-zinc-700 pt-2 space-y-2">
       <div class="font-bold text-[11px] text-zinc-500">الربط بالأقسام</div>
-      <select id="${prefix}ProdId" class="w-full p-2 bg-zinc-50 dark:bg-zinc-800 border rounded-xl text-xs">${prodOpts}</select>
-      <select id="${prefix}ClientId" class="w-full p-2 bg-zinc-50 dark:bg-zinc-800 border rounded-xl text-xs">${cliOpts}</select>
-      <select id="${prefix}PriceId" class="w-full p-2 bg-zinc-50 dark:bg-zinc-800 border rounded-xl text-xs">${prOpts}</select>
+      ${prodPickerHtml}
+      ${cliSelectHtml}
+      ${priceSelectHtml}
     </div>`;
 }
 
 function openAddProjectModal(preselectProductId = '') {
   const areaDatalist = `<datalist id="egyptAreasList">${EGYPT_GEO_ZONES.map(z => `<option value="${escAttr(z.name)}">`).join('')}</datalist>`;
-  document.getElementById('modalTitle').textContent = 'إضافة عمل سابق للأرشيف';
-  document.getElementById('modalBody').innerHTML = areaDatalist + `
+  openModal('إضافة عمل سابق للأرشيف', areaDatalist + `
     <div class="space-y-2 text-xs">
       <input id="wTitle" placeholder="عنوان المشروع (مثلاً: برجولة لافيدا 8×5م)" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
       <input id="wClient" placeholder="اسم العميل / المكان المشهور (مثلاً: محل لونا)" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
       <div class="grid grid-cols-2 gap-2">
         <input id="wArea" list="egyptAreasList" placeholder="المنطقة (مثلاً: التجمع الأول)" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
-        <input id="wDate" type="date" value="${new Date().toISOString().slice(0, 10)}" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
+        <input id="wDate" type="date" value="${typeof localDateStr === 'function' ? localDateStr() : new Date().toISOString().slice(0, 10)}" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
       </div>
       <input id="wAddr" placeholder="العنوان التفصيلي" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
       <div class="grid grid-cols-2 gap-2">
@@ -301,8 +314,7 @@ function openAddProjectModal(preselectProductId = '') {
       <textarea id="wNotes" rows="2" placeholder="ملاحظات فنية" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl"></textarea>
       ${buildPortfolioLinkSelects(preselectProductId || '', '', '', 'w')}
       <button onclick="saveNewProject()" class="w-full bg-red-600 text-white py-2.5 rounded-xl font-bold">حفظ العمل</button>
-    </div>`;
-  document.getElementById('modal').classList.remove('hidden');
+    </div>`);
 }
 
 function saveNewProject() {
@@ -325,15 +337,14 @@ function saveNewProject() {
     media: []
   };
   appData.portfolio.unshift(newW);
-  saveData(); closeModal(); openPortfolioFromAnywhere(newW.id); showToast('تمت إضافة المشروع للأرشيف');
+  saveData('portfolio'); closeModal(); openPortfolioFromAnywhere(newW.id); showToast('تمت إضافة المشروع للأرشيف');
 }
 
 function openEditProjectModal(wid) {
   const w = appData.portfolio.find(x => x.id === wid);
   if (!w) return;
   const areaDatalist = `<datalist id="egyptAreasList">${EGYPT_GEO_ZONES.map(z => `<option value="${escAttr(z.name)}">`).join('')}</datalist>`;
-  document.getElementById('modalTitle').textContent = `تعديل: ${w.title}`;
-  document.getElementById('modalBody').innerHTML = areaDatalist + `
+  openModal(`تعديل: ${w.title}`, areaDatalist + `
     <div class="space-y-2 text-xs">
       <input id="ewTitle" value="${escAttr(w.title)}" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
       <input id="ewClient" value="${escAttr(w.client || '')}" placeholder="العميل / المكان" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
@@ -352,8 +363,7 @@ function openEditProjectModal(wid) {
       ${buildPortfolioLinkSelects(w.productId || '', w.clientId || '', w.pricingId || '', 'ew')}
       <button onclick="saveProjectEdits('${escAttr(w.id)}')" class="w-full bg-red-600 text-white py-2.5 rounded-xl font-bold">حفظ التعديلات</button>
       <button onclick="deleteProject('${escAttr(w.id)}')" class="w-full border border-red-300 text-red-600 py-2 rounded-xl font-bold">حذف المشروع</button>
-    </div>`;
-  document.getElementById('modal').classList.remove('hidden');
+    </div>`);
 }
 
 function saveProjectEdits(wid) {
@@ -374,7 +384,7 @@ function saveProjectEdits(wid) {
   w.productId = document.getElementById('ewProdId').value || null;
   w.clientId = document.getElementById('ewClientId').value || null;
   w.pricingId = document.getElementById('ewPriceId').value || null;
-  saveData(); closeModal(); openPortfolioDetail(wid); showToast('تم تحديث المشروع والروابط');
+  saveData('portfolio'); closeModal(); openPortfolioDetail(wid); showToast('تم تحديث المشروع والروابط');
 }
 
 function deleteProject(wid) {
@@ -384,6 +394,6 @@ function deleteProject(wid) {
       for (const m of w.media) await deleteMediaBinaryFiles(m);
     }
     appData.portfolio = appData.portfolio.filter(x => x.id !== wid);
-    saveData(); closePortfolioPage(); renderPortfolio(); showToast('تم حذف المشروع');
+    saveData('portfolio'); closePortfolioPage(); renderPortfolio(); showToast('تم حذف المشروع');
   });
 }

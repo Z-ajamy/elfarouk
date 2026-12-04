@@ -376,9 +376,17 @@ async function deleteRecordFromExternal(table, id) {
 function collectAppSettingsForBackup() {
   let officeWaPhone = '';
   let theme = 'light';
+  let musicLinks = [];
   try { officeWaPhone = localStorage.getItem('elfarouk_office_wa') || ''; } catch (e) {}
   try { theme = localStorage.getItem(THEME_KEY) || 'light'; } catch (e) {}
-  return { officeWaPhone, theme };
+  try {
+    const rawMusic = localStorage.getItem('elfarouk_music_links');
+    if (rawMusic) {
+      const arr = JSON.parse(rawMusic);
+      if (Array.isArray(arr)) musicLinks = arr;
+    }
+  } catch (e) {}
+  return { officeWaPhone, theme, musicLinks };
 }
 
 function applyImportedSettings(settingsObj, overwriteExisting = false) {
@@ -402,6 +410,26 @@ function applyImportedSettings(settingsObj, overwriteExisting = false) {
         document.documentElement.classList.toggle('dark', isDark);
         if (typeof updateThemeIcon === 'function') updateThemeIcon(isDark);
       }
+    } catch (e) {}
+  }
+  if (Array.isArray(settingsObj.musicLinks) && settingsObj.musicLinks.length) {
+    try {
+      const rawCur = localStorage.getItem('elfarouk_music_links');
+      const curArr = rawCur ? JSON.parse(rawCur) : [];
+      if (overwriteExisting || !Array.isArray(curArr) || !curArr.length) {
+        localStorage.setItem('elfarouk_music_links', JSON.stringify(settingsObj.musicLinks));
+      } else {
+        const seen = new Set(curArr.map(x => x && x.url).filter(Boolean));
+        const merged = [...curArr];
+        settingsObj.musicLinks.forEach(x => {
+          if (x && x.url && !seen.has(x.url)) {
+            seen.add(x.url);
+            merged.push(x);
+          }
+        });
+        localStorage.setItem('elfarouk_music_links', JSON.stringify(merged));
+      }
+      if (typeof renderMusicFabMenu === 'function') renderMusicFabMenu();
     } catch (e) {}
   }
 }

@@ -20,13 +20,232 @@ function updateThemeIcon(isDark) {
   }
 }
 
-function showToast(msg) {
+let _toastShownAt = 0;
+let _toastHideTimer = null;
+let _toastFadeTimer = null;
+
+function hideToast(immediate = false) {
+  const t = document.getElementById('toast');
+  if (!t || t.classList.contains('hidden')) return;
+  clearTimeout(_toastHideTimer);
+  clearTimeout(_toastFadeTimer);
+  if (immediate) {
+    t.classList.add('hidden', 'opacity-0', 'translate-y-2');
+    t.classList.remove('opacity-100', 'translate-y-0');
+    return;
+  }
+  t.classList.remove('opacity-100', 'translate-y-0');
+  t.classList.add('opacity-0', 'translate-y-2');
+  _toastFadeTimer = setTimeout(() => {
+    t.classList.add('hidden');
+  }, 190);
+}
+
+function showToast(msg, durationMs = 1300) {
   const t = document.getElementById('toast');
   if (!t) return;
+  clearTimeout(_toastHideTimer);
+  clearTimeout(_toastFadeTimer);
   t.textContent = msg;
-  t.classList.remove('hidden');
-  clearTimeout(t._timer);
-  t._timer = setTimeout(() => t.classList.add('hidden'), 2800);
+  _toastShownAt = Date.now();
+  t.classList.remove('hidden', 'opacity-100', 'translate-y-0');
+  t.classList.add('opacity-0', 'translate-y-2');
+  void t.offsetWidth;
+  t.classList.remove('opacity-0', 'translate-y-2');
+  t.classList.add('opacity-100', 'translate-y-0');
+  _toastHideTimer = setTimeout(() => hideToast(false), durationMs);
+}
+
+/* ==================== DEVELOPER SIGNATURE & FLOATING MUSIC SPEED-DIAL ==================== */
+const DEVELOPER_LINKEDIN_URL = 'https://www.linkedin.com/in/abd-al-rahman-al-ajamy-813bb7204/';
+const MUSIC_LINKS_KEY = 'elfarouk_music_links';
+let _musicFabOpen = false;
+
+async function openExternalBrowserUrl(rawUrl, chooserTitle = 'فتح الرابط') {
+  const safe = typeof safeExternalUrl === 'function' ? safeExternalUrl(rawUrl) : rawUrl;
+  if (!safe) return showToast('رابط غير صالح');
+  const native = typeof getNativePlugin === 'function' ? getNativePlugin() : null;
+  if (native && native.openLocationUrl) {
+    try {
+      await native.openLocationUrl({ url: safe, chooserTitle });
+      return;
+    } catch (e) {}
+  }
+  window.open(safe, '_blank', 'noopener,noreferrer');
+}
+
+function openDeveloperLinkedIn() {
+  openExternalBrowserUrl(DEVELOPER_LINKEDIN_URL, 'فتح حساب المطور على LinkedIn');
+}
+
+function getSavedMusicLinks() {
+  try {
+    const raw = localStorage.getItem(MUSIC_LINKS_KEY);
+    if (!raw) return [];
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? arr.filter(x => x && x.url) : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function setSavedMusicLinks(list) {
+  try {
+    localStorage.setItem(MUSIC_LINKS_KEY, JSON.stringify(list || []));
+  } catch (e) {}
+  if (typeof writeExternalMetaMarker === 'function') {
+    writeExternalMetaMarker().catch(() => {});
+  }
+}
+
+function normalizeMusicUrl(raw) {
+  let u = String(raw || '').trim();
+  if (!u) return '';
+  if (/^[a-z][a-z0-9+.-]*:/i.test(u) && !/^https?:\/\//i.test(u)) return '';
+  if (!/^https?:\/\//i.test(u)) u = 'https://' + u;
+  try {
+    const parsed = new URL(u);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    if (!parsed.hostname || !parsed.hostname.includes('.')) return '';
+    return parsed.href;
+  } catch (e) {
+    return '';
+  }
+}
+
+function closeMusicFabMenu() {
+  _musicFabOpen = false;
+  const menu = document.getElementById('musicFabMenu');
+  const btn = document.getElementById('musicFabBtn');
+  if (menu) {
+    menu.classList.add('hidden');
+    menu.classList.remove('flex');
+  }
+  if (btn) btn.classList.remove('rotate-12', 'ring-4', 'ring-red-500/30');
+}
+
+function renderMusicFabMenu() {
+  const menu = document.getElementById('musicFabMenu');
+  if (!menu) return;
+  const links = getSavedMusicLinks();
+  const itemsHtml = links.map((item, idx) => `
+    <button type="button" onclick="event.stopPropagation(); openMusicLinkByIdx(${idx})" title="${escAttr(item.url)}"
+      class="w-11 h-11 rounded-full bg-white dark:bg-zinc-900 border-2 border-red-500/80 shadow-lg flex items-center justify-center text-xl hover:scale-110 active:scale-95 transition animate-fade-up">
+      ${escHtml(item.emoji || '🎧')}
+    </button>
+  `).join('');
+
+  const addBtnHtml = `
+    <button type="button" onclick="event.stopPropagation(); closeMusicFabMenu(); openAddMusicLinkModal()" title="إضافة رابط موسيقى جديد"
+      class="w-11 h-11 rounded-full bg-zinc-900 dark:bg-zinc-800 hover:bg-zinc-800 text-white border border-white/25 shadow-lg flex items-center justify-center text-lg font-black hover:scale-110 active:scale-95 transition animate-fade-up">
+      +
+    </button>`;
+
+  menu.innerHTML = itemsHtml + addBtnHtml;
+}
+
+function toggleMusicFabMenu() {
+  const menu = document.getElementById('musicFabMenu');
+  const btn = document.getElementById('musicFabBtn');
+  if (!menu) return;
+  _musicFabOpen = !_musicFabOpen;
+  if (_musicFabOpen) {
+    renderMusicFabMenu();
+    menu.classList.remove('hidden');
+    menu.classList.add('flex');
+    if (btn) btn.classList.add('rotate-12', 'ring-4', 'ring-red-500/30');
+  } else {
+    closeMusicFabMenu();
+  }
+}
+
+function openMusicLinkByIdx(idx) {
+  const links = getSavedMusicLinks();
+  const item = links[idx];
+  closeMusicFabMenu();
+  if (!item || !item.url) return;
+  openExternalBrowserUrl(item.url, 'تشغيل الرابط عبر');
+}
+
+function setMusicEmojiPreset(emoji) {
+  const inp = document.getElementById('musicEmojiInput');
+  if (inp) inp.value = emoji;
+}
+
+function openAddMusicLinkModal() {
+  const links = getSavedMusicLinks();
+  const presets = ['🎧', '🎵', '🎶', '📻', '🎷', '🚗', '🔥', '☪️'];
+  const savedRows = links.length ? `
+    <div class="border-t border-zinc-200 dark:border-zinc-700 pt-2.5 space-y-1.5">
+      <div class="text-[11px] font-bold text-zinc-500">الروابط المحفوظة (${links.length}):</div>
+      <div class="space-y-1.5 max-h-36 overflow-y-auto">
+        ${links.map((x, idx) => `
+          <div class="flex items-center justify-between gap-2 p-2 rounded-xl bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700">
+            <button type="button" onclick="openMusicLinkByIdx(${idx})" class="flex items-center gap-2 min-w-0 flex-1 text-right">
+              <span class="text-lg shrink-0">${escHtml(x.emoji || '🎧')}</span>
+              <span class="text-[11px] font-bold truncate text-zinc-700 dark:text-zinc-200" dir="ltr">${escHtml(x.url)}</span>
+            </button>
+            <button type="button" onclick="deleteMusicLinkByIdx(${idx})" class="p-1 text-zinc-400 hover:text-red-600 shrink-0"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
+          </div>
+        `).join('')}
+      </div>
+    </div>` : '';
+
+  openModal('إضافة رابط موسيقى / استماع سريع', `
+    <div class="space-y-3 text-xs">
+      <p class="text-[11px] text-zinc-500 leading-relaxed">أضف رابط Spotify أو YouTube Music أو SoundCloud مع إيموجي مميز ليفتح مباشرة بضغطة واحدة من زر الموسيقى العائم.</p>
+      <div class="grid grid-cols-4 gap-2">
+        <div>
+          <label class="block text-[10px] font-bold text-zinc-500 mb-1">الإيموجي</label>
+          <input id="musicEmojiInput" value="🎧" class="w-full p-2.5 text-center text-lg bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
+        </div>
+        <div class="col-span-3">
+          <div class="flex items-center justify-between mb-1">
+            <label class="text-[10px] font-bold text-zinc-500">الرابط *</label>
+            <button type="button" onclick="pasteLocationUrlInto('musicUrlInput')" class="text-[10px] font-bold text-blue-600 hover:underline">لصق من الحافظة</button>
+          </div>
+          <input id="musicUrlInput" type="url" dir="ltr" placeholder="https://open.spotify.com/..." class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl text-left" />
+        </div>
+      </div>
+      <div class="flex items-center gap-1.5 flex-wrap">
+        ${presets.map(em => `<button type="button" onclick="setMusicEmojiPreset('${em}')" class="w-8 h-8 rounded-xl bg-zinc-100 dark:bg-zinc-800 hover:bg-red-50 border border-zinc-200 dark:border-zinc-700 text-base flex items-center justify-center">${em}</button>`).join('')}
+      </div>
+      <button type="button" onclick="saveNewMusicLink()" class="w-full bg-red-600 hover:bg-red-700 text-white py-2.5 rounded-xl font-bold">حفظ الرابط</button>
+      ${savedRows}
+    </div>`);
+}
+
+function saveNewMusicLink() {
+  const emoji = (document.getElementById('musicEmojiInput')?.value || '').trim() || '🎧';
+  const rawUrl = document.getElementById('musicUrlInput')?.value || '';
+  const url = normalizeMusicUrl(rawUrl);
+  if (!url) return showToast('أدخل رابطاً صحيحاً يبدأ بـ https://');
+  const links = getSavedMusicLinks();
+  links.push({ id: uid('mus'), emoji, url });
+  setSavedMusicLinks(links);
+  closeModal();
+  renderMusicFabMenu();
+  showToast('تمت إضافة رابط الموسيقى');
+}
+
+function deleteMusicLinkByIdx(idx) {
+  const links = getSavedMusicLinks();
+  if (idx < 0 || idx >= links.length) return;
+  links.splice(idx, 1);
+  setSavedMusicLinks(links);
+  openAddMusicLinkModal();
+  renderMusicFabMenu();
+  showToast('تم حذف الرابط');
+}
+
+function hideAppSplashOverlay() {
+  const sp = document.getElementById('appSplashOverlay');
+  if (!sp || sp.dataset.closing) return;
+  sp.dataset.closing = '1';
+  sp.classList.add('opacity-0', 'pointer-events-none');
+  setTimeout(() => {
+    sp.classList.add('hidden');
+  }, 320);
 }
 
 function closeModal() {
@@ -36,6 +255,7 @@ function closeModal() {
 }
 
 function openTab(tab, resetToRoot = false) {
+  closeMusicFabMenu();
   if (typeof stopActiveVoiceRecorderIfAny === 'function' && tab !== 'clients') {
     stopActiveVoiceRecorderIfAny(true);
   }
@@ -107,9 +327,18 @@ function clearSearchInput(inputId) {
 }
 
 window.onload = async () => {
+  const splashStartedAt = Date.now();
+  const splashFailsafe = setTimeout(hideAppSplashOverlay, 4500);
   initTheme();
   renderLucide(document.querySelector('header'));
   renderLucide(document.querySelector('nav'));
+  document.addEventListener('pointerdown', (e) => {
+    if (Date.now() - _toastShownAt > 120) hideToast(false);
+    const wrap = document.getElementById('musicFabWrap');
+    if (_musicFabOpen && wrap && e.target && !wrap.contains(e.target)) {
+      closeMusicFabMenu();
+    }
+  }, { passive: true });
   document.addEventListener('input', (e) => {
     if (e.target && e.target.id) syncSearchClearBtnForInput(e.target);
   });
@@ -143,6 +372,7 @@ window.onload = async () => {
   });
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
+      if (_musicFabOpen) { closeMusicFabMenu(); return; }
       const alarm = document.getElementById('alarmRingOverlay');
       if (alarm && !alarm.classList.contains('hidden')) { closeAlarmRingOverlay(); return; }
       const lb = document.getElementById('lightbox');
@@ -165,6 +395,10 @@ window.onload = async () => {
   });
 
   openTab('home');
+  const elapsed = Date.now() - splashStartedAt;
+  const minHold = Math.max(0, 750 - elapsed);
+  clearTimeout(splashFailsafe);
+  setTimeout(hideAppSplashOverlay, minHold);
 };
 
 let _pendingConfirmFn = null;

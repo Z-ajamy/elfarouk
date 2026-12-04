@@ -9,8 +9,30 @@
   <script src="vendor/lucide.min.js"></script>
   <script src="vendor/xlsx.full.min.js"></script>
   <link rel="stylesheet" href="css/app.css" />
+  <script>try{if(localStorage.getItem('elfarouk_theme')==='dark')document.documentElement.classList.add('dark');}catch(e){}</script>
 </head>
 <body class="min-h-screen flex flex-col bg-[#f4f5f7] text-zinc-900 dark:bg-[#09090b] dark:text-zinc-100 transition-colors duration-200">
+
+  <!-- App Startup Splash Overlay -->
+  <div id="appSplashOverlay" class="fixed inset-0 z-[100] bg-white dark:bg-[#09090b] flex flex-col items-center justify-center p-6 transition-opacity duration-300">
+    <div class="w-full max-w-sm flex flex-col items-center text-center space-y-5">
+      <div class="w-full rounded-3xl overflow-hidden bg-white shadow-[0_12px_38px_rgba(0,0,0,0.08)] border border-zinc-200/80 p-2">
+        <img src="assets/developer.jpg" alt="Elfarouk Egypt — Abd Al-rahman Al-ajamy" class="w-full h-auto max-h-[52vh] object-contain rounded-2xl" />
+      </div>
+      <div class="space-y-2 w-full max-w-[240px]">
+        <div class="flex items-center justify-center gap-2 text-xs font-extrabold text-zinc-700 dark:text-zinc-200">
+          <span class="w-2 h-2 rounded-full bg-red-600 animate-ping"></span>
+          <span>جاري تجهيز البيانات...</span>
+        </div>
+        <div class="w-full h-1.5 rounded-full bg-zinc-200 dark:bg-zinc-800 overflow-hidden">
+          <div class="h-full w-2/3 bg-red-600 rounded-full animate-pulse"></div>
+        </div>
+        <div class="text-[11px] font-bold tracking-wide text-zinc-400 dark:text-zinc-500 pt-0.5" dir="ltr">
+          Developed-By: Abd Al-rahman Al-ajamy
+        </div>
+      </div>
+    </div>
+  </div>
 
   <!-- Top Brand Header (Elfarouk Egypt) -->
   <header class="bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md border-b border-zinc-200/80 dark:border-zinc-800 px-3.5 py-2.5 shadow-[0_1px_10px_rgba(0,0,0,0.04)] sticky top-0 z-30">
@@ -71,8 +93,8 @@
     </div>
   </div>
 
-  <!-- Toast Notification -->
-  <div id="toast" class="pointer-events-none fixed top-20 left-1/2 -translate-x-1/2 z-[75] hidden bg-zinc-900/95 dark:bg-red-600 text-white text-xs font-bold px-4 py-2.5 rounded-2xl shadow-xl border border-white/15 backdrop-blur-md animate-fade-up max-w-[90vw] text-center"></div>
+  <!-- Toast Notification (Bottom-Center Floating, Auto-Fade & Dismiss on Touch) -->
+  <div id="toast" class="pointer-events-none fixed bottom-20 left-1/2 -translate-x-1/2 z-[96] hidden opacity-0 translate-y-2 transition-all duration-200 bg-zinc-900/95 dark:bg-red-600 text-white text-xs font-extrabold px-4 py-2 rounded-2xl shadow-xl border border-white/15 backdrop-blur-md max-w-[88vw] text-center"></div>
 
   <!-- Media Upload / Video Processing Progress Overlay -->
   <div id="mediaProgressOverlay" class="fixed bottom-24 left-1/2 -translate-x-1/2 z-[72] hidden w-[90vw] max-w-sm bg-zinc-900/95 text-white p-3.5 rounded-2xl shadow-2xl border border-white/10 space-y-2">
@@ -308,6 +330,39 @@
           <button onclick="clearAppMemoryCaches()" class="border border-zinc-300 dark:border-zinc-700 py-2 px-1.5 rounded-xl text-[11px] font-bold hover:border-blue-500">تنظيف الذاكرة المؤقتة</button>
           <button onclick="resetDemoData()" class="border border-red-300 dark:border-red-900 text-red-600 dark:text-red-400 py-2 px-1.5 rounded-xl text-[11px] font-bold">إعادة الافتراضي</button>
         </div>
+      </div>
+
+      <!-- Developer Signature Card (Developed-By: Abd Al-rahman Al-ajamy) -->
+      <div class="pb-14">
+        <button type="button" onclick="openDeveloperLinkedIn()" dir="ltr"
+          class="tile-card w-full text-left bg-white dark:bg-zinc-900 rounded-3xl border border-zinc-200/90 dark:border-zinc-800 shadow-sm hover:border-[#0A66C2]/60 overflow-hidden transition group">
+          <div class="h-1 w-full bg-gradient-to-r from-zinc-900 via-red-600 to-[#0A66C2]"></div>
+          <div class="p-3.5 sm:p-4 flex items-center gap-3.5">
+            <div class="w-16 h-16 rounded-2xl p-[2px] bg-gradient-to-tr from-red-600 via-zinc-800 to-[#0A66C2] shadow-md shrink-0">
+              <img src="assets/developer.jpg" alt="Abd Al-rahman Al-ajamy" class="w-full h-full object-cover object-top rounded-[14px] bg-white" />
+            </div>
+            <div class="min-w-0 flex-1 space-y-1">
+              <div class="text-[9px] font-extrabold tracking-[0.2em] uppercase text-red-600 dark:text-red-400">Crafted &amp; Engineered</div>
+              <div class="text-sm font-black font-display text-zinc-900 dark:text-white truncate">Developed-By: Abd Al-rahman Al-ajamy</div>
+              <div class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#0A66C2]/10 dark:bg-[#0A66C2]/20 border border-[#0A66C2]/25 text-[#0A66C2] dark:text-[#60a5fa] text-[11px] font-extrabold">
+                <svg class="w-3.5 h-3.5 fill-current shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M19 3a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14m-.5 15.5v-5.3a3.26 3.26 0 0 0-3.26-3.26c-.85 0-1.84.52-2.28 1.3v-1.11h-2.79v8.37h2.79v-4.93c0-.77.62-1.4 1.39-1.4a1.4 1.4 0 0 1 1.4 1.4v4.93h2.75M6.88 8.56a1.68 1.68 0 0 0 1.68-1.68c0-.93-.75-1.69-1.68-1.69a1.69 1.69 0 0 0-1.69 1.69c0 .93.76 1.68 1.69 1.68m1.39 9.94v-8.37H5.5v8.37h2.77z"/>
+                </svg>
+                <span>LinkedIn</span>
+                <i data-lucide="external-link" class="w-3 h-3"></i>
+              </div>
+            </div>
+          </div>
+        </button>
+      </div>
+
+      <!-- Floating Music Quick-Links FAB (Backup / Settings Page Only) -->
+      <div id="musicFabWrap" class="fixed bottom-20 left-4 z-40 flex flex-col items-center gap-2.5">
+        <div id="musicFabMenu" class="hidden flex-col items-center gap-2"></div>
+        <button id="musicFabBtn" type="button" onclick="event.stopPropagation(); toggleMusicFabMenu()" title="روابط الموسيقى السريعة"
+          class="w-12 h-12 rounded-full bg-red-600 hover:bg-red-700 text-white shadow-[0_6px_22px_rgba(220,38,38,0.45)] border-2 border-white/25 flex items-center justify-center text-xl active:scale-95 transition">
+          🎵
+        </button>
       </div>
     </section>
   </main>

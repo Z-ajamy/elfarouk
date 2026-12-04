@@ -114,7 +114,7 @@ def patch_manifest(manifest_path: str) -> None:
             ET.SubElement(intent, "action", {f"{{{ANDROID_NS}}}name": "android.intent.action.VIEW"})
             ET.SubElement(intent, "data", {f"{{{ANDROID_NS}}}mimeType": mime})
 
-    for scheme in ("geo", "https", "uber"):
+    for scheme in ("geo", "https", "http", "uber"):
         if not _has_query_intent("android.intent.action.VIEW", "scheme", scheme):
             intent = ET.SubElement(queries, "intent")
             ET.SubElement(intent, "action", {f"{{{ANDROID_NS}}}name": "android.intent.action.VIEW"})

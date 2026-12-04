@@ -167,6 +167,16 @@ function renderDraftRemindersUI() {
       badge.classList.add('hidden');
     }
   }
+  const savePill = document.getElementById('saveDraftCountPill');
+  if (savePill && typeof _clientNoteDraft !== 'undefined' && _clientNoteDraft.clientId === _draftNoteClientId) {
+    const cnt = (_clientNoteDraft.mediaItems?.length || 0) + (_clientNoteDraft.files?.length || 0) + (_clientNoteDraft.audioItems?.length || 0) + _draftNoteReminders.length;
+    if (cnt > 0) {
+      savePill.textContent = `+${cnt}`;
+      savePill.classList.remove('hidden');
+    } else {
+      savePill.classList.add('hidden');
+    }
+  }
   if (!strip) return;
   if (!_draftNoteReminders.length) {
     strip.classList.add('hidden');

@@ -1,10 +1,35 @@
-// Elfarouk Egypt — Unified Media Engine (Camera Photo/Video, Zero-RAM Streaming, Thumbnails, Lightbox & Share)
+// Elfarouk Egypt — Unified Media Engine (Camera Photo/Video, Zero-RAM Streaming, Thumbnails, Lightbox Zoom/Draw & Share)
 let lbSourceType = 'node';
 let lbTargetId = null;
 let lbIndex = 0;
 let lbTouchX = 0;
 let _activeLbRevokeUrl = null;
+let _activeLbImgUrl = '';
 let _mediaListenerReady = false;
+
+// Lightbox Zoom, Pan & Markup State
+let _lbZoom = 1;
+let _lbPanX = 0;
+let _lbPanY = 0;
+let _lbPinchStartDist = 0;
+let _lbPinchStartZoom = 1;
+let _lbWasMultiTouch = false;
+let _lbDragActive = false;
+let _lbDragMoved = false;
+let _lbDragStartX = 0;
+let _lbDragStartY = 0;
+let _lbStartPanX = 0;
+let _lbStartPanY = 0;
+let _lbLastTapTs = 0;
+
+let _lbDrawMode = false;
+let _lbDrawTool = 'pen'; // 'pen' | 'arrow' | 'rect'
+let _lbDrawColor = '#dc2626';
+let _lbDrawWidthIdx = 1;
+const _LB_DRAW_WIDTHS = [0.004, 0.008, 0.015];
+let _lbDrawStrokes = [];
+let _lbActiveStroke = null;
+let _lbSavingDrawing = false;
 
 /* ==================== MEDIA PROGRESS OVERLAY ==================== */
 function initMediaProgressListener() {
@@ -277,13 +302,22 @@ function deleteEntityMedia(sourceType, targetId, origIdx) {
     if (sourceType === 'client') {
       const c = appData.clients.find(x => x.id === targetId);
       if (!c) return;
-      const mediaLogs = getSortedClientMediaLogs(c);
-      const targetLog = mediaLogs[origIdx];
-      if (targetLog) {
-        if (targetLog.media) await deleteMediaBinaryFiles(targetLog.media);
-        targetLog.media = null;
-        saveData('clients');
-        renderClientDetail(targetId);
+      const flatMedia = getSortedClientMediaLogs(c);
+      const targetItem = flatMedia[origIdx];
+      if (targetItem) {
+        const log = (c.logs || []).find(l => l.id === targetItem._logId);
+        if (log) {
+          if (Array.isArray(log.mediaItems) && log.mediaItems.length) {
+            const removed = log.mediaItems.splice(targetItem._inLogIdx, 1)[0];
+            if (removed) await deleteMediaBinaryFiles(removed);
+            log.media = log.mediaItems[0] || null;
+          } else if (log.media) {
+            await deleteMediaBinaryFiles(log.media);
+            log.media = null;
+          }
+          saveData('clients');
+          renderClientDetail(targetId);
+        }
       }
       showToast('تم حذف المرفق');
       return;
@@ -417,6 +451,13 @@ async function appendCapturedItemsToEntity(sourceType, targetId, items) {
   });
 
   if (sourceType === 'client') {
+    if (typeof stageClientDraftMedia === 'function') {
+      stageClientDraftMedia(targetId, formatted);
+      showToast(formatted.length > 1
+        ? `تم تجهيز ${formatted.length} ملفات في المسودة — اكتب ملاحظتك ثم اضغط حفظ`
+        : (formatted[0].kind === 'video' ? 'تم تجهيز الفيديو في المسودة — اكتب ملاحظتك ثم اضغط حفظ' : 'تم تجهيز الصورة في المسودة — اكتب ملاحظتك ثم اضغط حفظ'));
+      return;
+    }
     const noteEl = document.getElementById('logText');
     const noteTxtBase = noteEl ? noteEl.value.trim() : '';
     const projEl = document.getElementById('logProjectId');
@@ -424,19 +465,17 @@ async function appendCapturedItemsToEntity(sourceType, targetId, items) {
       ? projEl.value
       : ((typeof _activeClientProjectId !== 'undefined' && _activeClientProjectId !== 'all') ? _activeClientProjectId : null);
     const draftReminders = typeof consumeDraftRemindersForClient === 'function' ? consumeDraftRemindersForClient(targetId) : [];
-    formatted.forEach((mObj, i) => {
-      if (typeof appendClientLogEntry === 'function') {
-        appendClientLogEntry(targetId, {
-          type: mObj.kind,
-          projectId: selectedProjId,
-          createdAt: Date.now() + i,
-          text: noteTxtBase || (mObj.kind === 'video' ? 'فيديو متابعة/معاينة' : 'صورة متابعة/معاينة'),
-          media: mObj,
-          deferSave: true,
-          reminders: i === 0 ? draftReminders : []
-        }, '', true);
-      }
-    });
+    if (typeof appendClientLogEntry === 'function') {
+      appendClientLogEntry(targetId, {
+        type: formatted[0].kind,
+        projectId: selectedProjId,
+        createdAt: Date.now(),
+        text: noteTxtBase,
+        media: formatted[0],
+        mediaItems: formatted,
+        reminders: draftReminders
+      }, '', true);
+    }
     if (noteEl) noteEl.value = '';
     saveData('clients');
     if (typeof renderClientDetail === 'function') renderClientDetail(targetId);
@@ -839,7 +878,24 @@ function getSortedClientMediaLogs(c) {
     if (!!a.starred !== !!b.starred) return a.starred ? -1 : 1;
     return (b.createdAt || 0) - (a.createdAt || 0);
   });
-  return sortedLogs.filter(l => !!l.media);
+  const flat = [];
+  for (let i = 0; i < sortedLogs.length; i++) {
+    const l = sortedLogs[i];
+    const items = (typeof getLogMediaList === 'function')
+      ? getLogMediaList(l)
+      : (Array.isArray(l.mediaItems) && l.mediaItems.length ? l.mediaItems : (l.media ? [l.media] : []));
+    for (let j = 0; j < items.length; j++) {
+      const m = items[j];
+      if (!m) continue;
+      flat.push({
+        ...m,
+        _logId: l.id,
+        _inLogIdx: j,
+        _origIdx: flat.length
+      });
+    }
+  }
+  return flat;
 }
 
 function getLbTarget() {
@@ -850,8 +906,8 @@ function getLbTarget() {
   if (lbSourceType === 'client') {
     const c = appData.clients.find(x => x.id === lbTargetId);
     if (!c) return null;
-    const logsWithMedia = getSortedClientMediaLogs(c);
-    return { name: c.name, list: logsWithMedia.map((l, idx) => ({ ...l.media, _origIdx: idx })) };
+    const flatMedia = getSortedClientMediaLogs(c);
+    return { name: c.name, list: flatMedia };
   }
   if (lbSourceType === 'portfolio') {
     const w = appData.portfolio.find(x => x.id === lbTargetId);
@@ -866,6 +922,10 @@ function openLightbox(targetId, idx, sourceType = 'node') {
   lbSourceType = sourceType;
   lbTargetId = targetId;
   lbIndex = Math.max(0, Number(idx) || 0);
+  _lbDrawMode = false;
+  _lbDrawStrokes = [];
+  _lbActiveStroke = null;
+  resetLbZoomState();
   document.getElementById('lightbox').classList.remove('hidden');
   renderLightbox();
 }
@@ -881,11 +941,95 @@ function closeLightbox() {
     URL.revokeObjectURL(_activeLbRevokeUrl);
     _activeLbRevokeUrl = null;
   }
+  _activeLbImgUrl = '';
+  _lbDrawMode = false;
+  _lbDrawStrokes = [];
+  _lbActiveStroke = null;
+  resetLbZoomState();
+  const tb = document.getElementById('lbDrawToolbar');
+  if (tb) tb.classList.add('hidden');
+  const cap = document.getElementById('lbCaption');
+  if (cap) cap.classList.remove('hidden');
+  const imgCtrls = document.getElementById('lbImgControls');
+  if (imgCtrls) imgCtrls.classList.add('hidden');
   document.getElementById('lightbox').classList.add('hidden');
   document.getElementById('lbContent').innerHTML = '';
 }
 
+function resetLbZoomState() {
+  _lbZoom = 1;
+  _lbPanX = 0;
+  _lbPanY = 0;
+  _lbDragActive = false;
+  _lbWasMultiTouch = false;
+  applyLbZoomTransform();
+}
+
+function lbResetZoom() {
+  resetLbZoomState();
+}
+
+function lbAdjustZoom(delta) {
+  if (_lbDrawMode) return showToast('أغلق وضع الرسم للتكبير أو استخدم إصبعين بعد الحفظ');
+  const next = Math.max(1, Math.min(4, Math.round((_lbZoom + delta) * 100) / 100));
+  _lbZoom = next;
+  if (_lbZoom <= 1) {
+    _lbPanX = 0;
+    _lbPanY = 0;
+  }
+  applyLbZoomTransform();
+}
+
+function lbToggleDoubleZoom(ev) {
+  if (_lbDrawMode) return;
+  if (_lbZoom > 1.05) {
+    resetLbZoomState();
+  } else {
+    _lbZoom = 2.5;
+    _lbPanX = 0;
+    _lbPanY = 0;
+    applyLbZoomTransform();
+  }
+}
+
+function lbWheelZoom(ev) {
+  if (_lbDrawMode) return;
+  ev.preventDefault();
+  const delta = ev.deltaY < 0 ? 0.35 : -0.35;
+  lbAdjustZoom(delta);
+}
+
+function clampLbPan() {
+  const wrap = document.getElementById('lbTransformWrap');
+  const vp = document.getElementById('lbImgViewport');
+  if (!wrap || !vp || _lbZoom <= 1) {
+    _lbPanX = 0;
+    _lbPanY = 0;
+    return;
+  }
+  const maxX = Math.max(80, (wrap.offsetWidth * (_lbZoom - 1)) / 2 + 40);
+  const maxY = Math.max(80, (wrap.offsetHeight * (_lbZoom - 1)) / 2 + 40);
+  _lbPanX = Math.max(-maxX, Math.min(maxX, _lbPanX));
+  _lbPanY = Math.max(-maxY, Math.min(maxY, _lbPanY));
+}
+
+function applyLbZoomTransform() {
+  clampLbPan();
+  const wrap = document.getElementById('lbTransformWrap');
+  if (wrap) {
+    wrap.style.transform = `translate(${_lbPanX}px, ${_lbPanY}px) scale(${_lbZoom})`;
+  }
+  const badge = document.getElementById('lbZoomBadge');
+  if (badge) badge.textContent = `${Math.round(_lbZoom * 100)}%`;
+  const prevBtn = document.getElementById('lbPrevBtn');
+  const nextBtn = document.getElementById('lbNextBtn');
+  const hideNav = _lbDrawMode || _lbZoom > 1.05;
+  if (prevBtn) prevBtn.classList.toggle('hidden', hideNav);
+  if (nextBtn) nextBtn.classList.toggle('hidden', hideNav);
+}
+
 function lbStep(dir) {
+  if (_lbDrawMode) return;
   const t = getLbTarget();
   const list = t ? t.list : [];
   if (!list.length) return;
@@ -893,10 +1037,495 @@ function lbStep(dir) {
   renderLightbox();
 }
 
-function lbTouchStart(e) { lbTouchX = e.changedTouches[0].screenX; }
+function lbGetPointOnCanvas(clientX, clientY) {
+  const canvas = document.getElementById('lbDrawCanvas');
+  if (!canvas) return { x: 0.5, y: 0.5 };
+  const rect = canvas.getBoundingClientRect();
+  if (!rect.width || !rect.height) return { x: 0.5, y: 0.5 };
+  return {
+    x: Math.max(0, Math.min(1, (clientX - rect.left) / rect.width)),
+    y: Math.max(0, Math.min(1, (clientY - rect.top) / rect.height))
+  };
+}
+
+function lbTouchStart(e) {
+  if (_lbDrawMode) {
+    if (e.touches && e.touches.length === 1) {
+      const pt = lbGetPointOnCanvas(e.touches[0].clientX, e.touches[0].clientY);
+      _lbActiveStroke = {
+        tool: _lbDrawTool,
+        color: _lbDrawColor,
+        widthRatio: _LB_DRAW_WIDTHS[_lbDrawWidthIdx] || 0.008,
+        points: [pt]
+      };
+      redrawLbCanvas();
+    }
+    return;
+  }
+  const hasImg = !!document.getElementById('lbZoomImg');
+  if (hasImg && e.touches && e.touches.length === 2) {
+    _lbWasMultiTouch = true;
+    _lbDragActive = false;
+    const dx = e.touches[0].clientX - e.touches[1].clientX;
+    const dy = e.touches[0].clientY - e.touches[1].clientY;
+    _lbPinchStartDist = Math.hypot(dx, dy) || 1;
+    _lbPinchStartZoom = _lbZoom;
+    return;
+  }
+  if (e.touches && e.touches.length === 1) {
+    const now = Date.now();
+    if (hasImg && now - _lbLastTapTs < 280) {
+      _lbLastTapTs = 0;
+      lbToggleDoubleZoom(e);
+      return;
+    }
+    _lbLastTapTs = now;
+    if (hasImg && _lbZoom > 1.05) {
+      _lbDragActive = true;
+      _lbDragMoved = false;
+      _lbDragStartX = e.touches[0].clientX;
+      _lbDragStartY = e.touches[0].clientY;
+      _lbStartPanX = _lbPanX;
+      _lbStartPanY = _lbPanY;
+      return;
+    }
+    lbTouchX = e.changedTouches[0].screenX;
+  }
+}
+
+function lbTouchMove(e) {
+  if (_lbDrawMode) {
+    if (_lbActiveStroke && e.touches && e.touches.length === 1) {
+      e.preventDefault();
+      const pt = lbGetPointOnCanvas(e.touches[0].clientX, e.touches[0].clientY);
+      if (_lbActiveStroke.tool === 'pen') {
+        _lbActiveStroke.points.push(pt);
+      } else {
+        _lbActiveStroke.points[1] = pt;
+      }
+      redrawLbCanvas();
+    }
+    return;
+  }
+  const hasImg = !!document.getElementById('lbZoomImg');
+  if (hasImg && e.touches && e.touches.length === 2) {
+    e.preventDefault();
+    const dx = e.touches[0].clientX - e.touches[1].clientX;
+    const dy = e.touches[0].clientY - e.touches[1].clientY;
+    const dist = Math.hypot(dx, dy) || 1;
+    _lbZoom = Math.max(1, Math.min(4, _lbPinchStartZoom * (dist / Math.max(1, _lbPinchStartDist))));
+    if (_lbZoom <= 1.02) { _lbZoom = 1; _lbPanX = 0; _lbPanY = 0; }
+    applyLbZoomTransform();
+    return;
+  }
+  if (hasImg && _lbDragActive && _lbZoom > 1.05 && e.touches && e.touches.length === 1) {
+    e.preventDefault();
+    const dx = e.touches[0].clientX - _lbDragStartX;
+    const dy = e.touches[0].clientY - _lbDragStartY;
+    if (Math.abs(dx) > 4 || Math.abs(dy) > 4) _lbDragMoved = true;
+    _lbPanX = _lbStartPanX + dx;
+    _lbPanY = _lbStartPanY + dy;
+    applyLbZoomTransform();
+  }
+}
+
 function lbTouchEnd(e) {
-  const diff = e.changedTouches[0].screenX - lbTouchX;
-  if (Math.abs(diff) > 45) lbStep(diff > 0 ? -1 : 1);
+  if (_lbDrawMode) {
+    if (_lbActiveStroke) {
+      if (_lbActiveStroke.points.length >= 1) {
+        if (_lbActiveStroke.tool !== 'pen' && _lbActiveStroke.points.length < 2) {
+          _lbActiveStroke.points.push(_lbActiveStroke.points[0]);
+        }
+        _lbDrawStrokes.push(_lbActiveStroke);
+      }
+      _lbActiveStroke = null;
+      redrawLbCanvas();
+    }
+    return;
+  }
+  if (_lbWasMultiTouch) {
+    if (!e.touches || e.touches.length === 0) _lbWasMultiTouch = false;
+    return;
+  }
+  if (_lbDragActive) {
+    _lbDragActive = false;
+    return;
+  }
+  if (_lbZoom <= 1.05 && e.changedTouches && e.changedTouches.length === 1) {
+    const diff = e.changedTouches[0].screenX - lbTouchX;
+    if (Math.abs(diff) > 45) lbStep(diff > 0 ? -1 : 1);
+  }
+}
+
+function lbMouseDown(e) {
+  if (_lbDrawMode) {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const pt = lbGetPointOnCanvas(e.clientX, e.clientY);
+    _lbActiveStroke = {
+      tool: _lbDrawTool,
+      color: _lbDrawColor,
+      widthRatio: _LB_DRAW_WIDTHS[_lbDrawWidthIdx] || 0.008,
+      points: [pt]
+    };
+    redrawLbCanvas();
+    return;
+  }
+  if (_lbZoom > 1.05 && e.button === 0) {
+    _lbDragActive = true;
+    _lbDragStartX = e.clientX;
+    _lbDragStartY = e.clientY;
+    _lbStartPanX = _lbPanX;
+    _lbStartPanY = _lbPanY;
+  }
+}
+
+function lbMouseMove(e) {
+  if (_lbDrawMode && _lbActiveStroke) {
+    e.preventDefault();
+    const pt = lbGetPointOnCanvas(e.clientX, e.clientY);
+    if (_lbActiveStroke.tool === 'pen') _lbActiveStroke.points.push(pt);
+    else _lbActiveStroke.points[1] = pt;
+    redrawLbCanvas();
+    return;
+  }
+  if (_lbDragActive && _lbZoom > 1.05) {
+    _lbPanX = _lbStartPanX + (e.clientX - _lbDragStartX);
+    _lbPanY = _lbStartPanY + (e.clientY - _lbDragStartY);
+    applyLbZoomTransform();
+  }
+}
+
+function lbMouseUp(e) {
+  if (_lbDrawMode && _lbActiveStroke) {
+    if (_lbActiveStroke.tool !== 'pen' && _lbActiveStroke.points.length < 2) {
+      _lbActiveStroke.points.push(_lbActiveStroke.points[0]);
+    }
+    _lbDrawStrokes.push(_lbActiveStroke);
+    _lbActiveStroke = null;
+    redrawLbCanvas();
+    return;
+  }
+  _lbDragActive = false;
+}
+
+/* ==================== IMAGE MARKUP / DRAWING OVERLAY ==================== */
+function onLbZoomImgLoaded() {
+  syncLbCanvasResolution();
+  applyLbZoomTransform();
+}
+
+function syncLbCanvasResolution() {
+  const img = document.getElementById('lbZoomImg');
+  const canvas = document.getElementById('lbDrawCanvas');
+  if (!img || !canvas) return;
+  const w = img.clientWidth || img.naturalWidth || 400;
+  const h = img.clientHeight || img.naturalHeight || 300;
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  canvas.width = Math.max(1, Math.round(w * dpr));
+  canvas.height = Math.max(1, Math.round(h * dpr));
+  redrawLbCanvas();
+}
+
+function drawStrokeOnCtx(ctx, w, h, stroke) {
+  if (!stroke || !Array.isArray(stroke.points) || !stroke.points.length) return;
+  const lw = Math.max(2, (stroke.widthRatio || 0.008) * Math.min(w, h));
+  ctx.save();
+  ctx.strokeStyle = stroke.color || '#dc2626';
+  ctx.fillStyle = stroke.color || '#dc2626';
+  ctx.lineWidth = lw;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  const pts = stroke.points;
+  if (stroke.tool === 'rect') {
+    const p0 = pts[0];
+    const p1 = pts[pts.length - 1];
+    const x = p0.x * w, y = p0.y * h;
+    const rw = (p1.x - p0.x) * w, rh = (p1.y - p0.y) * h;
+    ctx.strokeRect(x, y, rw, rh);
+  } else if (stroke.tool === 'arrow') {
+    const p0 = pts[0];
+    const p1 = pts[pts.length - 1];
+    const x1 = p0.x * w, y1 = p0.y * h;
+    const x2 = p1.x * w, y2 = p1.y * h;
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.stroke();
+
+    const angle = Math.atan2(y2 - y1, x2 - x1);
+    const headLen = Math.max(12, lw * 3.8);
+    if (Math.hypot(x2 - x1, y2 - y1) > 4) {
+      ctx.beginPath();
+      ctx.moveTo(x2, y2);
+      ctx.lineTo(x2 - headLen * Math.cos(angle - Math.PI / 6), y2 - headLen * Math.sin(angle - Math.PI / 6));
+      ctx.lineTo(x2 - headLen * Math.cos(angle + Math.PI / 6), y2 - headLen * Math.sin(angle + Math.PI / 6));
+      ctx.closePath();
+      ctx.fill();
+    }
+  } else {
+    ctx.beginPath();
+    if (pts.length === 1) {
+      ctx.arc(pts[0].x * w, pts[0].y * h, lw / 2, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.moveTo(pts[0].x * w, pts[0].y * h);
+      for (let i = 1; i < pts.length; i++) {
+        ctx.lineTo(pts[i].x * w, pts[i].y * h);
+      }
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
+function redrawLbCanvas() {
+  const canvas = document.getElementById('lbDrawCanvas');
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  for (let i = 0; i < _lbDrawStrokes.length; i++) {
+    drawStrokeOnCtx(ctx, canvas.width, canvas.height, _lbDrawStrokes[i]);
+  }
+  if (_lbActiveStroke) {
+    drawStrokeOnCtx(ctx, canvas.width, canvas.height, _lbActiveStroke);
+  }
+}
+
+function toggleLbDrawMode(forceState = null) {
+  const img = document.getElementById('lbZoomImg');
+  if (!img) return;
+  _lbDrawMode = (forceState === null) ? !_lbDrawMode : !!forceState;
+  const canvas = document.getElementById('lbDrawCanvas');
+  const tb = document.getElementById('lbDrawToolbar');
+  const cap = document.getElementById('lbCaption');
+  const toggleBtn = document.getElementById('lbDrawToggleBtn');
+
+  if (_lbDrawMode) {
+    resetLbZoomState();
+    if (canvas) canvas.classList.remove('hidden');
+    if (tb) tb.classList.remove('hidden');
+    if (cap) cap.classList.add('hidden');
+    if (toggleBtn) {
+      toggleBtn.classList.add('bg-red-600', 'text-white');
+      toggleBtn.classList.remove('bg-white/10');
+    }
+    syncLbCanvasResolution();
+    renderLbDrawToolbar();
+  } else {
+    _lbActiveStroke = null;
+    if (canvas) canvas.classList.add('hidden');
+    if (tb) tb.classList.add('hidden');
+    if (cap) cap.classList.remove('hidden');
+    if (toggleBtn) {
+      toggleBtn.classList.remove('bg-red-600', 'text-white');
+      toggleBtn.classList.add('bg-white/10');
+    }
+    applyLbZoomTransform();
+  }
+}
+
+function setLbDrawTool(tool) {
+  _lbDrawTool = tool || 'pen';
+  renderLbDrawToolbar();
+}
+
+function setLbDrawColor(color) {
+  _lbDrawColor = color || '#dc2626';
+  renderLbDrawToolbar();
+}
+
+function cycleLbDrawWidth() {
+  _lbDrawWidthIdx = (_lbDrawWidthIdx + 1) % _LB_DRAW_WIDTHS.length;
+  renderLbDrawToolbar();
+}
+
+function lbUndoDraw() {
+  if (!_lbDrawStrokes.length) return;
+  _lbDrawStrokes.pop();
+  redrawLbCanvas();
+}
+
+function lbClearDraw() {
+  _lbDrawStrokes = [];
+  _lbActiveStroke = null;
+  redrawLbCanvas();
+}
+
+function renderLbDrawToolbar() {
+  const tb = document.getElementById('lbDrawToolbar');
+  if (!tb || !_lbDrawMode) return;
+  const widthLabels = ['رفيع', 'وسط', 'عريض'];
+  const colors = ['#dc2626', '#eab308', '#2563eb', '#16a34a', '#ffffff', '#18181b'];
+  const toolBtn = (key, label, icon) => `
+    <button type="button" onclick="setLbDrawTool('${key}')"
+      class="px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold flex items-center gap-1 ${_lbDrawTool === key ? 'bg-red-600 text-white' : 'bg-white/10 text-zinc-200 hover:bg-white/20'}">
+      <i data-lucide="${icon}" class="w-3.5 h-3.5"></i> ${label}
+    </button>`;
+
+  tb.innerHTML = `
+    <div class="flex items-center justify-between gap-2 flex-wrap">
+      <div class="flex items-center gap-1">
+        ${toolBtn('pen', 'قلم', 'pencil')}
+        ${toolBtn('arrow', 'سهم', 'move-up-left')}
+        ${toolBtn('rect', 'مربع', 'square')}
+      </div>
+      <div class="flex items-center gap-1">
+        <button type="button" onclick="cycleLbDrawWidth()" class="px-2 py-1.5 rounded-xl bg-white/10 text-[11px] font-bold">سمك: ${widthLabels[_lbDrawWidthIdx]}</button>
+        <button type="button" onclick="lbUndoDraw()" title="تراجع" class="p-1.5 rounded-xl bg-white/10 hover:bg-white/20"><i data-lucide="undo-2" class="w-4 h-4"></i></button>
+        <button type="button" onclick="lbClearDraw()" title="مسح الرسم" class="p-1.5 rounded-xl bg-white/10 hover:bg-red-600/80"><i data-lucide="eraser" class="w-4 h-4"></i></button>
+      </div>
+    </div>
+
+    <div class="flex items-center justify-between gap-2 flex-wrap">
+      <div class="flex items-center gap-2">
+        ${colors.map(col => `
+          <button type="button" onclick="setLbDrawColor('${col}')"
+            style="background-color:${col}"
+            class="w-6 h-6 rounded-full border-2 ${_lbDrawColor === col ? 'border-white ring-2 ring-red-500 scale-110' : 'border-white/30'} transition"></button>
+        `).join('')}
+      </div>
+      <div class="flex items-center gap-1.5 flex-wrap">
+        <button type="button" onclick="toggleLbDrawMode(false)" class="px-3 py-1.5 rounded-xl bg-white/10 text-xs font-bold">إلغاء</button>
+        <button type="button" onclick="saveLbDrawing('replace')" class="px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-xs font-extrabold">استبدال الأصلية</button>
+        <button type="button" onclick="saveLbDrawing('copy')" class="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-xs font-extrabold flex items-center gap-1">
+          <i data-lucide="check" class="w-3.5 h-3.5"></i> حفظ نسخة
+        </button>
+      </div>
+    </div>`;
+  renderLucide(tb);
+}
+
+function loadBitmapImageSafe(url) {
+  return new Promise(async (resolve, reject) => {
+    try {
+      const resp = await fetch(url);
+      const blob = await resp.blob();
+      const objUrl = URL.createObjectURL(blob);
+      const im = new Image();
+      im.onload = () => {
+        URL.revokeObjectURL(objUrl);
+        resolve(im);
+      };
+      im.onerror = (e) => {
+        URL.revokeObjectURL(objUrl);
+        reject(e);
+      };
+      im.src = objUrl;
+    } catch (e) {
+      const img = document.getElementById('lbZoomImg');
+      if (img && img.complete && img.naturalWidth) resolve(img);
+      else reject(e);
+    }
+  });
+}
+
+async function saveLbDrawing(mode = 'copy') {
+  if (_lbSavingDrawing) return;
+  if (!_lbDrawStrokes.length) {
+    return showToast('ارسم أو حدد على الصورة أولاً قبل الحفظ');
+  }
+  const t = getLbTarget();
+  const origMedia = t && t.list[lbIndex];
+  if (!origMedia || origMedia.kind !== 'image') return;
+
+  _lbSavingDrawing = true;
+  showMediaProgress(35, 'جاري دمج الرسم وحفظ الصورة...');
+  try {
+    const resolved = await resolveMediaPlayableUrl(origMedia, false);
+    const srcUrl = (resolved && resolved.url) || _activeLbImgUrl;
+    if (!srcUrl) throw new Error('تعذر تحميل الصورة الأصلية');
+    const srcImg = await loadBitmapImageSafe(srcUrl);
+
+    const w = srcImg.naturalWidth || srcImg.width || 1200;
+    const h = srcImg.naturalHeight || srcImg.height || 900;
+    const off = document.createElement('canvas');
+    off.width = w;
+    off.height = h;
+    const ctx = off.getContext('2d');
+    ctx.drawImage(srcImg, 0, 0, w, h);
+    for (let i = 0; i < _lbDrawStrokes.length; i++) {
+      drawStrokeOnCtx(ctx, w, h, _lbDrawStrokes[i]);
+    }
+
+    const fullBlob = await new Promise((res) => off.toBlob(b => res(b), 'image/jpeg', 0.9));
+    if (!fullBlob) throw new Error('تعذر تصدير الصورة');
+    const thumbBlob = await compressImageBlob(fullBlob, 360, 0.72);
+
+    const key = uid('draw');
+    const saved = await saveMediaBinary(key, fullBlob, 'jpg', 'media');
+    const thumbSaved = await saveMediaBinary(`${key}_thumb`, thumbBlob, 'jpg', 'media/thumbs');
+    const baseName = String(origMedia.name || 'image.jpg').replace(/\.[^.]+$/, '');
+    const newMediaObj = {
+      id: uid('mimg'),
+      kind: 'image',
+      name: mode === 'copy' ? `${baseName}_edited.jpg` : (origMedia.name || `${key}.jpg`),
+      filePath: saved.filePath,
+      thumbPath: thumbSaved.filePath,
+      blobKey: saved.blobKey,
+      thumbBlobKey: thumbSaved.blobKey,
+      size: saved.size || fullBlob.size,
+      mimeType: 'image/jpeg',
+      starred: !!origMedia.starred,
+      createdAt: Date.now()
+    };
+
+    if (lbSourceType === 'client') {
+      const c = appData.clients.find(x => x.id === lbTargetId);
+      if (c) {
+        const log = (c.logs || []).find(l => l.id === origMedia._logId);
+        if (log) {
+          if (!Array.isArray(log.mediaItems)) log.mediaItems = log.media ? [log.media] : [];
+          if (mode === 'replace') {
+            const old = log.mediaItems[origMedia._inLogIdx];
+            if (old) await deleteMediaBinaryFiles(old);
+            log.mediaItems[origMedia._inLogIdx] = newMediaObj;
+          } else {
+            log.mediaItems.push(newMediaObj);
+          }
+          log.media = log.mediaItems[0] || null;
+          c.updatedAt = Date.now();
+          saveData('clients');
+          if (typeof renderClientDetail === 'function') renderClientDetail(c.id);
+          if (mode === 'copy') {
+            const refreshed = getLbTarget();
+            const newIdx = refreshed ? refreshed.list.findIndex(x => x.id === newMediaObj.id) : -1;
+            if (newIdx >= 0) lbIndex = newIdx;
+          }
+        }
+      }
+    } else {
+      const ent = findMediaEntity(lbSourceType, lbTargetId);
+      if (ent) {
+        ent.media = ent.media || [];
+        if (mode === 'replace' && ent.media[origMedia._origIdx]) {
+          await deleteMediaBinaryFiles(ent.media[origMedia._origIdx]);
+          ent.media[origMedia._origIdx] = newMediaObj;
+        } else {
+          ent.media.push(newMediaObj);
+          const refreshed = getLbTarget();
+          const newIdx = refreshed ? refreshed.list.findIndex(x => x.id === newMediaObj.id) : -1;
+          if (newIdx >= 0) lbIndex = newIdx;
+        }
+        saveData(tableForMediaSource(lbSourceType));
+        rerenderMediaOwner(lbSourceType, lbTargetId);
+      }
+    }
+
+    hideMediaProgress();
+    _lbDrawStrokes = [];
+    _lbActiveStroke = null;
+    toggleLbDrawMode(false);
+    await renderLightbox();
+    showToast(mode === 'copy' ? 'تم حفظ الصورة المرسومة كنسخة جديدة' : 'تم حفظ التعديلات على الصورة');
+  } catch (e) {
+    hideMediaProgress();
+    showToast((e && e.message) ? e.message : 'تعذر حفظ الرسم على الصورة');
+  } finally {
+    _lbSavingDrawing = false;
+  }
 }
 
 async function renderLightbox() {
@@ -906,10 +1535,22 @@ async function renderLightbox() {
   if (lbIndex >= list.length) lbIndex = list.length - 1;
   if (lbIndex < 0) lbIndex = 0;
 
+  _lbDrawMode = false;
+  _lbDrawStrokes = [];
+  _lbActiveStroke = null;
+  resetLbZoomState();
+  const tb = document.getElementById('lbDrawToolbar');
+  if (tb) tb.classList.add('hidden');
+  const cap = document.getElementById('lbCaption');
+  if (cap) cap.classList.remove('hidden');
+
   const m = list[lbIndex];
   const prevVid = document.getElementById('modernVid');
   if (prevVid) { prevVid.pause(); prevVid.removeAttribute('src'); prevVid.load(); }
   if (_activeLbRevokeUrl) { URL.revokeObjectURL(_activeLbRevokeUrl); _activeLbRevokeUrl = null; }
+
+  const imgCtrls = document.getElementById('lbImgControls');
+  if (imgCtrls) imgCtrls.classList.toggle('hidden', m.kind === 'video');
 
   document.getElementById('lbCounter').textContent = `${lbIndex + 1} / ${list.length}`;
   const metaParts = [t.name];
@@ -923,6 +1564,7 @@ async function renderLightbox() {
 
   const resolved = await resolveMediaPlayableUrl(m, false);
   if (resolved.revoke) _activeLbRevokeUrl = resolved.url;
+  _activeLbImgUrl = resolved.url || '';
 
   if (m.kind === 'video') {
     if (!resolved.url) {
@@ -937,8 +1579,17 @@ async function renderLightbox() {
       lbContent.innerHTML = '<div class="text-white text-xs">تعذر تحميل الصورة</div>';
       return;
     }
-    lbContent.innerHTML = `<img src="${escAttr(resolved.url)}" class="max-w-full max-h-[80vh] object-contain rounded-xl shadow-2xl" />`;
+    lbContent.innerHTML = `
+      <div id="lbImgViewport" class="relative w-full h-full flex items-center justify-center overflow-hidden touch-none"
+           onwheel="lbWheelZoom(event)" onmousedown="lbMouseDown(event)" onmousemove="lbMouseMove(event)" onmouseup="lbMouseUp(event)" ondblclick="lbToggleDoubleZoom(event)">
+        <div id="lbTransformWrap" class="relative inline-flex items-center justify-center origin-center transition-transform duration-75" style="transform: translate(0px, 0px) scale(1);">
+          <img id="lbZoomImg" crossorigin="anonymous" src="${escAttr(resolved.url)}" onload="onLbZoomImgLoaded()"
+            class="max-w-full max-h-[78vh] object-contain rounded-xl shadow-2xl pointer-events-none select-none" />
+          <canvas id="lbDrawCanvas" class="hidden absolute inset-0 w-full h-full touch-none cursor-crosshair"></canvas>
+        </div>
+      </div>`;
     renderLucide(lbContent);
+    applyLbZoomTransform();
   }
 }
 
@@ -1082,3 +1733,7 @@ async function shareCurrentLightboxMedia() {
   if (!m) return;
   await shareTextAndMedia(t.name, '', m);
 }
+
+window.addEventListener('resize', () => {
+  if (_lbDrawMode) syncLbCanvasResolution();
+});

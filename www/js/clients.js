@@ -1,9 +1,15 @@
-// Elfarouk Egypt — Clients CRM Module (Zero-Bloat Media/Voice/Files + Safe Escaping + Large-Data Pagination)
+// Elfarouk Egypt — Clients CRM Module (Projects Workspace, Staged Drafts, Multi-Attachment Notes, Modern Voice & Quote Math)
 let activeClientId = null;
+let _clientProjectPageId = null; // Non-null when inside dedicated Project Page
 let _activeClientProjectId = 'all';
 const _expandedClientProjects = new Set();
-let _clientLogFilter = 'all'; // 'all' | 'media' | 'files' | 'audio' | 'reminders'
+let _clientLogFilter = 'all'; // 'all' | 'starred' | 'media' | 'files' | 'audio' | 'reminders'
+let _clientLogProjFilter = 'all'; // 'all' | 'general' | <projId>
+let _clientLogSearch = '';
 let _clientFilterByActiveProj = false;
+const _clientExpandedLogIds = new Set();
+const _clientExpandedTextLogIds = new Set();
+
 let mediaRecorder = null;
 let audioStream = null;
 let audioChunks = [];
@@ -14,6 +20,39 @@ let activeClientStatusFilter = 'all';
 let _clientSortBy = 'recent'; // 'recent' | 'remaining_desc' | 'paid_desc' | 'name_asc'
 let _clientsLimit = 35;
 let _clientLogsLimit = 40;
+
+let _clientNoteDraft = {
+  clientId: null,
+  projectId: '',
+  text: '',
+  mediaItems: [],
+  files: [],
+  audioItems: []
+};
+
+let _activeAudioEl = null;
+let _activeAudioCardId = null;
+const _AUDIO_WAVE_BARS = [35, 68, 45, 88, 52, 95, 40, 78, 62, 92, 48, 74, 38, 84, 66, 42, 72, 50];
+
+function getLogMediaList(l) {
+  if (!l) return [];
+  if (Array.isArray(l.mediaItems) && l.mediaItems.length) return l.mediaItems;
+  return l.media ? [l.media] : [];
+}
+
+function getLogFilesList(l) {
+  if (!l) return [];
+  if (Array.isArray(l.files) && l.files.length) return l.files;
+  return l.file ? [l.file] : [];
+}
+
+function getLogAudioList(l) {
+  if (!l) return [];
+  if (Array.isArray(l.audioList) && l.audioList.length) return l.audioList;
+  if (l.audioMedia) return [l.audioMedia];
+  if (l.audio) return [{ kind: 'audio', dataUrl: l.audio, name: 'تسجيل صوتي' }];
+  return [];
+}
 
 const debouncedRenderClients = debounce(() => {
   _clientsLimit = 35;
@@ -202,7 +241,8 @@ function loadMoreClients() {
 
 function loadMoreClientLogs(cid) {
   _clientLogsLimit += 40;
-  renderClientDetail(cid);
+  if (document.getElementById('clientLogsListWrap')) renderClientLogsListOnly(cid);
+  else renderClientDetail(cid);
 }
 
 function stopActiveVoiceRecorderIfAny(discard = false) {
@@ -342,35 +382,387 @@ function renderClients() {
 }
 
 function openClient(id, projectId = null) {
+  if (_clientNoteDraft.clientId && _clientNoteDraft.clientId !== id) {
+    discardClientNoteDraftBinaries();
+  }
   activeClientId = id;
+  _clientProjectPageId = projectId || null;
   _activeClientProjectId = projectId || 'all';
   _clientLogFilter = 'all';
-  _clientFilterByActiveProj = false;
+  _clientLogProjFilter = projectId || 'all';
+  _clientLogSearch = '';
+  _clientFilterByActiveProj = !!projectId;
   _clientLogsLimit = 40;
+  _clientExpandedLogIds.clear();
+  _clientExpandedTextLogIds.clear();
   _expandedClientProjects.clear();
   if (projectId) _expandedClientProjects.add(projectId);
+  ensureClientNoteDraft(id, true);
   renderClientDetail(id);
+}
+
+function openClientProjectPage(cid, projId) {
+  _clientProjectPageId = projId || null;
+  _activeClientProjectId = projId || 'all';
+  _clientLogProjFilter = projId || 'all';
+  _clientLogFilter = 'all';
+  _clientLogSearch = '';
+  _clientLogsLimit = 40;
+  if (_clientNoteDraft && _clientNoteDraft.clientId === cid && projId) {
+    _clientNoteDraft.projectId = projId;
+  }
+  renderClientDetail(cid);
+  try { window.scrollTo({ top: 0, behavior: 'smooth' }); } catch (e) {}
+}
+
+function exitClientProjectPage(cid) {
+  _clientProjectPageId = null;
+  _activeClientProjectId = 'all';
+  _clientLogProjFilter = 'all';
+  _clientLogSearch = '';
+  _clientLogsLimit = 40;
+  renderClientDetail(cid);
+  try { window.scrollTo({ top: 0, behavior: 'smooth' }); } catch (e) {}
+}
+
+function changeClientProjectStatusInline(cid, projId, newStatusId) {
+  const c = appData.clients.find(x => x.id === cid);
+  const proj = c ? findClientProject(c, projId) : null;
+  if (!c || !proj) return;
+  proj.statusId = newStatusId;
+  proj.updatedAt = Date.now();
+  c.updatedAt = Date.now();
+  saveData('clients');
+  showToast('تم تحديث حالة المشروع');
+}
+
+function formatAudioClock(sec) {
+  if (!isFinite(sec) || sec < 0) return '0:00';
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  return `${m}:${s < 10 ? '0' : ''}${s}`;
+}
+
+function updateModernAudioCardUI(cardId, audEl) {
+  if (!audEl) return;
+  const playIc = document.getElementById(`${cardId}_icon`);
+  const timeEl = document.getElementById(`${cardId}_time`);
+  const barsWrap = document.getElementById(`${cardId}_bars`);
+  const isPlaying = !audEl.paused && !audEl.ended;
+  if (playIc) {
+    playIc.setAttribute('data-lucide', isPlaying ? 'pause' : 'play');
+    if (playIc.parentElement) renderLucide(playIc.parentElement);
+  }
+  const dur = isFinite(audEl.duration) && audEl.duration > 0 ? audEl.duration : (Number(audEl.dataset.fallbackDur) || 0);
+  const cur = isFinite(audEl.currentTime) ? audEl.currentTime : 0;
+  const pct = dur > 0 ? Math.max(0, Math.min(1, cur / dur)) : 0;
+  if (timeEl) {
+    timeEl.textContent = dur > 0 ? `${formatAudioClock(cur)} / ${formatAudioClock(dur)}` : formatAudioClock(cur);
+  }
+  if (barsWrap) {
+    const bars = barsWrap.children;
+    const activeCount = Math.round(pct * bars.length);
+    for (let i = 0; i < bars.length; i++) {
+      const filled = i < activeCount || (isPlaying && i === 0 && pct > 0);
+      bars[i].classList.toggle('bg-red-600', filled);
+      bars[i].classList.toggle('dark:bg-red-500', filled);
+      bars[i].classList.toggle('bg-zinc-300', !filled);
+      bars[i].classList.toggle('dark:bg-zinc-600', !filled);
+    }
+  }
+}
+
+function bindModernAudioEl(audEl) {
+  if (!audEl || audEl.dataset.boundModern) return;
+  audEl.dataset.boundModern = '1';
+  const cardId = audEl.dataset.cardId || '';
+  audEl.onloadedmetadata = () => updateModernAudioCardUI(cardId, audEl);
+  audEl.ontimeupdate = () => updateModernAudioCardUI(cardId, audEl);
+  audEl.onplay = () => {
+    if (_activeAudioEl && _activeAudioEl !== audEl) {
+      try { _activeAudioEl.pause(); } catch (e) {}
+    }
+    _activeAudioEl = audEl;
+    _activeAudioCardId = cardId;
+    updateModernAudioCardUI(cardId, audEl);
+  };
+  audEl.onpause = () => updateModernAudioCardUI(cardId, audEl);
+  audEl.onended = () => {
+    audEl.currentTime = 0;
+    updateModernAudioCardUI(cardId, audEl);
+  };
+}
+
+async function toggleModernAudioCard(cardId) {
+  const audEl = document.getElementById(`${cardId}_aud`);
+  if (!audEl) return;
+  bindModernAudioEl(audEl);
+  if (!audEl.src && audEl.dataset.audioJson) {
+    try {
+      const m = JSON.parse(decodeURIComponent(audEl.dataset.audioJson));
+      const res = await resolveMediaPlayableUrl(m, false);
+      if (res && res.url) audEl.src = res.url;
+    } catch (e) {}
+  }
+  if (!audEl.src) return showToast('تعذر تحميل التسجيل الصوتي');
+  if (audEl.paused) {
+    audEl.play().catch(() => showToast('تعذر تشغيل الصوت'));
+  } else {
+    audEl.pause();
+  }
+}
+
+function seekModernAudioCard(cardId, ev) {
+  const audEl = document.getElementById(`${cardId}_aud`);
+  const barsWrap = document.getElementById(`${cardId}_bars`);
+  if (!audEl || !barsWrap) return;
+  const dur = isFinite(audEl.duration) && audEl.duration > 0 ? audEl.duration : 0;
+  if (!dur) return;
+  const rect = barsWrap.getBoundingClientRect();
+  const clientX = ev && ev.touches && ev.touches[0] ? ev.touches[0].clientX : (ev ? ev.clientX : rect.left);
+  // LTR audio bar fill goes left-to-right regardless of page RTL
+  const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
+  audEl.currentTime = ratio * dur;
+  updateModernAudioCardUI(cardId, audEl);
+}
+
+function cycleModernAudioSpeed(cardId) {
+  const audEl = document.getElementById(`${cardId}_aud`);
+  const btn = document.getElementById(`${cardId}_spd`);
+  if (!audEl || !btn) return;
+  const speeds = [1, 1.5, 2];
+  const next = speeds[(speeds.indexOf(audEl.playbackRate || 1) + 1) % speeds.length];
+  audEl.playbackRate = next;
+  btn.textContent = next + 'x';
+}
+
+function renderModernAudioCardHtml(audioObj, cardId, opts = {}) {
+  const durFallback = Number(audioObj && audioObj.durationSec) || 0;
+  const srcAttr = audioObj && audioObj._draftUrl
+    ? `src="${escAttr(audioObj._draftUrl)}"`
+    : (audioObj && audioObj.dataUrl && !audioObj.filePath && !audioObj.blobKey
+      ? `src="${escAttr(audioObj.dataUrl)}"`
+      : `data-audio-json="${encodeURIComponent(JSON.stringify(audioObj || {}))}"`);
+  const barsHtml = _AUDIO_WAVE_BARS.map((h, i) => `
+    <span data-bar-idx="${i}" class="flex-1 rounded-full bg-zinc-300 dark:bg-zinc-600 transition-colors" style="height:${h}%"></span>
+  `).join('');
+
+  return `
+    <div id="${escAttr(cardId)}" class="bg-zinc-50 dark:bg-zinc-800/85 border border-zinc-200/90 dark:border-zinc-700/80 rounded-2xl px-2.5 py-2 flex items-center gap-2.5 mt-1.5">
+      <audio id="${escAttr(cardId)}_aud" preload="metadata" ${srcAttr} data-card-id="${escAttr(cardId)}" data-fallback-dur="${durFallback}" class="hidden"></audio>
+      <button type="button" onclick="event.stopPropagation(); toggleModernAudioCard('${escAttr(cardId)}')"
+        class="w-9 h-9 rounded-full bg-red-600 hover:bg-red-700 text-white flex items-center justify-center shrink-0 shadow-sm active:scale-95 transition">
+        <i id="${escAttr(cardId)}_icon" data-lucide="play" class="w-4 h-4 fill-white"></i>
+      </button>
+      <div class="flex-1 min-w-0 space-y-1">
+        <div id="${escAttr(cardId)}_bars" dir="ltr" onclick="event.stopPropagation(); seekModernAudioCard('${escAttr(cardId)}', event)"
+          class="h-5 flex items-center gap-[2px] cursor-pointer select-none px-0.5">
+          ${barsHtml}
+        </div>
+        <div class="flex items-center justify-between text-[10px] font-bold text-zinc-500 dark:text-zinc-400">
+          <span id="${escAttr(cardId)}_time">${durFallback > 0 ? `0:00 / ${formatAudioClock(durFallback)}` : '0:00'}</span>
+          <span class="truncate max-w-[110px]">${escHtml((audioObj && audioObj.size) ? fmtBytes(audioObj.size) : 'تسجيل صوتي')}</span>
+        </div>
+      </div>
+      <div class="flex items-center gap-1 shrink-0">
+        <button type="button" id="${escAttr(cardId)}_spd" onclick="event.stopPropagation(); cycleModernAudioSpeed('${escAttr(cardId)}')"
+          class="px-2 py-1 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-[10px] font-extrabold text-zinc-700 dark:text-zinc-200">1x</button>
+        ${opts.shareExpr ? `<button type="button" onclick="event.stopPropagation(); ${opts.shareExpr}" title="مشاركة الصوت" class="p-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900"><i data-lucide="share-2" class="w-3.5 h-3.5"></i></button>` : ''}
+        ${opts.removeExpr ? `<button type="button" onclick="event.stopPropagation(); ${opts.removeExpr}" title="إزالة الصوت" class="p-1.5 rounded-lg bg-red-50 dark:bg-red-950/50 text-red-600 dark:text-red-400"><i data-lucide="x" class="w-3.5 h-3.5"></i></button>` : ''}
+      </div>
+    </div>`;
 }
 
 async function hydrateClientAudioElements(rootEl) {
   if (!rootEl) return;
-  for (const el of rootEl.querySelectorAll('audio[data-audio-json]')) {
-    if (el.dataset.hydrated) continue;
-    el.dataset.hydrated = '1';
-    try {
-      const m = JSON.parse(decodeURIComponent(el.dataset.audioJson));
-      const res = await resolveMediaPlayableUrl(m, false);
-      if (res && res.url && el.isConnected) {
-        el.src = res.url;
-      }
-    } catch (e) {}
+  for (const el of rootEl.querySelectorAll('audio[data-card-id]')) {
+    bindModernAudioEl(el);
+    if (!el.dataset.hydrated && el.dataset.audioJson) {
+      el.dataset.hydrated = '1';
+      try {
+        const m = JSON.parse(decodeURIComponent(el.dataset.audioJson));
+        const res = await resolveMediaPlayableUrl(m, false);
+        if (res && res.url && el.isConnected) {
+          el.src = res.url;
+        }
+      } catch (e) {}
+    }
   }
 }
 
+/* ==================== STAGED NOTE DRAFT COMPOSER ==================== */
+function ensureClientNoteDraft(cid, keepSame = true) {
+  if (keepSame && _clientNoteDraft.clientId === cid) return _clientNoteDraft;
+  _clientNoteDraft = {
+    clientId: cid,
+    projectId: _clientProjectPageId || '',
+    text: '',
+    mediaItems: [],
+    files: [],
+    audioItems: []
+  };
+  return _clientNoteDraft;
+}
+
+function discardClientNoteDraftBinaries() {
+  const all = [
+    ...(_clientNoteDraft.mediaItems || []),
+    ...(_clientNoteDraft.files || []),
+    ...(_clientNoteDraft.audioItems || [])
+  ];
+  all.forEach(item => {
+    if (item && item._draftUrl) {
+      try { URL.revokeObjectURL(item._draftUrl); } catch (e) {}
+    }
+    if (typeof deleteMediaBinaryFiles === 'function') {
+      deleteMediaBinaryFiles(item).catch(() => {});
+    }
+  });
+  _clientNoteDraft = { clientId: null, projectId: '', text: '', mediaItems: [], files: [], audioItems: [] };
+}
+
+function syncDraftComposerText(val) {
+  _clientNoteDraft.text = String(val || '');
+}
+
+function syncDraftComposerProj(val) {
+  _clientNoteDraft.projectId = String(val || '');
+}
+
+function stageClientDraftMedia(cid, formattedItems) {
+  const d = ensureClientNoteDraft(cid, true);
+  if (Array.isArray(formattedItems) && formattedItems.length) {
+    d.mediaItems.push(...formattedItems);
+  }
+  renderClientNoteDraftTray(cid);
+  const txt = document.getElementById('logText');
+  if (txt) txt.focus();
+}
+
+function stageClientDraftFiles(cid, fileObjs) {
+  const d = ensureClientNoteDraft(cid, true);
+  if (Array.isArray(fileObjs) && fileObjs.length) {
+    d.files.push(...fileObjs);
+  }
+  renderClientNoteDraftTray(cid);
+  const txt = document.getElementById('logText');
+  if (txt) txt.focus();
+}
+
+function stageClientDraftAudio(cid, audioObj) {
+  const d = ensureClientNoteDraft(cid, true);
+  if (audioObj) d.audioItems.push(audioObj);
+  renderClientNoteDraftTray(cid);
+  const txt = document.getElementById('logText');
+  if (txt) txt.focus();
+}
+
+function removeClientDraftItem(cid, category, idx) {
+  const d = ensureClientNoteDraft(cid, true);
+  const list = d[category];
+  if (!Array.isArray(list) || idx < 0 || idx >= list.length) return;
+  const removed = list.splice(idx, 1)[0];
+  if (removed && removed._draftUrl) {
+    try { URL.revokeObjectURL(removed._draftUrl); } catch (e) {}
+  }
+  if (removed && typeof deleteMediaBinaryFiles === 'function') {
+    deleteMediaBinaryFiles(removed).catch(() => {});
+  }
+  renderClientNoteDraftTray(cid);
+}
+
+function clearClientNoteDraftConfirmed(cid) {
+  discardClientNoteDraftBinaries();
+  ensureClientNoteDraft(cid, false);
+  if (typeof _draftNoteClientId !== 'undefined' && _draftNoteClientId === cid && typeof _draftNoteReminders !== 'undefined') {
+    _draftNoteReminders = [];
+    if (typeof renderDraftRemindersUI === 'function') renderDraftRemindersUI();
+  }
+  const txt = document.getElementById('logText');
+  if (txt) txt.value = '';
+  renderClientNoteDraftTray(cid);
+  showToast('تم تفريغ مسودة الملاحظة');
+}
+
+function renderClientNoteDraftTray(cid) {
+  const tray = document.getElementById('noteDraftTray');
+  const d = ensureClientNoteDraft(cid, true);
+  const saveBadge = document.getElementById('saveDraftCountPill');
+  const remList = (typeof _draftNoteClientId !== 'undefined' && _draftNoteClientId === cid && Array.isArray(_draftNoteReminders))
+    ? _draftNoteReminders : [];
+  const totalStaged = d.mediaItems.length + d.files.length + d.audioItems.length + remList.length;
+
+  if (saveBadge) {
+    if (totalStaged > 0) {
+      saveBadge.textContent = `+${totalStaged}`;
+      saveBadge.classList.remove('hidden');
+    } else {
+      saveBadge.classList.add('hidden');
+    }
+  }
+  if (!tray) return;
+
+  if (!d.mediaItems.length && !d.files.length && !d.audioItems.length) {
+    tray.classList.add('hidden');
+    tray.innerHTML = '';
+    return;
+  }
+
+  tray.classList.remove('hidden');
+  tray.innerHTML = `
+    <div class="bg-zinc-50 dark:bg-zinc-800/70 border border-zinc-200 dark:border-zinc-700 rounded-2xl p-2.5 space-y-2">
+      <div class="flex items-center justify-between gap-2 text-[11px]">
+        <span class="font-extrabold text-zinc-700 dark:text-zinc-200 flex items-center gap-1.5">
+          <span class="w-2 h-2 rounded-full bg-red-600"></span>
+          <span>مرفقات جاهزة في المسودة (${d.mediaItems.length + d.files.length + d.audioItems.length}) — اكتب ملاحظتك ثم اضغط حفظ</span>
+        </span>
+        <button type="button" onclick="clearClientNoteDraftConfirmed('${escAttr(cid)}')" class="text-[10px] font-bold text-red-600 hover:underline shrink-0">مسح</button>
+      </div>
+
+      ${d.mediaItems.length ? `
+        <div class="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
+          ${d.mediaItems.map((m, idx) => `
+            <div class="relative w-14 h-14 rounded-xl overflow-hidden border border-zinc-200 dark:border-zinc-700 bg-zinc-900 shrink-0">
+              ${m.kind === 'video' ? `
+                ${buildMediaThumbImgTag(m, 'w-full h-full object-cover opacity-80')}
+                <span class="absolute inset-0 flex items-center justify-center pointer-events-none"><i data-lucide="play" class="w-4 h-4 text-white fill-white"></i></span>
+              ` : buildMediaThumbImgTag(m, 'w-full h-full object-cover')}
+              <button type="button" onclick="removeClientDraftItem('${escAttr(cid)}', 'mediaItems', ${idx})"
+                class="absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-black/75 text-white flex items-center justify-center"><i data-lucide="x" class="w-2.5 h-2.5"></i></button>
+            </div>`).join('')}
+        </div>` : ''}
+
+      ${d.files.length ? `
+        <div class="flex flex-wrap gap-1.5">
+          ${d.files.map((f, idx) => `
+            <div class="inline-flex items-center gap-1.5 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-xl px-2.5 py-1 text-[11px] font-bold max-w-full">
+              <i data-lucide="file-text" class="w-3.5 h-3.5 text-red-600 shrink-0"></i>
+              <span class="truncate max-w-[170px]">${escHtml(f.name)} (${escHtml(f.size || '')})</span>
+              <button type="button" onclick="removeClientDraftItem('${escAttr(cid)}', 'files', ${idx})" class="text-zinc-400 hover:text-red-600"><i data-lucide="x" class="w-3.5 h-3.5"></i></button>
+            </div>`).join('')}
+        </div>` : ''}
+
+      ${d.audioItems.length ? `
+        <div class="space-y-1.5">
+          ${d.audioItems.map((aud, idx) => renderModernAudioCardHtml(aud, `draftAud_${idx}`, {
+            removeExpr: `removeClientDraftItem('${escAttr(cid)}', 'audioItems', ${idx})`
+          })).join('')}
+        </div>` : ''}
+    </div>`;
+
+  renderLucide(tray);
+  hydrateAllVisibleThumbs(tray);
+  hydrateClientAudioElements(tray);
+}
+
+/* ==================== CLIENT NOTES FILTERS, SEARCH & COMPACT TIMELINE ==================== */
 function selectClientProjectView(cid, projId) {
   _activeClientProjectId = projId || 'all';
   if (_activeClientProjectId !== 'all') {
     _expandedClientProjects.add(_activeClientProjectId);
+    _clientLogProjFilter = _activeClientProjectId;
+  } else {
+    _clientLogProjFilter = 'all';
   }
   _clientLogsLimit = 40;
   renderClientDetail(cid);
@@ -385,32 +777,475 @@ function toggleClientProjectExpand(cid, projId) {
 function setClientLogFilter(cid, filterKey) {
   _clientLogFilter = filterKey || 'all';
   _clientLogsLimit = 40;
-  renderClientDetail(cid);
+  renderClientLogsSectionOnly(cid);
+}
+
+function setClientLogProjFilter(cid, projKey) {
+  _clientLogProjFilter = projKey || 'all';
+  _clientLogsLimit = 40;
+  renderClientLogsSectionOnly(cid);
+}
+
+function onClientLogSearchInput(cid, q) {
+  _clientLogSearch = String(q || '');
+  _clientLogsLimit = 40;
+  const clearBtn = document.getElementById('clearClientLogSearchBtn');
+  if (clearBtn) clearBtn.classList.toggle('hidden', !_clientLogSearch.length);
+  renderClientLogsListOnly(cid);
+}
+
+function clearClientLogSearch(cid) {
+  _clientLogSearch = '';
+  const inp = document.getElementById('clientLogSearchInput');
+  if (inp) { inp.value = ''; inp.focus(); }
+  const clearBtn = document.getElementById('clearClientLogSearchBtn');
+  if (clearBtn) clearBtn.classList.add('hidden');
+  renderClientLogsListOnly(cid);
+}
+
+function toggleExpandClientLog(logId, cid) {
+  if (_clientExpandedLogIds.has(logId)) _clientExpandedLogIds.delete(logId);
+  else _clientExpandedLogIds.add(logId);
+  renderClientLogsListOnly(cid);
+}
+
+function toggleExpandClientLogText(logId, cid) {
+  if (_clientExpandedTextLogIds.has(logId)) _clientExpandedTextLogIds.delete(logId);
+  else _clientExpandedTextLogIds.add(logId);
+  renderClientLogsListOnly(cid);
 }
 
 function toggleClientFilterByActiveProj(cid) {
   _clientFilterByActiveProj = !_clientFilterByActiveProj;
+  _clientLogProjFilter = (_clientFilterByActiveProj && _activeClientProjectId !== 'all') ? _activeClientProjectId : 'all';
   _clientLogsLimit = 40;
-  renderClientDetail(cid);
+  renderClientLogsSectionOnly(cid);
 }
 
 function openProductFromClient(productId) {
   if (!productId) return;
-  if (typeof pushNavReturnContext === 'function') pushNavReturnContext('رجوع لملف العميل');
+  if (typeof pushNavReturnContext === 'function') pushNavReturnContext('');
   openTab('products');
   openProductDetail(productId);
 }
 
 function openCustomPricingFromClient(pricingId) {
   if (!pricingId) return;
-  if (typeof pushNavReturnContext === 'function') pushNavReturnContext('رجوع لملف العميل');
+  if (typeof pushNavReturnContext === 'function') pushNavReturnContext('');
   openTab('calculator');
   openCustomBuilder(pricingId);
 }
 
+async function openClientDocItem(cid, lid, fileIdx = 0) {
+  const c = appData.clients.find(x => x.id === cid);
+  const l = c ? (c.logs || []).find(x => x.id === lid) : null;
+  const f = getLogFilesList(l)[fileIdx];
+  if (!f) return;
+  const native = getNativePlugin();
+  if (native && f.filePath) {
+    try {
+      await native.openExternalFile({ relPath: f.filePath, mimeType: f.mimeType || '' });
+      return;
+    } catch (e) {}
+  }
+  const resolved = await resolveMediaPlayableUrl(f, false);
+  if (resolved && resolved.url) {
+    const a = document.createElement('a');
+    a.href = resolved.url;
+    a.download = f.name || 'attachment';
+    a.target = '_blank';
+    a.click();
+  } else {
+    showToast('الملف غير متاح');
+  }
+}
+
+async function shareClientDocItem(cid, lid, fileIdx = 0) {
+  const c = appData.clients.find(x => x.id === cid);
+  const l = c ? (c.logs || []).find(x => x.id === lid) : null;
+  const f = getLogFilesList(l)[fileIdx];
+  if (!f) return;
+  await shareTextAndMedia(f.name || 'مرفق', (l && l.text) || '', f);
+}
+
+async function shareClientAudioItem(cid, lid, audIdx = 0) {
+  const c = appData.clients.find(x => x.id === cid);
+  const l = c ? (c.logs || []).find(x => x.id === lid) : null;
+  const a = getLogAudioList(l)[audIdx];
+  if (!a) return;
+  await shareTextAndMedia(a.name || 'تسجيل صوتي', (l && l.text) || '', a);
+}
+
+function renderSingleClientLogHtml(c, l, projMap, mediaIndexMap) {
+  const mediaList = getLogMediaList(l);
+  const filesList = getLogFilesList(l);
+  const audioList = getLogAudioList(l);
+  const isExpanded = _clientExpandedLogIds.has(l.id);
+  const logProj = l.projectId ? projMap.get(l.projectId) : null;
+
+  const flatLbIdx = (idx) => {
+    const k = `${l.id}:${idx}`;
+    return mediaIndexMap.has(k) ? mediaIndexMap.get(k) : 0;
+  };
+
+  let mediaBlock = '';
+  if (mediaList.length) {
+    if (!isExpanded) {
+      const previewItems = mediaList.slice(0, 4);
+      const remMedia = mediaList.length - previewItems.length;
+      mediaBlock = `
+        <div class="flex items-center gap-1.5 flex-wrap pt-0.5">
+          ${previewItems.map((m, idx) => {
+            const lbIdx = flatLbIdx(idx);
+            const showMoreBadge = idx === 3 && remMedia > 0;
+            return `
+              <div onclick="${showMoreBadge ? `toggleExpandClientLog('${escAttr(l.id)}', '${escAttr(c.id)}')` : `openLightbox('${escAttr(c.id)}', ${lbIdx}, 'client')`}"
+                class="relative w-14 h-14 rounded-xl overflow-hidden border border-zinc-200 dark:border-zinc-700 bg-zinc-900 cursor-pointer shrink-0 group">
+                ${m.kind === 'video' ? `
+                  ${buildMediaThumbImgTag(m, 'w-full h-full object-cover opacity-80')}
+                  <span class="absolute inset-0 flex items-center justify-center pointer-events-none"><span class="w-6 h-6 rounded-full bg-red-600/90 text-white flex items-center justify-center"><i data-lucide="play" class="w-3 h-3 fill-white"></i></span></span>
+                ` : buildMediaThumbImgTag(m, 'w-full h-full object-cover group-hover:scale-105 transition')}
+                ${showMoreBadge ? `<div class="absolute inset-0 bg-black/65 text-white text-xs font-extrabold flex items-center justify-center">+${remMedia}</div>` : ''}
+              </div>`;
+          }).join('')}
+        </div>`;
+    } else {
+      mediaBlock = `
+        <div class="grid grid-cols-3 sm:grid-cols-4 gap-1.5 pt-1">
+          ${mediaList.map((m, idx) => {
+            const lbIdx = flatLbIdx(idx);
+            return `
+              <div onclick="openLightbox('${escAttr(c.id)}', ${lbIdx}, 'client')"
+                class="relative aspect-square rounded-xl overflow-hidden border border-zinc-200 dark:border-zinc-700 bg-zinc-900 cursor-pointer group">
+                ${m.kind === 'video' ? `
+                  ${buildMediaThumbImgTag(m, 'w-full h-full object-cover opacity-85')}
+                  <span class="absolute inset-0 flex items-center justify-center pointer-events-none"><span class="w-8 h-8 rounded-full bg-red-600/90 text-white flex items-center justify-center shadow"><i data-lucide="play" class="w-4 h-4 fill-white"></i></span></span>
+                ` : buildMediaThumbImgTag(m, 'w-full h-full object-cover group-hover:scale-105 transition')}
+              </div>`;
+          }).join('')}
+        </div>`;
+    }
+  }
+
+  let filesBlock = '';
+  if (filesList.length) {
+    if (!isExpanded && filesList.length > 1) {
+      filesBlock = `
+        <button type="button" onclick="toggleExpandClientLog('${escAttr(l.id)}', '${escAttr(c.id)}')"
+          class="inline-flex items-center gap-1.5 bg-zinc-100 dark:bg-zinc-800 hover:border-red-400 border border-zinc-200 dark:border-zinc-700 px-2.5 py-1.5 rounded-xl text-[11px] font-bold">
+          <i data-lucide="files" class="w-3.5 h-3.5 text-red-600"></i>
+          <span>${filesList.length} ملفات مرفقة (${escHtml(filesList.map(x => x.name).slice(0, 2).join('، '))}${filesList.length > 2 ? '...' : ''})</span>
+        </button>`;
+    } else {
+      filesBlock = `
+        <div class="space-y-1 pt-0.5">
+          ${filesList.map((f, fIdx) => `
+            <div class="flex items-center justify-between gap-2 bg-zinc-100 dark:bg-zinc-800 px-3 py-1.5 rounded-xl text-xs font-bold">
+              <div class="flex items-center gap-2 min-w-0">
+                <i data-lucide="file-text" class="w-4 h-4 text-red-600 shrink-0"></i>
+                <span class="truncate">${escHtml(f.name || 'ملف')} ${f.size ? `(${escHtml(f.size)})` : ''}</span>
+              </div>
+              <div class="flex items-center gap-2 shrink-0">
+                <button type="button" onclick="openClientDocItem('${escAttr(c.id)}', '${escAttr(l.id)}', ${fIdx})" class="text-red-600 dark:text-red-400 hover:underline">فتح</button>
+                <button type="button" onclick="shareClientDocItem('${escAttr(c.id)}', '${escAttr(l.id)}', ${fIdx})" class="text-emerald-600 dark:text-emerald-400 hover:underline">مشاركة</button>
+              </div>
+            </div>`).join('')}
+        </div>`;
+    }
+  }
+
+  const hasExpandableAttachments = mediaList.length > 4 || filesList.length > 1 || (mediaList.length > 0 && filesList.length > 0);
+  const expandBarHtml = hasExpandableAttachments ? `
+    <div class="pt-0.5">
+      <button type="button" onclick="toggleExpandClientLog('${escAttr(l.id)}', '${escAttr(c.id)}')"
+        class="inline-flex items-center gap-1 text-[11px] font-extrabold text-zinc-600 dark:text-zinc-300 hover:text-red-600 bg-zinc-100/90 dark:bg-zinc-800 px-2.5 py-1 rounded-lg transition">
+        <i data-lucide="${isExpanded ? 'chevron-up' : 'chevron-down'}" class="w-3.5 h-3.5"></i>
+        <span>${isExpanded ? 'تصغير المرفقات' : `توسيع لعرض المرفقات (${mediaList.length ? `${mediaList.length} وسائط` : ''}${mediaList.length && filesList.length ? ' • ' : ''}${filesList.length ? `${filesList.length} ملف` : ''})`}</span>
+      </button>
+    </div>` : '';
+
+  const audioBlock = audioList.length
+    ? audioList.map((a, aIdx) => renderModernAudioCardHtml(a, `logAud_${escAttr(l.id)}_${aIdx}`, {
+        shareExpr: `shareClientAudioItem('${escAttr(c.id)}', '${escAttr(l.id)}', ${aIdx})`
+      })).join('')
+    : '';
+
+  const isLongText = (l.text || '').length > 260;
+  const textExpanded = _clientExpandedTextLogIds.has(l.id);
+
+  return `
+    <div id="clientLog_${escAttr(l.id)}" class="bg-white dark:bg-zinc-900 p-3 rounded-2xl border ${l.starred ? 'border-amber-400 ring-1 ring-amber-400/35' : 'border-zinc-200/90 dark:border-zinc-800'} shadow-[0_1px_6px_rgba(0,0,0,0.03)] space-y-1.5 transition">
+      <div class="flex items-center justify-between gap-2">
+        <div class="flex items-center gap-1.5 flex-wrap min-w-0">
+          <span class="text-[11px] font-extrabold text-red-600 dark:text-red-400">${escHtml(l.date)}</span>
+          ${logProj && !_clientProjectPageId ? `<button type="button" onclick="openClientProjectPage('${escAttr(c.id)}', '${escAttr(logProj.id)}')" class="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-purple-50 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-900 hover:border-purple-400">📁 ${escHtml(logProj.name)}</button>` : ''}
+          ${l.starred ? '<span class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300">مثبت</span>' : ''}
+        </div>
+        <div class="flex items-center gap-0.5 shrink-0">
+          <button onclick="openReminderModal({ mode: 'log', clientId: '${escAttr(c.id)}', logId: '${escAttr(l.id)}' })" title="إضافة منبه / ربط بكالندر" class="p-1 text-zinc-400 hover:text-amber-600">
+            <i data-lucide="bell" class="w-3.5 h-3.5"></i>
+          </button>
+          <button onclick="openEditClientLogModal('${escAttr(c.id)}', '${escAttr(l.id)}')" title="تعديل الملاحظة" class="p-1 text-zinc-400 hover:text-zinc-900 dark:hover:text-white">
+            <i data-lucide="pencil" class="w-3.5 h-3.5"></i>
+          </button>
+          <button onclick="toggleClientLogStar('${escAttr(c.id)}', '${escAttr(l.id)}')" title="تثبيت في الأعلى" class="p-1 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800">
+            <i data-lucide="star" class="w-4 h-4 ${l.starred ? 'fill-amber-400 text-amber-400' : 'text-zinc-300 dark:text-zinc-600'}"></i>
+          </button>
+          <button onclick="deleteClientLog('${escAttr(c.id)}', '${escAttr(l.id)}')" title="حذف الملاحظة" class="p-1 text-zinc-400 hover:text-red-600">
+            <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+          </button>
+        </div>
+      </div>
+
+      ${l.text ? `
+        <div class="text-xs text-zinc-800 dark:text-zinc-200 leading-relaxed whitespace-pre-wrap ${isLongText && !textExpanded ? 'line-clamp-4' : ''}">${escHtml(l.text)}</div>
+        ${isLongText ? `<button type="button" onclick="toggleExpandClientLogText('${escAttr(l.id)}', '${escAttr(c.id)}')" class="text-[10px] font-extrabold text-red-600 dark:text-red-400 hover:underline">${textExpanded ? 'إخفاء' : 'قراءة النص كاملاً'}</button>` : ''}
+      ` : ''}
+
+      ${audioBlock}
+      ${mediaBlock}
+      ${filesBlock}
+      ${expandBarHtml}
+      ${typeof renderLogRemindersHtml === 'function' ? renderLogRemindersHtml(c.id, l) : ''}
+    </div>`;
+}
+
+function computeClientLogsData(c) {
+  const projects = ensureClientProjects(c);
+  const projMap = new Map(projects.map(p => [p.id, p]));
+  const sortedLogs = [...(c.logs || [])].sort((a, b) => {
+    if (!!a.starred !== !!b.starred) return a.starred ? -1 : 1;
+    return (b.createdAt || 0) - (a.createdAt || 0);
+  });
+
+  const mediaLogs = getSortedClientMediaLogs(c);
+  const mediaIndexMap = new Map();
+  mediaLogs.forEach((m, idx) => {
+    if (m._logId !== undefined && m._inLogIdx !== undefined) {
+      mediaIndexMap.set(`${m._logId}:${m._inLogIdx}`, idx);
+    }
+  });
+
+  const effectiveProjFilter = _clientProjectPageId ? _clientProjectPageId : _clientLogProjFilter;
+  const qNorm = normalizeAr(_clientLogSearch || '').replace(/\s+/g, '');
+
+  const logCounts = { all: 0, starred: 0, media: 0, files: 0, audio: 0, reminders: 0 };
+  const projCounts = { all: 0, general: 0 };
+  projects.forEach(p => { projCounts[p.id] = 0; });
+
+  const filteredLogs = [];
+  for (let i = 0; i < sortedLogs.length; i++) {
+    const l = sortedLogs[i];
+    if (!l.projectId || !projMap.has(l.projectId)) projCounts.general++;
+    else projCounts[l.projectId] = (projCounts[l.projectId] || 0) + 1;
+    projCounts.all++;
+
+    if (effectiveProjFilter === 'general') {
+      if (l.projectId && projMap.has(l.projectId)) continue;
+    } else if (effectiveProjFilter && effectiveProjFilter !== 'all') {
+      if (l.projectId !== effectiveProjFilter) continue;
+    }
+
+    const mList = getLogMediaList(l);
+    const fList = getLogFilesList(l);
+    const aList = getLogAudioList(l);
+    const hasMedia = mList.length > 0;
+    const hasFile = fList.length > 0;
+    const hasAudio = aList.length > 0;
+    const hasRem = !!(Array.isArray(l.reminders) && l.reminders.length);
+
+    logCounts.all++;
+    if (l.starred) logCounts.starred++;
+    if (hasMedia) logCounts.media++;
+    if (hasFile) logCounts.files++;
+    if (hasAudio) logCounts.audio++;
+    if (hasRem) logCounts.reminders++;
+
+    const matchType =
+      _clientLogFilter === 'all' ||
+      (_clientLogFilter === 'starred' && !!l.starred) ||
+      (_clientLogFilter === 'media' && hasMedia) ||
+      (_clientLogFilter === 'files' && hasFile) ||
+      (_clientLogFilter === 'audio' && hasAudio) ||
+      (_clientLogFilter === 'reminders' && hasRem);
+    if (!matchType) continue;
+
+    if (qNorm) {
+      const lp = l.projectId ? projMap.get(l.projectId) : null;
+      const hay = normalizeAr([
+        l.text || '',
+        l.date || '',
+        lp ? lp.name : '',
+        ...fList.map(x => x.name || ''),
+        ...mList.map(x => x.name || ''),
+        ...(l.reminders || []).map(r => `${r.desc || ''} ${r.date || ''}`)
+      ].join(' ')).replace(/\s+/g, '');
+      if (!hay.includes(qNorm)) continue;
+    }
+
+    filteredLogs.push(l);
+  }
+
+  return { projects, projMap, mediaIndexMap, logCounts, projCounts, filteredLogs };
+}
+
+function renderClientLogsListOnly(cid) {
+  const c = appData.clients.find(x => x.id === cid);
+  const wrap = document.getElementById('clientLogsListWrap');
+  if (!c || !wrap) return;
+  const { projMap, mediaIndexMap, filteredLogs } = computeClientLogsData(c);
+  const visibleLogs = filteredLogs.slice(0, _clientLogsLimit);
+  const remLogs = filteredLogs.length - visibleLogs.length;
+
+  wrap.innerHTML = (visibleLogs.length
+    ? visibleLogs.map(l => renderSingleClientLogHtml(c, l, projMap, mediaIndexMap)).join('')
+    : '<div class="text-center text-xs text-zinc-400 py-8 bg-white dark:bg-zinc-900 rounded-2xl border border-dashed border-zinc-300 dark:border-zinc-700">لا توجد ملاحظات مطابقة للبحث أو الفلتر</div>'
+  ) + (remLogs > 0 ? `<button onclick="loadMoreClientLogs('${escAttr(c.id)}')" class="w-full py-2.5 rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-xs font-extrabold text-red-600 mt-2">عرض المزيد من الملاحظات (متبقي ${remLogs})</button>` : '');
+
+  renderLucide(wrap);
+  hydrateAllVisibleThumbs(wrap);
+  hydrateClientAudioElements(wrap);
+}
+
+function renderClientLogsSectionOnly(cid) {
+  const secWrap = document.getElementById('clientNotesSectionWrap');
+  if (!secWrap) return;
+  const c = appData.clients.find(x => x.id === cid);
+  if (!c) return;
+  secWrap.innerHTML = buildClientNotesTimelineInnerHtml(c);
+  renderLucide(secWrap);
+  hydrateAllVisibleThumbs(secWrap);
+  hydrateClientAudioElements(secWrap);
+}
+
+function buildClientNotesTimelineInnerHtml(c) {
+  const { projects, projMap, mediaIndexMap, logCounts, projCounts, filteredLogs } = computeClientLogsData(c);
+  const visibleLogs = filteredLogs.slice(0, _clientLogsLimit);
+  const remLogs = filteredLogs.length - visibleLogs.length;
+
+  const logFilterPill = (key, label, count) => {
+    const act = _clientLogFilter === key;
+    return `<button type="button" onclick="setClientLogFilter('${escAttr(c.id)}', '${key}')" class="px-2.5 py-1 rounded-full text-[11px] font-bold shrink-0 border transition ${act ? 'bg-red-600 text-white border-transparent' : 'bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 border-zinc-200 dark:border-zinc-800'}">${label} (${count})</button>`;
+  };
+
+  const showProjTags = !_clientProjectPageId && projects.length > 0;
+  const projFilterStrip = showProjTags ? `
+    <div class="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
+      <button type="button" onclick="setClientLogProjFilter('${escAttr(c.id)}', 'all')" class="px-2.5 py-1 rounded-full text-[11px] font-bold shrink-0 border transition ${_clientLogProjFilter === 'all' ? 'bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 border-transparent' : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 border-zinc-200 dark:border-zinc-700'}">كل المشاريع (${projCounts.all})</button>
+      <button type="button" onclick="setClientLogProjFilter('${escAttr(c.id)}', 'general')" class="px-2.5 py-1 rounded-full text-[11px] font-bold shrink-0 border transition ${_clientLogProjFilter === 'general' ? 'bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 border-transparent' : 'bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 border-zinc-200 dark:border-zinc-700'}">عام (${projCounts.general})</button>
+      ${projects.map(p => {
+        const act = _clientLogProjFilter === p.id;
+        return `<button type="button" onclick="setClientLogProjFilter('${escAttr(c.id)}', '${escAttr(p.id)}')" class="px-2.5 py-1 rounded-full text-[11px] font-bold shrink-0 border transition truncate max-w-[160px] ${act ? 'bg-purple-600 text-white border-transparent' : 'bg-purple-50/70 dark:bg-purple-950/40 text-purple-700 dark:text-purple-300 border-purple-200 dark:border-purple-900'}">📁 ${escHtml(p.name)} (${projCounts[p.id] || 0})</button>`;
+      }).join('')}
+    </div>` : '';
+
+  const cardsHtml = (visibleLogs.length
+    ? visibleLogs.map(l => renderSingleClientLogHtml(c, l, projMap, mediaIndexMap)).join('')
+    : '<div class="text-center text-xs text-zinc-400 py-8 bg-white dark:bg-zinc-900 rounded-2xl border border-dashed border-zinc-300 dark:border-zinc-700">لا توجد ملاحظات مطابقة للعرض الحالي</div>'
+  ) + (remLogs > 0 ? `<button onclick="loadMoreClientLogs('${escAttr(c.id)}')" class="w-full py-2.5 rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-xs font-extrabold text-red-600 mt-2">عرض المزيد من الملاحظات (متبقي ${remLogs})</button>` : '');
+
+  return `
+    <div class="bg-white dark:bg-zinc-900/95 rounded-2xl p-3 border border-zinc-200 dark:border-zinc-800 shadow-sm space-y-2">
+      <div class="flex items-center justify-between gap-2">
+        <span class="text-xs font-extrabold font-display flex items-center gap-1.5">
+          <i data-lucide="messages-square" class="w-4 h-4 text-red-600"></i>
+          ${_clientProjectPageId ? 'ملاحظات هذا المشروع' : 'سجل الملاحظات والمتابعات'} (${logCounts.all})
+        </span>
+      </div>
+
+      <div class="relative">
+        <i data-lucide="search" class="w-3.5 h-3.5 text-zinc-400 absolute right-3 top-2.5 pointer-events-none"></i>
+        <input id="clientLogSearchInput" type="text" value="${escAttr(_clientLogSearch)}"
+          oninput="onClientLogSearchInput('${escAttr(c.id)}', this.value)"
+          placeholder="ابحث داخل الملاحظات، الملفات، التواريخ أو التنبيهات..."
+          class="w-full pr-8 pl-8 py-2 text-xs bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl" />
+        <button id="clearClientLogSearchBtn" type="button" onclick="clearClientLogSearch('${escAttr(c.id)}')"
+          class="${_clientLogSearch ? '' : 'hidden'} absolute left-2 top-1/2 -translate-y-1/2 p-1 text-zinc-400 hover:text-red-600">
+          <i data-lucide="x" class="w-3.5 h-3.5"></i>
+        </button>
+      </div>
+
+      ${projFilterStrip}
+
+      <div class="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
+        ${logFilterPill('all', 'الكل', logCounts.all)}
+        ${logCounts.starred ? logFilterPill('starred', 'مثبتة ★', logCounts.starred) : ''}
+        ${logFilterPill('media', 'صور/فيديو', logCounts.media)}
+        ${logFilterPill('files', 'ملفات 📄', logCounts.files)}
+        ${logFilterPill('audio', 'صوت 🎙️', logCounts.audio)}
+        ${logFilterPill('reminders', 'منبهات ⏰', logCounts.reminders)}
+      </div>
+    </div>
+
+    <div id="clientLogsListWrap" class="space-y-2">${cardsHtml}</div>`;
+}
+
+function buildComposerHtml(c, projects, lockedProj = null) {
+  const draft = ensureClientNoteDraft(c.id, true);
+  const defaultProjVal = lockedProj ? lockedProj.id : (draft.projectId !== undefined && draft.projectId !== '' ? draft.projectId : (_activeClientProjectId !== 'all' ? _activeClientProjectId : ''));
+  const composerProjSelectHtml = (!lockedProj && projects.length) ? renderCustomSelect({
+    id: 'logProjectId',
+    value: defaultProjVal,
+    compact: true,
+    allowEmpty: false,
+    title: 'تخصيص الملاحظة لمشروع',
+    onChange: (val) => syncDraftComposerProj(val),
+    options: [
+      { value: '', label: 'عام للعميل', emoji: '👤' },
+      ...projects.map(p => ({ value: p.id, label: p.name, emoji: '📁' }))
+    ]
+  }) : '';
+
+  return `
+    <div class="bg-white dark:bg-zinc-900 p-3.5 rounded-2xl border border-zinc-200 dark:border-zinc-800 shadow-sm space-y-2.5">
+      ${lockedProj ? `
+        <div class="flex items-center justify-between gap-2 text-[11px] bg-purple-50 dark:bg-purple-950/40 border border-purple-200 dark:border-purple-900/70 px-2.5 py-1.5 rounded-xl">
+          <span class="font-extrabold text-purple-800 dark:text-purple-200 flex items-center gap-1">📁 إضافة ملاحظة لمشروع: ${escHtml(lockedProj.name)}</span>
+          <input type="hidden" id="logProjectId" value="${escAttr(lockedProj.id)}" />
+        </div>
+      ` : (composerProjSelectHtml ? `
+        <div class="flex items-center justify-between gap-2 text-[11px]">
+          <span class="font-bold text-zinc-500">ربط الملاحظة بـ:</span>
+          <div>${composerProjSelectHtml}</div>
+        </div>` : '')}
+
+      <textarea id="logText" rows="2" oninput="syncDraftComposerText(this.value)" placeholder="اكتب ملاحظتك هنا... (ويمكنك إدراج صور أو فيديو أو صوت أو ملفات قبل الحفظ أو بعد الكتابة)"
+        class="w-full p-2.5 text-xs bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl">${escHtml(draft.text || '')}</textarea>
+
+      <div id="noteDraftTray" class="hidden"></div>
+      <div id="draftRemindersStrip" class="hidden"></div>
+
+      <button type="button" onclick="openDraftReminderModal()" class="w-full py-2 px-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/80 text-amber-800 dark:text-amber-300 text-xs font-extrabold flex items-center justify-center gap-1.5 hover:border-amber-400 transition">
+        <i data-lucide="calendar" class="w-3.5 h-3.5 text-red-600"></i>
+        <span>ربط بكالندر وضبط منبه لهذه الملاحظة</span>
+        <span id="draftRemCountBadge" class="hidden px-1.5 py-0.5 rounded-full bg-red-600 text-white text-[10px] font-extrabold">0</span>
+      </button>
+
+      <div class="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
+        <button onclick="addClientTextLog('${escAttr(c.id)}')" class="col-span-2 sm:col-span-1 bg-red-600 hover:bg-red-700 text-white py-2 px-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-1 shadow-sm">
+          <i data-lucide="check" class="w-3.5 h-3.5"></i>
+          <span>حفظ الملاحظة</span>
+          <span id="saveDraftCountPill" class="hidden px-1.5 py-0.5 rounded-full bg-white/25 text-[10px] font-extrabold">+0</span>
+        </button>
+        <button id="recVoiceBtn" onclick="toggleVoiceRecord('${escAttr(c.id)}')" class="bg-zinc-900 dark:bg-zinc-800 text-white py-2 px-2 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1">
+          <i data-lucide="mic" class="w-3.5 h-3.5 text-red-400"></i> <span id="recLabel">صوت</span>
+        </button>
+        <button onclick="openClientCaptureModal('${escAttr(c.id)}', 'image')" class="bg-zinc-100 dark:bg-zinc-800 text-zinc-800 dark:text-zinc-200 py-2 px-2 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 border border-zinc-200 dark:border-zinc-700">
+          <i data-lucide="camera" class="w-3.5 h-3.5 text-red-600"></i> صورة
+        </button>
+        <button onclick="openClientCaptureModal('${escAttr(c.id)}', 'video')" class="bg-zinc-100 dark:bg-zinc-800 text-zinc-800 dark:text-zinc-200 py-2 px-2 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 border border-zinc-200 dark:border-zinc-700">
+          <i data-lucide="video" class="w-3.5 h-3.5 text-red-600"></i> فيديو
+        </button>
+        <button onclick="triggerAttachClientFile('${escAttr(c.id)}')" class="bg-zinc-100 dark:bg-zinc-800 text-zinc-800 dark:text-zinc-200 py-2 px-2 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 border border-zinc-200 dark:border-zinc-700">
+          <i data-lucide="paperclip" class="w-3.5 h-3.5 text-red-600"></i> ملفات
+        </button>
+      </div>
+    </div>`;
+}
+
 function renderClientDetail(id) {
   const c = appData.clients.find(x => x.id === id);
-  if (!c) { activeClientId = null; return renderClients(); }
+  if (!c) { activeClientId = null; _clientProjectPageId = null; return renderClients(); }
   ensureClientProjects(c);
   if (typeof ensureDraftRemindersForClient === 'function') ensureDraftRemindersForClient(id);
   document.getElementById('clientsBrowseView').classList.add('hidden');
@@ -418,13 +1253,134 @@ function renderClientDetail(id) {
   el.classList.remove('hidden');
 
   const projects = c.projects || [];
+  if (_clientProjectPageId && !projects.some(p => p.id === _clientProjectPageId)) {
+    _clientProjectPageId = null;
+  }
   if (_activeClientProjectId !== 'all' && !projects.some(p => p.id === _activeClientProjectId)) {
     _activeClientProjectId = 'all';
   }
-  if (projects.length === 1 && !_expandedClientProjects.size && _activeClientProjectId === 'all') {
-    // Keep 1-project view compact unless toggled or focused, or auto-focus if desired
+
+  const statusMap = new Map((appData.clientStatuses || []).map(st => [st.id, st]));
+
+  // DEDICATED PROJECT PAGE MODE
+  if (_clientProjectPageId) {
+    const proj = projects.find(p => p.id === _clientProjectPageId);
+    if (proj) {
+      const projStatusSelect = renderCustomSelect({
+        id: 'projPageStatus',
+        value: proj.statusId || c.statusId || '',
+        compact: true,
+        showColorPill: true,
+        title: 'حالة هذا المشروع',
+        options: (appData.clientStatuses || []).map(st => ({ value: st.id, label: st.name, color: st.color })),
+        onChange: (val) => changeClientProjectStatusInline(c.id, proj.id, val)
+      });
+      const linkedProdNode = (proj.productId && typeof getCatalogNodeById === 'function') ? getCatalogNodeById(proj.productId) : null;
+      const linkedProdPath = linkedProdNode && typeof getCatalogPathText === 'function' ? getCatalogPathText(linkedProdNode.id) : '';
+      const pricingIds = Array.isArray(proj.pricingIds) ? proj.pricingIds : [];
+      const linkedPortfolios = (appData.portfolio || []).filter(w =>
+        w.clientId === c.id && (w.projectId === proj.id || (!w.projectId && projects.length === 1))
+      );
+      const phoneNorm = normalizeEgyptPhone(c.phone || '');
+
+      el.innerHTML = `
+        <div class="flex items-center justify-between gap-2 flex-wrap">
+          <button type="button" onclick="stopActiveVoiceRecorderIfAny(true); exitClientProjectPage('${escAttr(c.id)}')"
+            class="text-xs font-bold text-zinc-600 dark:text-zinc-300 hover:text-red-600 flex items-center gap-1 bg-white dark:bg-zinc-900 px-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800">
+            <i data-lucide="arrow-right" class="w-4 h-4"></i> رجوع لملف العميل
+          </button>
+          <div class="flex items-center gap-1.5 flex-wrap">
+            ${phoneNorm.wa ? `<button type="button" onclick="openClientWhatsAppBusiness('${escAttr(c.id)}')" class="bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1"><i data-lucide="message-circle" class="w-3.5 h-3.5"></i> واتساب بيزنس</button>` : ''}
+            <button type="button" onclick="openOfficeQuoteRequestModal('${escAttr(c.id)}', '${escAttr(proj.id)}')" class="bg-blue-600 hover:bg-blue-700 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1 shadow-sm">
+              <i data-lucide="file-spreadsheet" class="w-3.5 h-3.5"></i> طلب تسعير للمشروع
+            </button>
+          </div>
+        </div>
+
+        <div class="bg-white dark:bg-zinc-900 rounded-2xl p-3.5 border border-zinc-200 dark:border-zinc-800 shadow-sm space-y-2.5">
+          <div class="flex items-start justify-between gap-2">
+            <div class="min-w-0 flex-1 space-y-1">
+              <div class="text-[11px] font-bold text-zinc-500 dark:text-zinc-400 flex items-center gap-1 truncate">
+                <i data-lucide="user" class="w-3 h-3 text-red-600 shrink-0"></i>
+                <span>عميل: ${escHtml(c.name)}</span>
+              </div>
+              <h2 class="text-base font-extrabold font-display text-zinc-900 dark:text-white truncate">📁 ${escHtml(proj.name)}</h2>
+              <div class="pt-0.5">${projStatusSelect}</div>
+            </div>
+            <button type="button" onclick="openClientProjectModal('${escAttr(c.id)}', '${escAttr(proj.id)}')" title="تعديل بيانات المشروع"
+              class="p-2 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 hover:text-red-600 shrink-0">
+              <i data-lucide="settings" class="w-4 h-4"></i>
+            </button>
+          </div>
+
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-[11px] pt-1 border-t border-zinc-100 dark:border-zinc-800">
+            <div class="bg-zinc-50 dark:bg-zinc-800/70 p-2 rounded-xl">
+              <div class="text-[9px] text-zinc-400">المنتج / الموديل</div>
+              <div class="font-bold truncate mt-0.5">${escHtml(proj.model || (linkedProdNode ? linkedProdNode.name : '—'))}</div>
+              ${linkedProdNode ? `<button type="button" onclick="openProductFromClient('${escAttr(linkedProdNode.id)}')" class="text-[10px] text-red-600 dark:text-red-400 font-bold truncate max-w-full block mt-0.5 hover:underline">${escHtml(linkedProdPath)}</button>` : ''}
+            </div>
+            <div class="bg-zinc-50 dark:bg-zinc-800/70 p-2 rounded-xl">
+              <div class="text-[9px] text-zinc-400">المساحة</div>
+              <div class="font-bold truncate mt-0.5">${escHtml(proj.projectArea || '—')}</div>
+            </div>
+            <div class="bg-zinc-50 dark:bg-zinc-800/70 p-2 rounded-xl">
+              <div class="text-[9px] text-zinc-400">سعر المتر</div>
+              <div class="font-bold text-red-600 dark:text-red-400 truncate mt-0.5">${escHtml(proj.pricePerM2 || '—')}</div>
+            </div>
+            <div class="bg-zinc-50 dark:bg-zinc-800/70 p-2 rounded-xl">
+              <div class="text-[9px] text-zinc-400">الخصم</div>
+              <div class="font-bold text-emerald-600 dark:text-emerald-400 truncate mt-0.5">${escHtml(proj.discount || '—')}</div>
+            </div>
+          </div>
+
+          ${proj.notes ? `<div class="text-xs text-zinc-600 dark:text-zinc-300 bg-zinc-50 dark:bg-zinc-800/60 px-3 py-2 rounded-xl whitespace-pre-wrap">${escHtml(proj.notes)}</div>` : ''}
+
+          <div class="flex flex-wrap items-center gap-1.5">
+            <button type="button" onclick="openLinkClientPricingModal('${escAttr(c.id)}', '${escAttr(proj.id)}')" class="px-2.5 py-1.5 rounded-xl bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-[11px] font-bold">
+              + ربط/إنشاء عرض سعر
+            </button>
+            <button type="button" onclick="convertClientToPortfolio('${escAttr(c.id)}', '${escAttr(proj.id)}')" class="px-2.5 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-900 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold">
+              + تسليم لسابقة الأعمال
+            </button>
+          </div>
+
+          ${(pricingIds.length || linkedPortfolios.length) ? `
+            <div class="flex flex-wrap gap-1.5 pt-0.5">
+              ${pricingIds.map(pid => {
+                const pn = (appData.pricingNodes || []).find(x => x.id === pid);
+                if (!pn) return '';
+                return `<div class="inline-flex items-center gap-1 bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 px-2.5 py-1 rounded-xl text-[11px] font-bold">
+                  <button type="button" onclick="openCustomPricingFromClient('${escAttr(pn.id)}')" class="flex items-center gap-1"><i data-lucide="calculator" class="w-3 h-3"></i> ${escHtml(pn.name)}</button>
+                  <button type="button" onclick="unlinkClientPricing('${escAttr(c.id)}','${escAttr(pn.id)}','${escAttr(proj.id)}')" title="فك الربط" class="text-red-400 hover:text-red-700 mr-1">×</button>
+                </div>`;
+              }).join('')}
+              ${linkedPortfolios.map(w => `
+                <button type="button" onclick="openPortfolioFromAnywhere('${escAttr(w.id)}')" class="inline-flex items-center gap-1 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-900 text-emerald-700 dark:text-emerald-300 px-2.5 py-1 rounded-xl text-[11px] font-bold">
+                  <i data-lucide="map-pinned" class="w-3 h-3"></i> عمل منفذ: ${escHtml(w.title)}
+                </button>`).join('')}
+            </div>` : ''}
+        </div>
+
+        <div class="bg-white dark:bg-zinc-900 rounded-2xl p-3.5 border border-zinc-200 dark:border-zinc-800 shadow-sm">
+          ${renderProjectPaymentLogHtml(c, proj)}
+        </div>
+
+        ${buildComposerHtml(c, projects, proj)}
+
+        <div id="clientNotesSectionWrap" class="space-y-2.5">
+          ${buildClientNotesTimelineInnerHtml(c)}
+        </div>`;
+
+      renderLucide(el);
+      hydrateAllVisibleThumbs(el);
+      hydrateClientAudioElements(el);
+      renderClientNoteDraftTray(c.id);
+      if (typeof renderDraftRemindersUI === 'function') renderDraftRemindersUI();
+      return;
+    }
   }
 
+  // CLIENT OVERVIEW MODE
   const statusSelectHtml = renderCustomSelect({
     id: 'clientDetailStatus',
     value: c.statusId,
@@ -435,142 +1391,11 @@ function renderClientDetail(id) {
     onChange: (val) => changeClientStatus(c.id, val)
   });
 
-  const projMap = new Map(projects.map(p => [p.id, p]));
-  const statusMap = new Map((appData.clientStatuses || []).map(st => [st.id, st]));
-
-  const sortedLogs = [...(c.logs || [])].sort((a, b) => {
-    if (!!a.starred !== !!b.starred) return a.starred ? -1 : 1;
-    return (b.createdAt || 0) - (a.createdAt || 0);
-  });
-
-  const mediaLogs = getSortedClientMediaLogs(c);
-  const logCounts = { all: 0, media: 0, files: 0, audio: 0, reminders: 0 };
-  const filteredLogs = [];
-  for (let i = 0; i < sortedLogs.length; i++) {
-    const l = sortedLogs[i];
-    if (_clientFilterByActiveProj && _activeClientProjectId !== 'all' && l.projectId !== _activeClientProjectId) {
-      continue;
-    }
-    logCounts.all++;
-    const hasMedia = !!l.media;
-    const hasFile = !!l.file;
-    const hasAudio = !!(l.audioMedia || l.audio);
-    const hasRem = !!(Array.isArray(l.reminders) && l.reminders.length);
-    if (hasMedia) logCounts.media++;
-    if (hasFile) logCounts.files++;
-    if (hasAudio) logCounts.audio++;
-    if (hasRem) logCounts.reminders++;
-
-    const matchType =
-      _clientLogFilter === 'all' ||
-      (_clientLogFilter === 'media' && hasMedia) ||
-      (_clientLogFilter === 'files' && hasFile) ||
-      (_clientLogFilter === 'audio' && hasAudio) ||
-      (_clientLogFilter === 'reminders' && hasRem);
-    if (matchType) filteredLogs.push(l);
-  }
-
-  const visibleLogs = filteredLogs.slice(0, _clientLogsLimit);
-  const remLogs = filteredLogs.length - visibleLogs.length;
-
-  const logsHtml = visibleLogs.map(l => {
-    const mediaIdx = l.media ? mediaLogs.findIndex(x => x.id === l.id) : -1;
-    let mediaBlock = '';
-    if (l.media) {
-      if (l.media.kind === 'video') {
-        const dur = fmtDuration(l.media.durationMs);
-        const sz = l.media.size ? fmtBytes(l.media.size) : '';
-        mediaBlock = `
-          <div onclick="openLightbox('${escAttr(c.id)}', ${mediaIdx}, 'client')" class="mt-1.5 p-3 rounded-xl bg-zinc-900 text-white flex items-center justify-between gap-3 cursor-pointer hover:bg-zinc-800 border border-zinc-700 transition">
-            <div class="flex items-center gap-2.5 min-w-0">
-              <div class="w-10 h-10 rounded-full bg-red-600 flex items-center justify-center shrink-0"><i data-lucide="play" class="w-5 h-5 fill-white"></i></div>
-              <div class="min-w-0">
-                <div class="text-xs font-extrabold truncate">${escHtml(l.media.name || 'فيديو متابعة')}</div>
-                <div class="text-[10px] text-zinc-400">تشغيل الفيديو${dur ? ` • ${dur}` : ''}${sz ? ` • ${sz}` : ''}</div>
-              </div>
-            </div>
-            <i data-lucide="maximize-2" class="w-4 h-4 text-zinc-400 shrink-0"></i>
-          </div>`;
-      } else {
-        const imgTag = buildMediaThumbImgTag(l.media, 'w-full max-h-56 object-cover rounded-xl border border-zinc-200 dark:border-zinc-700 cursor-pointer mt-1.5 transition-opacity');
-        mediaBlock = `<div onclick="openLightbox('${escAttr(c.id)}', ${mediaIdx}, 'client')">${imgTag}</div>`;
-      }
-    }
-
-    let audioBlock = '';
-    if (l.audioMedia) {
-      const aEnc = encodeURIComponent(JSON.stringify(l.audioMedia));
-      audioBlock = `<audio controls preload="metadata" data-audio-json="${aEnc}" class="w-full h-10 mt-1"></audio>`;
-    } else if (l.audio) {
-      audioBlock = `<audio controls class="w-full h-10 mt-1" src="${escAttr(l.audio)}"></audio>`;
-    }
-
-    let fileBlock = '';
-    if (l.file) {
-      fileBlock = `
-        <div class="inline-flex flex-wrap items-center gap-2 bg-zinc-100 dark:bg-zinc-800 px-3 py-1.5 rounded-xl text-xs font-bold mt-1">
-          <i data-lucide="file-text" class="w-4 h-4 text-red-600 shrink-0"></i>
-          <span class="truncate max-w-[180px]">${escHtml(l.file.name)} (${escHtml(l.file.size)})</span>
-          <button onclick="openClientAttachedFile('${escAttr(c.id)}', '${escAttr(l.id)}')" class="text-red-600 dark:text-red-400 underline">فتح</button>
-          <button onclick="shareClientAttachedFile('${escAttr(c.id)}', '${escAttr(l.id)}')" class="text-emerald-600 dark:text-emerald-400 underline">مشاركة</button>
-        </div>`;
-    }
-
-    const logProj = l.projectId ? projMap.get(l.projectId) : null;
-
-    return `
-      <div id="clientLog_${escAttr(l.id)}" class="bg-white dark:bg-zinc-900 p-3.5 rounded-2xl border ${l.starred ? 'border-amber-400 ring-1 ring-amber-400/40' : 'border-zinc-200 dark:border-zinc-800'} shadow-sm space-y-1.5 transition">
-        <div class="flex items-center justify-between gap-2">
-          <div class="flex items-center gap-1.5 flex-wrap">
-            <span class="text-[11px] font-extrabold text-red-600 dark:text-red-400">${escHtml(l.date)}</span>
-            ${logProj ? `<button type="button" onclick="selectClientProjectView('${escAttr(c.id)}', '${escAttr(logProj.id)}')" class="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-purple-50 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-900">📁 ${escHtml(logProj.name)}</button>` : ''}
-            ${l.starred ? '<span class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300">مثبت</span>' : ''}
-          </div>
-          <div class="flex items-center gap-1">
-            <button onclick="openReminderModal({ mode: 'log', clientId: '${escAttr(c.id)}', logId: '${escAttr(l.id)}' })" title="إضافة منبه / ربط بكالندر" class="p-1 text-zinc-400 hover:text-amber-600">
-              <i data-lucide="bell" class="w-3.5 h-3.5"></i>
-            </button>
-            <button onclick="openEditClientLogModal('${escAttr(c.id)}', '${escAttr(l.id)}')" title="تعديل الملاحظة والمنبهات" class="p-1 text-zinc-400 hover:text-zinc-900 dark:hover:text-white">
-              <i data-lucide="pencil" class="w-3.5 h-3.5"></i>
-            </button>
-            <button onclick="toggleClientLogStar('${escAttr(c.id)}', '${escAttr(l.id)}')" title="تثبيت الملاحظة في الأعلى" class="p-1 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800">
-              <i data-lucide="star" class="w-4 h-4 ${l.starred ? 'fill-amber-400 text-amber-400' : 'text-zinc-300 dark:text-zinc-600'}"></i>
-            </button>
-            <button onclick="deleteClientLog('${escAttr(c.id)}', '${escAttr(l.id)}')" title="حذف الملاحظة" class="p-1 text-zinc-400 hover:text-red-600">
-              <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
-            </button>
-          </div>
-        </div>
-        ${l.text ? `<div class="text-xs text-zinc-800 dark:text-zinc-200 leading-relaxed whitespace-pre-wrap">${escHtml(l.text)}</div>` : ''}
-        ${audioBlock}
-        ${mediaBlock}
-        ${fileBlock}
-        ${typeof renderLogRemindersHtml === 'function' ? renderLogRemindersHtml(c.id, l) : ''}
-      </div>`;
-  }).join('') || '<div class="text-center text-xs text-zinc-400 py-8 bg-white dark:bg-zinc-900 rounded-2xl border border-dashed border-zinc-300 dark:border-zinc-700">لا توجد متابعات مطابقة للعرض الحالي</div>';
-
   const phoneNorm = normalizeEgyptPhone(c.phone || '');
   const backLbl = typeof getCurrentReturnBackLabel === 'function' ? getCurrentReturnBackLabel('رجوع') : 'رجوع';
   const totalSummary = getClientPaymentSummary(c);
   const locationCompactHtml = renderClientLocationSection(c);
   const projectsSectionHtml = renderClientProjectsSection(c, statusMap);
-
-  const composerProjSelectHtml = projects.length ? renderCustomSelect({
-    id: 'logProjectId',
-    value: (_activeClientProjectId !== 'all') ? _activeClientProjectId : '',
-    compact: true,
-    allowEmpty: false,
-    title: 'ربط الملاحظة بمشروع معين',
-    options: [
-      { value: '', label: 'عام للعميل', emoji: '👤' },
-      ...projects.map(p => ({ value: p.id, label: p.name, emoji: '📁' }))
-    ]
-  }) : '';
-
-  const logFilterPill = (key, label, count) => {
-    const act = _clientLogFilter === key;
-    return `<button type="button" onclick="setClientLogFilter('${escAttr(c.id)}', '${key}')" class="px-2.5 py-1 rounded-full text-[11px] font-bold shrink-0 border transition ${act ? 'bg-red-600 text-white border-transparent' : 'bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 border-zinc-200 dark:border-zinc-800'}">${label} (${count})</button>`;
-  };
 
   el.innerHTML = `
     <div class="flex items-center justify-between gap-2 flex-wrap">
@@ -624,57 +1449,16 @@ function renderClientDetail(id) {
 
     ${projectsSectionHtml}
 
-    <div class="bg-white dark:bg-zinc-900 p-3.5 rounded-2xl border border-zinc-200 dark:border-zinc-800 shadow-sm space-y-2.5">
-      ${composerProjSelectHtml ? `
-        <div class="flex items-center justify-between gap-2 text-[11px]">
-          <span class="font-bold text-zinc-500">ربط الملاحظة بمشروع:</span>
-          <div>${composerProjSelectHtml}</div>
-        </div>` : ''}
-      <textarea id="logText" rows="2" placeholder="اكتب تفاصيل الاتفاق أو المتابعة مع العميل..." class="w-full p-2.5 text-xs bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl"></textarea>
-      <div id="draftRemindersStrip" class="hidden"></div>
-      <button type="button" onclick="openDraftReminderModal()" class="w-full py-2 px-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/80 text-amber-800 dark:text-amber-300 text-xs font-extrabold flex items-center justify-center gap-1.5 hover:border-amber-400 transition">
-        <i data-lucide="calendar" class="w-3.5 h-3.5 text-red-600"></i>
-        <span>ربط بكالندر وضبط منبه لهذه الملاحظة</span>
-        <span id="draftRemCountBadge" class="hidden px-1.5 py-0.5 rounded-full bg-red-600 text-white text-[10px] font-extrabold">0</span>
-      </button>
-      <div class="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
-        <button onclick="addClientTextLog('${escAttr(c.id)}')" class="col-span-2 sm:col-span-1 bg-red-600 hover:bg-red-700 text-white py-2 px-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-1">
-          <i data-lucide="send" class="w-3.5 h-3.5"></i> حفظ
-        </button>
-        <button id="recVoiceBtn" onclick="toggleVoiceRecord('${escAttr(c.id)}')" class="bg-zinc-900 dark:bg-zinc-800 text-white py-2 px-2 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1">
-          <i data-lucide="mic" class="w-3.5 h-3.5 text-red-400"></i> <span id="recLabel">صوت</span>
-        </button>
-        <button onclick="openClientCaptureModal('${escAttr(c.id)}', 'image')" class="bg-zinc-100 dark:bg-zinc-800 text-zinc-800 dark:text-zinc-200 py-2 px-2 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 border border-zinc-200 dark:border-zinc-700">
-          <i data-lucide="camera" class="w-3.5 h-3.5 text-red-600"></i> صورة
-        </button>
-        <button onclick="openClientCaptureModal('${escAttr(c.id)}', 'video')" class="bg-zinc-100 dark:bg-zinc-800 text-zinc-800 dark:text-zinc-200 py-2 px-2 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 border border-zinc-200 dark:border-zinc-700">
-          <i data-lucide="video" class="w-3.5 h-3.5 text-red-600"></i> فيديو
-        </button>
-        <button onclick="triggerAttachClientFile('${escAttr(c.id)}')" class="bg-zinc-100 dark:bg-zinc-800 text-zinc-800 dark:text-zinc-200 py-2 px-2 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 border border-zinc-200 dark:border-zinc-700">
-          <i data-lucide="paperclip" class="w-3.5 h-3.5 text-red-600"></i> ملفات
-        </button>
-      </div>
-    </div>
+    ${buildComposerHtml(c, projects, null)}
 
-    <div class="space-y-2">
-      <div class="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
-        ${logFilterPill('all', 'الكل', logCounts.all)}
-        ${logFilterPill('media', 'صور وفيديو', logCounts.media)}
-        ${logFilterPill('files', 'ملفات 📄', logCounts.files)}
-        ${logFilterPill('audio', 'صوت 🎙️', logCounts.audio)}
-        ${logFilterPill('reminders', 'منبهات ⏰', logCounts.reminders)}
-        ${(_activeClientProjectId !== 'all') ? `
-          <button type="button" onclick="toggleClientFilterByActiveProj('${escAttr(c.id)}')" class="px-2.5 py-1 rounded-full text-[11px] font-bold shrink-0 border transition ${_clientFilterByActiveProj ? 'bg-purple-600 text-white border-transparent' : 'bg-white dark:bg-zinc-900 text-purple-700 dark:text-purple-300 border-purple-200 dark:border-purple-900'}">
-            ${_clientFilterByActiveProj ? '✓ المشروع المحدد فقط' : 'فلترة بالمحدد'}
-          </button>` : ''}
-      </div>
-      ${logsHtml}
-      ${remLogs > 0 ? `<button onclick="loadMoreClientLogs('${escAttr(c.id)}')" class="w-full py-2.5 rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-xs font-extrabold text-red-600">عرض المزيد من المتابعات (متبقي ${remLogs})</button>` : ''}
+    <div id="clientNotesSectionWrap" class="space-y-2.5">
+      ${buildClientNotesTimelineInnerHtml(c)}
     </div>`;
 
   renderLucide(el);
   hydrateAllVisibleThumbs(el);
   hydrateClientAudioElements(el);
+  renderClientNoteDraftTray(c.id);
   if (typeof renderDraftRemindersUI === 'function') renderDraftRemindersUI();
 }
 
@@ -752,7 +1536,7 @@ function createPricingForClient(cid, projId = '') {
     c.updatedAt = Date.now();
   }
   saveData(['clients', 'pricingNodes']); closeModal();
-  if (typeof pushNavReturnContext === 'function') pushNavReturnContext('رجوع لملف العميل');
+  if (typeof pushNavReturnContext === 'function') pushNavReturnContext('');
   openTab('calculator');
   openCustomBuilder(newNode.id);
   showToast('تم إنشاء عرض سعر مرتبط بالمشروع');
@@ -778,8 +1562,13 @@ function createPortfolioFromClientConfirmed(cid, projId = '') {
   const c = appData.clients.find(x => x.id === cid);
   if (!c) return;
   const proj = projId ? findClientProject(c, projId) : null;
-  const projLogs = (c.logs || []).filter(l => l.media && (!proj || !l.projectId || l.projectId === proj.id));
-  const clientMedia = projLogs.map(l => ({ ...l.media, id: uid('pm') }));
+  const projLogs = (c.logs || []).filter(l => (!proj || !l.projectId || l.projectId === proj.id));
+  const clientMedia = [];
+  projLogs.forEach(l => {
+    getLogMediaList(l).forEach(m => {
+      clientMedia.push({ ...m, id: uid('pm') });
+    });
+  });
   const modelTxt = proj ? (proj.model || proj.name) : (c.model || '');
   const areaTxt = proj ? (proj.projectArea || '') : (c.projectArea || '');
   const newW = {
@@ -858,9 +1647,26 @@ function openEditClientLogModal(cid, lid) {
   const c = appData.clients.find(x => x.id === cid);
   const l = c ? c.logs.find(x => x.id === lid) : null;
   if (!l) return;
+  const projects = ensureClientProjects(c);
+  const editProjHtml = projects.length ? renderCustomSelect({
+    id: 'editLogProjId',
+    value: l.projectId || '',
+    title: 'تخصيص الملاحظة لمشروع',
+    allowEmpty: false,
+    options: [
+      { value: '', label: 'عام للعميل', emoji: '👤' },
+      ...projects.map(p => ({ value: p.id, label: p.name, emoji: '📁' }))
+    ]
+  }) : '';
+
   openModal('تعديل الملاحظة والمنبهات', `
     <div class="space-y-3 text-xs">
-      <textarea id="editLogTxt" rows="4" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl">${escHtml(l.text || '')}</textarea>
+      ${editProjHtml ? `
+        <div>
+          <label class="block text-[11px] font-bold text-zinc-500 mb-1">ارتباط الملاحظة بالمشروع:</label>
+          ${editProjHtml}
+        </div>` : ''}
+      <textarea id="editLogTxt" rows="4" placeholder="اكتب نص الملاحظة..." class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl">${escHtml(l.text || '')}</textarea>
       <div id="editLogRemindersList">${renderEditLogRemindersSection(cid, l)}</div>
       <button onclick="saveEditedClientLog('${escAttr(cid)}', '${escAttr(lid)}')" class="w-full bg-red-600 text-white py-2.5 rounded-xl font-bold">حفظ التعديل</button>
     </div>`);
@@ -871,21 +1677,25 @@ function saveEditedClientLog(cid, lid) {
   const l = c ? c.logs.find(x => x.id === lid) : null;
   if (!l) return;
   l.text = document.getElementById('editLogTxt').value.trim();
+  const projSel = document.getElementById('editLogProjId');
+  if (projSel) l.projectId = projSel.value || null;
   c.updatedAt = Date.now();
   saveData('clients'); closeModal(); renderClientDetail(cid); showToast('تم تعديل الملاحظة');
 }
 
 function deleteClientLog(cid, lid) {
-  confirmAction('حذف ملاحظة', 'هل أنت متأكد من حذف هذه الملاحظة من سجل العميل؟', async () => {
+  confirmAction('حذف ملاحظة', 'هل أنت متأكد من حذف هذه الملاحظة وجميع مرفقاتها؟', async () => {
     const c = appData.clients.find(x => x.id === cid);
     if (!c) return;
     const target = c.logs.find(x => x.id === lid);
     if (target) {
-      if (target.media) await deleteMediaBinaryFiles(target.media);
-      if (target.audioMedia) await deleteMediaBinaryFiles(target.audioMedia);
-      if (target.file) await deleteMediaBinaryFiles(target.file);
+      for (const m of getLogMediaList(target)) await deleteMediaBinaryFiles(m);
+      for (const a of getLogAudioList(target)) await deleteMediaBinaryFiles(a);
+      for (const f of getLogFilesList(target)) await deleteMediaBinaryFiles(f);
     }
     c.logs = c.logs.filter(x => x.id !== lid);
+    _clientExpandedLogIds.delete(lid);
+    _clientExpandedTextLogIds.delete(lid);
     saveData('clients');
     if (typeof syncAllScheduledReminders === 'function') syncAllScheduledReminders();
     renderClientDetail(cid); showToast('تم حذف الملاحظة');
@@ -1133,10 +1943,17 @@ function appendClientLogEntry(cid, logFields, toastMsg = 'تم حفظ الملا
   const dtStr = typeof localDateStr === 'function' ? localDateStr() : new Date().toISOString().slice(0, 10);
   let projId = logFields.projectId !== undefined ? (logFields.projectId || null) : null;
   if (projId === null && logFields.projectId === undefined) {
-    const selEl = document.getElementById('logProjectId');
-    if (selEl && selEl.value) projId = selEl.value;
-    else if (_activeClientProjectId && _activeClientProjectId !== 'all') projId = _activeClientProjectId;
+    if (_clientProjectPageId) {
+      projId = _clientProjectPageId;
+    } else {
+      const selEl = document.getElementById('logProjectId');
+      if (selEl && selEl.value) projId = selEl.value;
+      else if (_activeClientProjectId && _activeClientProjectId !== 'all') projId = _activeClientProjectId;
+    }
   }
+  const mediaItems = Array.isArray(logFields.mediaItems) ? logFields.mediaItems : (logFields.media ? [logFields.media] : []);
+  const files = Array.isArray(logFields.files) ? logFields.files : (logFields.file ? [logFields.file] : []);
+  const audioList = Array.isArray(logFields.audioList) ? logFields.audioList : (logFields.audioMedia ? [logFields.audioMedia] : []);
   const entry = {
     id: uid('l'),
     date: dtStr,
@@ -1145,10 +1962,13 @@ function appendClientLogEntry(cid, logFields, toastMsg = 'تم حفظ الملا
     projectId: projId,
     type: logFields.type || 'text',
     text: logFields.text || '',
-    file: logFields.file || null,
+    file: files[0] || null,
+    files,
     audio: null,
-    audioMedia: logFields.audioMedia || null,
-    media: logFields.media || null,
+    audioMedia: audioList[0] || null,
+    audioList,
+    media: mediaItems[0] || null,
+    mediaItems,
     reminders
   };
   c.logs = c.logs || [];
@@ -1167,15 +1987,64 @@ function appendClientLogEntry(cid, logFields, toastMsg = 'تم حفظ الملا
 }
 
 function addClientTextLog(cid) {
+  if (mediaRecorder && mediaRecorder.state === 'recording') {
+    return showToast('أوقف التسجيل الصوتي أولاً قبل حفظ الملاحظة');
+  }
   const inp = document.getElementById('logText');
-  let txt = inp ? inp.value.trim() : '';
+  let txt = inp ? inp.value.trim() : (_clientNoteDraft.text || '').trim();
+  const draft = ensureClientNoteDraft(cid, true);
+  const mediaItems = (draft.mediaItems || []).map(x => {
+    const clean = { ...x };
+    if (clean._draftUrl) delete clean._draftUrl;
+    return clean;
+  });
+  const files = (draft.files || []).map(x => {
+    const clean = { ...x };
+    if (clean._draftUrl) delete clean._draftUrl;
+    return clean;
+  });
+  const audioList = (draft.audioItems || []).map(x => {
+    const clean = { ...x };
+    if (clean._draftUrl) {
+      try { URL.revokeObjectURL(clean._draftUrl); } catch (e) {}
+      delete clean._draftUrl;
+    }
+    return clean;
+  });
   const reminders = typeof consumeDraftRemindersForClient === 'function' ? consumeDraftRemindersForClient(cid) : [];
-  if (!txt && !reminders.length) return showToast('اكتب نص المتابعة أو أضف منبهاً أولاً');
-  if (!txt && reminders.length) txt = reminders[0].desc || 'موعد متابعة مجدول';
+
+  if (!txt && !mediaItems.length && !files.length && !audioList.length && !reminders.length) {
+    return showToast('اكتب ملاحظة أو أضف صورة / فيديو / صوت / ملف / منبه أولاً');
+  }
+  if (!txt && reminders.length && !mediaItems.length && !files.length && !audioList.length) {
+    txt = reminders[0].desc || 'موعد متابعة مجدول';
+  }
+
+  let selectedProjId = _clientProjectPageId || '';
+  if (!selectedProjId) {
+    const selEl = document.getElementById('logProjectId');
+    selectedProjId = selEl ? selEl.value : (draft.projectId || (_activeClientProjectId !== 'all' ? _activeClientProjectId : ''));
+  }
+
+  const logType = mediaItems[0] ? mediaItems[0].kind : (audioList.length ? 'voice' : (files.length ? 'file' : 'text'));
+  _clientNoteDraft = { clientId: cid, projectId: selectedProjId || '', text: '', mediaItems: [], files: [], audioItems: [] };
+  if (inp) inp.value = '';
+
   appendClientLogEntry(
     cid,
-    { type: 'text', text: txt, reminders },
-    reminders.length ? 'تم حفظ الملاحظة وضبط المنبهات في الكالندر' : 'تم حفظ الملاحظة'
+    {
+      type: logType,
+      projectId: selectedProjId || null,
+      text: txt,
+      media: mediaItems[0] || null,
+      mediaItems,
+      file: files[0] || null,
+      files,
+      audioMedia: audioList[0] || null,
+      audioList,
+      reminders
+    },
+    reminders.length ? 'تم حفظ الملاحظة وضبط المنبهات في الكالندر' : 'تم حفظ الملاحظة والمرفقات بنجاح'
   );
 }
 
@@ -1212,6 +2081,10 @@ async function toggleVoiceRecord(cid) {
         try { audioStream.getTracks().forEach(t => t.stop()); } catch (e) {}
         audioStream = null;
       }
+      const lbl = document.getElementById('recLabel');
+      const btn = document.getElementById('recVoiceBtn');
+      if (lbl) lbl.textContent = 'صوت';
+      if (btn) btn.classList.remove('ring-2', 'ring-red-500');
       if (_recordingCancelMode) return;
       const mimeType = (mediaRecorder && mediaRecorder.mimeType) || preferredMime || 'audio/webm';
       const ext = mimeType.includes('mp4') ? 'm4a' : (mimeType.includes('ogg') ? 'ogg' : 'webm');
@@ -1220,16 +2093,20 @@ async function toggleVoiceRecord(cid) {
 
       const key = uid('aud');
       const saved = await saveMediaBinary(key, blob, ext, 'media');
-      const noteTxt = trimOf('logText') || `ملاحظة صوتية (${recordSeconds} ثانية)`;
-      appendClientLogEntry(cid, {
-        type: 'voice',
-        text: noteTxt,
-        audioMedia: {
-          kind: 'audio', name: `${key}.${ext}`,
-          filePath: saved.filePath, blobKey: saved.blobKey,
-          mimeType, size: saved.size || blob.size
-        }
-      }, 'تم حفظ التسجيل الصوتي');
+      let draftUrl = '';
+      try { draftUrl = URL.createObjectURL(blob); } catch (e) {}
+      stageClientDraftAudio(cid, {
+        kind: 'audio',
+        id: key,
+        name: `${key}.${ext}`,
+        filePath: saved.filePath,
+        blobKey: saved.blobKey,
+        mimeType,
+        size: saved.size || blob.size,
+        durationSec: recordSeconds,
+        _draftUrl: draftUrl
+      });
+      showToast('تم إضافة التسجيل الصوتي للمسودة — اكتب ملاحظتك ثم اضغط حفظ');
     };
 
     mediaRecorder.start(400);
@@ -1260,8 +2137,6 @@ function isMediaAttachmentDisallowed(file) {
 
 async function triggerAttachClientFile(cid) {
   const native = getNativePlugin();
-  const baseTxt = trimOf('logText');
-  const selectedProjId = valOf('logProjectId', _activeClientProjectId !== 'all' ? _activeClientProjectId : '') || null;
 
   if (native && native.pickDocument) {
     try {
@@ -1274,25 +2149,16 @@ async function triggerAttachClientFile(cid) {
         return showToast('خانة الملف للمستندات فقط — استخدم زر صورة أو فيديو للوسائط');
       }
       if (!docs.length) return;
-      docs.forEach((doc, i) => {
-        appendClientLogEntry(cid, {
-          type: 'file',
-          projectId: selectedProjId,
-          createdAt: Date.now() + i,
-          text: baseTxt || 'مرفق للعميل',
-          deferSave: i < docs.length - 1,
-          file: {
-            name: doc.name,
-            size: fmtBytes(doc.size || 0),
-            filePath: doc.filePath,
-            mimeType: doc.mimeType || ''
-          }
-        }, '', true);
-      });
-      saveData('clients');
-      renderClientDetail(cid);
+      const formattedDocs = docs.map(doc => ({
+        id: uid('doc'),
+        name: doc.name,
+        size: fmtBytes(doc.size || 0),
+        filePath: doc.filePath,
+        mimeType: doc.mimeType || ''
+      }));
+      stageClientDraftFiles(cid, formattedDocs);
       const warn = res.rejectedMediaCount > 0 ? ' (تم تجاهل صور/فيديو — استخدم خانتها)' : '';
-      showToast((docs.length > 1 ? `تم إرفاق ${docs.length} ملفات` : 'تم إرفاق الملف') + warn);
+      showToast((formattedDocs.length > 1 ? `تم تجهيز ${formattedDocs.length} ملفات في المسودة` : 'تم تجهيز الملف في المسودة') + warn);
       return;
     } catch (e) {}
   }
@@ -1309,61 +2175,33 @@ async function triggerAttachClientFile(cid) {
     if (!validDocs.length) {
       return showToast('خانة الملف للمستندات فقط — استخدم زر صورة أو فيديو');
     }
+    const formattedDocs = [];
     for (let i = 0; i < validDocs.length; i++) {
       const file = validDocs[i];
       const key = uid('doc');
       const ext = ((file.name || '').split('.').pop() || 'bin').toLowerCase();
       const saved = await saveMediaBinary(key, file, ext, 'media');
-      appendClientLogEntry(cid, {
-        type: 'file',
-        projectId: selectedProjId,
-        createdAt: Date.now() + i,
-        text: baseTxt || 'مرفق للعميل',
-        deferSave: i < validDocs.length - 1,
-        file: {
-          name: file.name,
-          size: fmtBytes(file.size || 0),
-          filePath: saved.filePath,
-          blobKey: saved.blobKey,
-          mimeType: file.type || ''
-        }
-      }, '', true);
+      formattedDocs.push({
+        id: key,
+        name: file.name,
+        size: fmtBytes(file.size || 0),
+        filePath: saved.filePath,
+        blobKey: saved.blobKey,
+        mimeType: file.type || ''
+      });
     }
-    saveData('clients');
-    renderClientDetail(cid);
-    showToast((validDocs.length > 1 ? `تم إرفاق ${validDocs.length} ملفات` : 'تم إرفاق الملف') + (skippedCount ? ' (تم تجاهل الوسائط)' : ''));
+    stageClientDraftFiles(cid, formattedDocs);
+    showToast((formattedDocs.length > 1 ? `تم تجهيز ${formattedDocs.length} ملفات في المسودة` : 'تم تجهيز الملف في المسودة') + (skippedCount ? ' (تم تجاهل الوسائط)' : ''));
   };
   input.click();
 }
 
 async function openClientAttachedFile(cid, lid) {
-  const c = appData.clients.find(x => x.id === cid);
-  const l = c ? c.logs.find(x => x.id === lid) : null;
-  if (!l || !l.file) return;
-  const native = getNativePlugin();
-  if (native && l.file.filePath) {
-    try {
-      await native.openExternalFile({ relPath: l.file.filePath, mimeType: l.file.mimeType || '' });
-      return;
-    } catch (e) {}
-  }
-  const resolved = await resolveMediaPlayableUrl(l.file, false);
-  if (resolved && resolved.url) {
-    const a = document.createElement('a');
-    a.href = resolved.url;
-    a.download = l.file.name || 'attachment';
-    a.target = '_blank';
-    a.click();
-  } else {
-    showToast('الملف غير متاح');
-  }
+  return openClientDocItem(cid, lid, 0);
 }
 
 async function shareClientAttachedFile(cid, lid) {
-  const c = appData.clients.find(x => x.id === cid);
-  const l = c ? c.logs.find(x => x.id === lid) : null;
-  if (!l || !l.file) return;
-  await shareTextAndMedia(l.file.name || 'مرفق', l.text || '', l.file);
+  return shareClientDocItem(cid, lid, 0);
 }
 
 /* ==================== LOCATION LINKS (GOOGLE MAPS / UBER / OTHER) ==================== */
@@ -1513,6 +2351,11 @@ function renderClientProjectsSection(c, statusMap) {
             </div>
           </div>
           <div class="flex items-center gap-1 shrink-0">
+            <button type="button" onclick="event.stopPropagation(); openClientProjectPage('${escAttr(c.id)}', '${escAttr(p.id)}')" title="فتح صفحة المشروع والملاحظات"
+              class="px-2 py-1 rounded-lg bg-zinc-900 dark:bg-red-600 text-white text-[10px] font-extrabold hover:opacity-90 flex items-center gap-1">
+              <span>صفحة المشروع</span>
+              <i data-lucide="arrow-up-left" class="w-3 h-3"></i>
+            </button>
             <button type="button" onclick="event.stopPropagation(); openClientProjectModal('${escAttr(c.id)}', '${escAttr(p.id)}')" title="تعديل المشروع" class="p-1.5 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-zinc-500 hover:text-red-600"><i data-lucide="pencil" class="w-3.5 h-3.5"></i></button>
             <i data-lucide="${isExpanded ? 'chevron-up' : 'chevron-down'}" class="w-4 h-4 text-zinc-400"></i>
           </div>
@@ -2149,23 +2992,69 @@ function setSavedOfficeWhatsApp(val) {
   }
 }
 
+function parseQuoteDiscountValue(discRaw, grossBase = 0) {
+  const s = toAsciiDigits(String(discRaw || '')).trim();
+  if (!s) return 0;
+  if (s.includes('%')) {
+    const pct = parseMoneyAmount(s.replace('%', ''));
+    if (Number.isFinite(pct) && pct > 0 && Number.isFinite(grossBase) && grossBase > 0) {
+      return Math.round(((pct / 100) * grossBase) * 100) / 100;
+    }
+    return 0;
+  }
+  const v = parseMoneyAmount(s);
+  return (Number.isFinite(v) && v > 0) ? v : 0;
+}
+
 function openOfficeQuoteRequestModal(cid, projId = '') {
   const c = appData.clients.find(x => x.id === cid);
   if (!c) return;
   const projects = ensureClientProjects(c);
-  const targetProjId = projId || (_activeClientProjectId !== 'all' ? _activeClientProjectId : '') || (projects[0] ? projects[0].id : '');
+  const targetProjId = projId || _clientProjectPageId || (_activeClientProjectId !== 'all' ? _activeClientProjectId : '') || (projects[0] ? projects[0].id : '');
   const proj = targetProjId ? findClientProject(c, targetProjId) : null;
   const srcObj = proj || c;
   const summary = proj ? getProjectPaymentSummary(proj) : getClientPaymentSummary(c);
 
   const areaNum = parseAreaM2(srcObj.projectArea);
-  const invNum = summary.hasInvoice ? summary.invoice : NaN;
+  const invNum = summary.hasInvoice ? summary.invoice : parseMoneyAmount(srcObj.agreedPrice);
   const existingRate = parseMoneyAmount(srcObj.pricePerM2);
+  const discNum = parseQuoteDiscountValue(srcObj.discount, 0);
+
+  let initialMode = 'gross';
+  let initialTotal = '';
   let initialRate = '';
-  if (Number.isFinite(invNum) && invNum > 0 && Number.isFinite(areaNum) && areaNum > 0) {
-    initialRate = String(Math.round((invNum / areaNum) * 100) / 100);
+
+  if (Number.isFinite(areaNum) && areaNum > 0 && Number.isFinite(existingRate) && existingRate > 0) {
+    // Project already records pre-discount unit rate: compute clean pre-discount gross first!
+    const grossFromRate = Math.round(areaNum * existingRate * 100) / 100;
+    initialRate = String(existingRate);
+    if (Number.isFinite(invNum) && invNum > 0 && discNum > 0 && Math.abs((grossFromRate - discNum) - invNum) <= Math.max(5, 0.01 * grossFromRate)) {
+      initialMode = 'net';
+      initialTotal = String(invNum);
+    } else {
+      initialMode = 'gross';
+      initialTotal = String(grossFromRate);
+    }
+  } else if (Number.isFinite(invNum) && invNum > 0 && Number.isFinite(areaNum) && areaNum > 0) {
+    // Stored invoiceAmount in CRM is Net (area*rate - discount), so derive pre-discount gross = net + discount before dividing!
+    if (discNum > 0) {
+      initialMode = 'net';
+      initialTotal = String(invNum);
+      const gross = invNum + discNum;
+      initialRate = String(Math.round((gross / areaNum) * 100) / 100);
+    } else {
+      initialMode = 'gross';
+      initialTotal = String(invNum);
+      initialRate = String(Math.round((invNum / areaNum) * 100) / 100);
+    }
   } else if (Number.isFinite(existingRate) && existingRate > 0) {
     initialRate = String(existingRate);
+    if (Number.isFinite(areaNum) && areaNum > 0) {
+      initialTotal = String(Math.round(areaNum * existingRate * 100) / 100);
+    }
+  } else if (Number.isFinite(invNum) && invNum > 0) {
+    initialMode = discNum > 0 ? 'net' : 'gross';
+    initialTotal = String(invNum);
   }
 
   const linkedProdNode = (srcObj.productId && typeof getCatalogNodeById === 'function') ? getCatalogNodeById(srcObj.productId) : null;
@@ -2177,6 +3066,8 @@ function openOfficeQuoteRequestModal(cid, projId = '') {
   _qrDraft = {
     clientId: cid,
     projectId: proj ? proj.id : '',
+    calcMode: initialMode, // 'gross' (قبل الخصم) | 'net' (صافي بعد الخصم)
+    saveAsNote: true,
     clientImages,
     showAllThumbs: false,
     selectedMedia: null,
@@ -2215,7 +3106,7 @@ function openOfficeQuoteRequestModal(cid, projId = '') {
   openModal('طلب تسعير لمدير المكتب (واتساب بيزنس)', `
     <div class="space-y-2.5 text-xs">
       <div class="bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900 rounded-xl p-2.5 text-[11px] text-blue-800 dark:text-blue-200 leading-relaxed">
-        بيانات العميل تُجهز تلقائياً لإرسال طلب التسعير لمدير المكتب عبر واتساب بيزنس فقط.
+        يُحسب سعر المتر دائماً من <b>الإجمالي قبل الخصم</b>، ثم يُخصم الخصم مرة واحدة للوصول للصافي النهائي حتى لا يخصمه المدير مرتين.
       </div>
 
       ${projSwitchHtml}
@@ -2240,21 +3131,33 @@ function openOfficeQuoteRequestModal(cid, projId = '') {
       <div class="bg-zinc-50 dark:bg-zinc-800/70 border border-zinc-200 dark:border-zinc-700 rounded-xl p-2.5 space-y-2">
         <div class="grid grid-cols-2 gap-2">
           <div>
-            <label class="block text-[11px] font-bold text-zinc-500 mb-1">4. المساحة بالمتر المربع (م²)</label>
-            <input id="qrArea" type="number" inputmode="decimal" step="any" min="0" value="${Number.isFinite(areaNum) && areaNum > 0 ? areaNum : ''}" placeholder="مثلاً: 36" class="w-full p-2 bg-white dark:bg-zinc-900 border rounded-xl font-bold" oninput="recalcQuotePricePerM2(false)" />
+            <label class="block text-[11px] font-bold text-zinc-500 mb-1">4. المساحة بالمتر (م²)</label>
+            <input id="qrArea" type="number" inputmode="decimal" step="any" min="0" value="${Number.isFinite(areaNum) && areaNum > 0 ? areaNum : ''}" placeholder="مثلاً: 36" class="w-full p-2 bg-white dark:bg-zinc-900 border rounded-xl font-bold" oninput="recalcQuotePricePerM2('area')" />
           </div>
           <div>
-            <label class="block text-[11px] font-bold text-zinc-500 mb-1">إجمالي الفاتورة المرجعي (اختياري)</label>
-            <input id="qrInvoiceRef" type="number" inputmode="decimal" step="any" min="0" value="${Number.isFinite(invNum) && invNum > 0 ? invNum : ''}" placeholder="مثلاً: 169000" class="w-full p-2 bg-white dark:bg-zinc-900 border rounded-xl" oninput="recalcQuotePricePerM2(false)" />
+            <label class="block text-[11px] font-bold text-zinc-500 mb-1">7. الخصم (ج.م أو %)</label>
+            <input id="qrDiscount" value="${escAttr(srcObj.discount || '')}" placeholder="مثلاً: 5000 أو 10%" class="w-full p-2 bg-white dark:bg-zinc-900 border rounded-xl font-bold text-emerald-700 dark:text-emerald-400" oninput="recalcQuotePricePerM2('discount')" />
           </div>
         </div>
+
+        <div class="space-y-1">
+          <div class="flex items-center justify-between gap-2 flex-wrap">
+            <label id="qrTotalLabel" class="text-[11px] font-bold text-zinc-500">${initialMode === 'net' ? 'إجمالي الفاتورة (صافي بعد الخصم)' : 'التكلفة الكلية (قبل الخصم)'}</label>
+            <div class="inline-flex rounded-lg bg-zinc-200/70 dark:bg-zinc-900 p-0.5 text-[10px] font-extrabold">
+              <button type="button" id="qrModeGrossBtn" onclick="setQuoteCalcMode('gross')" class="px-2 py-0.5 rounded-md ${initialMode === 'gross' ? 'bg-white dark:bg-zinc-700 text-red-600 dark:text-red-300 shadow-sm' : 'text-zinc-600 dark:text-zinc-400'}">قبل الخصم</button>
+              <button type="button" id="qrModeNetBtn" onclick="setQuoteCalcMode('net')" class="px-2 py-0.5 rounded-md ${initialMode === 'net' ? 'bg-white dark:bg-zinc-700 text-red-600 dark:text-red-300 shadow-sm' : 'text-zinc-600 dark:text-zinc-400'}">بعد الخصم</button>
+            </div>
+          </div>
+          <input id="qrInvoiceRef" type="number" inputmode="decimal" step="any" min="0" value="${escAttr(initialTotal)}" placeholder="أدخل التكلفة أو دعها تُحسب من سعر المتر × الأمتار" class="w-full p-2 bg-white dark:bg-zinc-900 border rounded-xl font-bold" oninput="recalcQuotePricePerM2('total')" />
+        </div>
+
         <div>
           <div class="flex items-center justify-between gap-2 mb-1">
-            <label class="text-[11px] font-bold text-zinc-500">5. سعر المتر الواحد (الفاتورة ÷ الأمتار)</label>
-            <button type="button" onclick="recalcQuotePricePerM2(true)" class="text-[10px] font-extrabold text-red-600 hover:underline">÷ احسب من الفاتورة</button>
+            <label class="text-[11px] font-bold text-zinc-500">5. سعر المتر الواحد (قبل الخصم)</label>
+            <button type="button" onclick="recalcQuotePricePerM2('force_from_total')" class="text-[10px] font-extrabold text-red-600 hover:underline">÷ احسب من الإجمالي والأمتار</button>
           </div>
-          <input id="qrPricePerM2" type="number" inputmode="decimal" step="any" min="0" value="${escAttr(initialRate)}" placeholder="يُحسب تلقائياً أو أدخله يدوياً" class="w-full p-2 bg-white dark:bg-zinc-900 border rounded-xl font-extrabold text-red-600 dark:text-red-400" oninput="if(_qrDraft) _qrDraft.userEditedRate = true; updateQuoteRateHint();" />
-          <div id="qrRateFormulaHint" class="text-[10px] text-zinc-500 mt-1"></div>
+          <input id="qrPricePerM2" type="number" inputmode="decimal" step="any" min="0" value="${escAttr(initialRate)}" placeholder="سعر المتر قبل الخصم (أو يُحسب تلقائياً)" class="w-full p-2 bg-white dark:bg-zinc-900 border rounded-xl font-extrabold text-red-600 dark:text-red-400" oninput="recalcQuotePricePerM2('rate')" />
+          <div id="qrRateFormulaHint" class="mt-1.5"></div>
         </div>
       </div>
 
@@ -2273,15 +3176,9 @@ function openOfficeQuoteRequestModal(cid, projId = '') {
         </label>
       </div>
 
-      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-        <div>
-          <label class="block text-[11px] font-bold text-zinc-500 mb-1">7. خصم (اختياري)</label>
-          <input id="qrDiscount" value="${escAttr(srcObj.discount || '')}" placeholder="مثلاً: 5,000 ج أو بدون" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
-        </div>
-        <div>
-          <label class="block text-[11px] font-bold text-zinc-500 mb-1">رقم واتساب بيزنس لمدير المكتب</label>
-          <input id="qrOfficeWa" type="tel" value="${escAttr(getSavedOfficeWhatsApp())}" placeholder="اختياري (أو اختر المحادثة يدوياً)" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
-        </div>
+      <div>
+        <label class="block text-[11px] font-bold text-zinc-500 mb-1">رقم واتساب بيزنس لمدير المكتب</label>
+        <input id="qrOfficeWa" type="tel" value="${escAttr(getSavedOfficeWhatsApp())}" placeholder="اختياري (أو اختر المحادثة يدوياً)" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
       </div>
 
       <div>
@@ -2289,10 +3186,22 @@ function openOfficeQuoteRequestModal(cid, projId = '') {
         <textarea id="qrDetails" rows="3" placeholder="اكتب المقاسات الدقيقة، اللون، نوع التثبيت، موتور، نقل..." class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl">${proj && proj.notes ? escHtml(proj.notes) : ''}</textarea>
       </div>
 
-      <label class="flex items-center gap-2 text-[11px] text-zinc-600 dark:text-zinc-300 cursor-pointer">
-        <input id="qrSaveLogChk" type="checkbox" checked class="rounded accent-red-600" />
-        <span>حفظ إشعار بإرسال طلب التسعير في سجل متابعات العميل</span>
-      </label>
+      <div class="bg-zinc-50 dark:bg-zinc-800/70 border border-zinc-200 dark:border-zinc-700 rounded-xl p-2.5 space-y-1.5">
+        <div class="text-[11px] font-extrabold text-zinc-700 dark:text-zinc-200">هل يسجل طلب التسعير هذا كملاحظة في سجل العميل؟</div>
+        <input type="hidden" id="qrSaveAsNote" value="1" />
+        <div class="grid grid-cols-2 gap-2">
+          <button type="button" id="qrSaveYesBtn" onclick="setQuoteSaveAsNote(true)"
+            class="py-2 px-3 rounded-xl font-extrabold text-[11px] border flex items-center justify-center gap-1.5 bg-emerald-600 text-white border-emerald-600 shadow-sm transition">
+            <i data-lucide="check" class="w-4 h-4"></i>
+            <span>✓ نعم، سجّل كملاحظة</span>
+          </button>
+          <button type="button" id="qrSaveNoBtn" onclick="setQuoteSaveAsNote(false)"
+            class="py-2 px-3 rounded-xl font-bold text-[11px] border flex items-center justify-center gap-1.5 bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 border-zinc-200 dark:border-zinc-700 transition">
+            <i data-lucide="x" class="w-4 h-4"></i>
+            <span>✕ لا، واتساب فقط</span>
+          </button>
+        </div>
+      </div>
 
       <div class="flex gap-2 pt-1">
         <button type="button" onclick="sendOfficeQuoteRequestWhatsApp('${escAttr(c.id)}')" class="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white py-2.5 rounded-xl font-extrabold flex items-center justify-center gap-1.5 shadow-sm">
@@ -2307,6 +3216,98 @@ function openOfficeQuoteRequestModal(cid, projId = '') {
   if (modalBox) renderLucide(modalBox);
 }
 
+function setQuoteSaveAsNote(yes) {
+  if (_qrDraft) _qrDraft.saveAsNote = !!yes;
+  const h = document.getElementById('qrSaveAsNote');
+  if (h) h.value = yes ? '1' : '0';
+  const yBtn = document.getElementById('qrSaveYesBtn');
+  const nBtn = document.getElementById('qrSaveNoBtn');
+  if (yBtn) {
+    yBtn.className = `py-2 px-3 rounded-xl font-extrabold text-[11px] border flex items-center justify-center gap-1.5 transition ${yes ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm' : 'bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 border-zinc-200 dark:border-zinc-700'}`;
+  }
+  if (nBtn) {
+    nBtn.className = `py-2 px-3 rounded-xl font-extrabold text-[11px] border flex items-center justify-center gap-1.5 transition ${!yes ? 'bg-red-600 text-white border-red-600 shadow-sm' : 'bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 border-zinc-200 dark:border-zinc-700'}`;
+  }
+}
+
+function setQuoteCalcMode(mode) {
+  if (!_qrDraft) return;
+  const prevMode = _qrDraft.calcMode || 'gross';
+  if (prevMode === mode) return;
+  const invEl = document.getElementById('qrInvoiceRef');
+  const curVal = invEl ? parseMoneyAmount(invEl.value) : NaN;
+  const area = parseAreaM2(valOf('qrArea'));
+  const rate = parseMoneyAmount(valOf('qrPricePerM2'));
+  const discFixed = parseMoneyAmount(toAsciiDigits(valOf('qrDiscount')).replace('%', ''));
+
+  _qrDraft.calcMode = mode;
+  const lbl = document.getElementById('qrTotalLabel');
+  if (lbl) lbl.textContent = mode === 'net' ? 'إجمالي الفاتورة (صافي بعد الخصم)' : 'التكلفة الكلية (قبل الخصم)';
+  const gBtn = document.getElementById('qrModeGrossBtn');
+  const nBtn = document.getElementById('qrModeNetBtn');
+  if (gBtn) gBtn.className = `px-2 py-0.5 rounded-md ${mode === 'gross' ? 'bg-white dark:bg-zinc-700 text-red-600 dark:text-red-300 shadow-sm' : 'text-zinc-600 dark:text-zinc-400'}`;
+  if (nBtn) nBtn.className = `px-2 py-0.5 rounded-md ${mode === 'net' ? 'bg-white dark:bg-zinc-700 text-red-600 dark:text-red-300 shadow-sm' : 'text-zinc-600 dark:text-zinc-400'}`;
+
+  // Preserve current computed values when toggling the label perspective
+  if (invEl && Number.isFinite(curVal) && curVal > 0 && !_qrDraft.userEditedRate) {
+    recalcQuotePricePerM2('force_from_total');
+  } else if (invEl && Number.isFinite(area) && area > 0 && Number.isFinite(rate) && rate > 0) {
+    const gross = area * rate;
+    const dAmt = parseQuoteDiscountValue(valOf('qrDiscount'), gross);
+    invEl.value = String(Math.round((mode === 'net' ? Math.max(0, gross - dAmt) : gross) * 100) / 100);
+    updateQuoteRateHint();
+  } else {
+    updateQuoteRateHint();
+  }
+}
+
+function getQuoteComputedBreakdown() {
+  const area = parseAreaM2(valOf('qrArea'));
+  const enteredTotal = parseMoneyAmount(valOf('qrInvoiceRef'));
+  const enteredRate = parseMoneyAmount(valOf('qrPricePerM2'));
+  const discRaw = trimOf('qrDiscount');
+  const mode = (_qrDraft && _qrDraft.calcMode) || 'gross';
+  const hasArea = Number.isFinite(area) && area > 0;
+  const hasTotal = Number.isFinite(enteredTotal) && enteredTotal > 0;
+  const hasRate = Number.isFinite(enteredRate) && enteredRate > 0;
+
+  let gross = 0;
+  let rate = 0;
+  let discountAmt = 0;
+  let net = 0;
+
+  if (hasRate && hasArea) {
+    rate = enteredRate;
+    gross = Math.round(area * rate * 100) / 100;
+    discountAmt = parseQuoteDiscountValue(discRaw, gross);
+    net = Math.max(0, Math.round((gross - discountAmt) * 100) / 100);
+  } else if (hasTotal) {
+    if (mode === 'net') {
+      const pctStr = toAsciiDigits(discRaw).trim();
+      if (pctStr.includes('%')) {
+        const pct = parseMoneyAmount(pctStr.replace('%', ''));
+        gross = (Number.isFinite(pct) && pct > 0 && pct < 100)
+          ? Math.round((enteredTotal / (1 - pct / 100)) * 100) / 100
+          : enteredTotal;
+        discountAmt = Math.max(0, Math.round((gross - enteredTotal) * 100) / 100);
+      } else {
+        discountAmt = parseQuoteDiscountValue(discRaw, 0);
+        gross = Math.round((enteredTotal + discountAmt) * 100) / 100;
+      }
+      net = enteredTotal;
+    } else {
+      gross = enteredTotal;
+      discountAmt = parseQuoteDiscountValue(discRaw, gross);
+      net = Math.max(0, Math.round((gross - discountAmt) * 100) / 100);
+    }
+    rate = hasArea ? Math.round((gross / area) * 100) / 100 : (hasRate ? enteredRate : 0);
+  } else if (hasRate) {
+    rate = enteredRate;
+  }
+
+  return { area: hasArea ? area : 0, rate, gross, discountAmt, discountRaw: discRaw, net, mode };
+}
+
 function showAllQuoteRequestThumbs() {
   if (!_qrDraft) return;
   _qrDraft.showAllThumbs = true;
@@ -2316,34 +3317,87 @@ function showAllQuoteRequestThumbs() {
 function updateQuoteRateHint() {
   const hintEl = document.getElementById('qrRateFormulaHint');
   if (!hintEl) return;
-  const inv = parseMoneyAmount(valOf('qrInvoiceRef'));
-  const area = parseAreaM2(valOf('qrArea'));
-  const rate = parseMoneyAmount(valOf('qrPricePerM2'));
-  if (Number.isFinite(inv) && inv > 0 && Number.isFinite(area) && area > 0) {
-    const computed = Math.round((inv / area) * 100) / 100;
-    hintEl.textContent = `الحساب: ${formatMoneyEgp(inv, false)} ÷ ${area} م² = ${formatMoneyEgp(computed)} / م²`;
-  } else if (Number.isFinite(rate) && rate > 0 && Number.isFinite(area) && area > 0) {
-    hintEl.textContent = `التقدير: ${area} م² × ${formatMoneyEgp(rate, false)} = ${formatMoneyEgp(area * rate)}`;
+  const b = getQuoteComputedBreakdown();
+  if (b.gross > 0 || b.rate > 0) {
+    hintEl.innerHTML = `
+      <div class="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-xl p-2 space-y-0.5 text-[10px]">
+        ${b.area > 0 && b.rate > 0 ? `<div class="text-zinc-600 dark:text-zinc-300 font-bold">قبل الخصم: ${b.area} م² × ${escHtml(formatMoneyEgp(b.rate, false))} = <strong>${escHtml(formatMoneyEgp(b.gross))}</strong></div>` : (b.gross > 0 ? `<div class="text-zinc-600 dark:text-zinc-300 font-bold">الإجمالي قبل الخصم: <strong>${escHtml(formatMoneyEgp(b.gross))}</strong></div>` : '')}
+        ${b.discountAmt > 0 ? `<div class="text-emerald-700 dark:text-emerald-400 font-bold">الخصم: − ${escHtml(formatMoneyEgp(b.discountAmt))}</div>` : ''}
+        ${b.gross > 0 ? `<div class="text-red-600 dark:text-red-400 font-extrabold">الصافي النهائي للعميل: ${escHtml(formatMoneyEgp(b.net))}</div>` : ''}
+      </div>`;
   } else {
-    hintEl.textContent = 'أدخل الفاتورة والمساحة لحساب سعر المتر تلقائياً، أو اكتب السعر يدوياً';
+    hintEl.innerHTML = `<div class="text-[10px] text-zinc-500">أدخل المساحة والإجمالي أو سعر المتر ليتم حساب المعادلة تلقائياً</div>`;
   }
 }
 
-function recalcQuotePricePerM2(force = false) {
+function recalcQuotePricePerM2(trigger = 'auto') {
   const rateEl = document.getElementById('qrPricePerM2');
+  const invEl = document.getElementById('qrInvoiceRef');
   if (!rateEl) return;
-  if (_qrDraft && _qrDraft.userEditedRate && !force && rateEl.value.trim() !== '') {
+
+  const area = parseAreaM2(valOf('qrArea'));
+  const hasArea = Number.isFinite(area) && area > 0;
+  const discRaw = trimOf('qrDiscount');
+  const mode = (_qrDraft && _qrDraft.calcMode) || 'gross';
+
+  if (trigger === 'rate') {
+    if (_qrDraft) _qrDraft.userEditedRate = rateEl.value.trim() !== '';
+    const r = parseMoneyAmount(rateEl.value);
+    if (invEl && hasArea && Number.isFinite(r) && r > 0) {
+      const gross = Math.round(area * r * 100) / 100;
+      const dAmt = parseQuoteDiscountValue(discRaw, gross);
+      const valForInput = mode === 'net' ? Math.max(0, gross - dAmt) : gross;
+      invEl.value = String(Math.round(valForInput * 100) / 100);
+    }
     updateQuoteRateHint();
     return;
   }
-  const inv = parseMoneyAmount(valOf('qrInvoiceRef'));
-  const area = parseAreaM2(valOf('qrArea'));
-  if (Number.isFinite(inv) && inv > 0 && Number.isFinite(area) && area > 0) {
-    const computed = Math.round((inv / area) * 100) / 100;
-    rateEl.value = String(computed);
-    if (force && _qrDraft) _qrDraft.userEditedRate = false;
-  } else if (force) {
-    showToast('أدخل إجمالي الفاتورة والمساحة لحساب سعر المتر');
+
+  if (trigger === 'total' || trigger === 'force_from_total') {
+    if (_qrDraft) _qrDraft.userEditedRate = false;
+    const tot = invEl ? parseMoneyAmount(invEl.value) : NaN;
+    if (hasArea && Number.isFinite(tot) && tot > 0) {
+      let gross = tot;
+      if (mode === 'net') {
+        const pctStr = toAsciiDigits(discRaw).trim();
+        if (pctStr.includes('%')) {
+          const pct = parseMoneyAmount(pctStr.replace('%', ''));
+          if (Number.isFinite(pct) && pct > 0 && pct < 100) gross = tot / (1 - pct / 100);
+        } else {
+          gross = tot + parseQuoteDiscountValue(discRaw, 0);
+        }
+      }
+      rateEl.value = String(Math.round((gross / area) * 100) / 100);
+    } else if (trigger === 'force_from_total') {
+      showToast('أدخل المساحة وإجمالي التكلفة لحساب سعر المتر');
+    }
+    updateQuoteRateHint();
+    return;
+  }
+
+  // Triggered by 'area' or 'discount'
+  if (_qrDraft && _qrDraft.userEditedRate && rateEl.value.trim() !== '') {
+    const r = parseMoneyAmount(rateEl.value);
+    if (invEl && hasArea && Number.isFinite(r) && r > 0) {
+      const gross = Math.round(area * r * 100) / 100;
+      const dAmt = parseQuoteDiscountValue(discRaw, gross);
+      invEl.value = String(Math.round((mode === 'net' ? Math.max(0, gross - dAmt) : gross) * 100) / 100);
+    }
+  } else if (invEl && invEl.value.trim() !== '' && hasArea) {
+    const tot = parseMoneyAmount(invEl.value);
+    if (Number.isFinite(tot) && tot > 0) {
+      let gross = tot;
+      if (mode === 'net') {
+        const pctStr = toAsciiDigits(discRaw).trim();
+        if (pctStr.includes('%')) {
+          const pct = parseMoneyAmount(pctStr.replace('%', ''));
+          if (Number.isFinite(pct) && pct > 0 && pct < 100) gross = tot / (1 - pct / 100);
+        } else {
+          gross = tot + parseQuoteDiscountValue(discRaw, 0);
+        }
+      }
+      rateEl.value = String(Math.round((gross / area) * 100) / 100);
+    }
   }
   updateQuoteRateHint();
 }
@@ -2491,10 +3545,15 @@ function buildOfficeQuoteRequestText(data) {
   if (data.projectName) msg += `📁 *المشروع:* ${data.projectName}\n`;
   msg += `3️⃣ *المنتج المراد:* ${data.productText || 'غير محدد'}\n`;
   msg += `4️⃣ *المساحة:* ${data.areaText || 'غير محددة'}\n`;
-  msg += `5️⃣ *سعر المتر الواحد:* ${data.rateText || 'مطلوب تسعير من المكتب'}\n`;
-  if (data.invoiceText) msg += `📄 *إجمالي مرجعي:* ${data.invoiceText}\n`;
+  msg += `5️⃣ *سعر المتر الواحد (قبل الخصم):* ${data.rateText || 'مطلوب تسعير من المكتب'}\n`;
+  if (data.grossText) msg += `💵 *الإجمالي قبل الخصم:* ${data.grossText}\n`;
   if (data.hasMedia) msg += `6️⃣ *صورة مرفقة:* مرفقة مع الرسالة 📷\n`;
-  if (data.discount) msg += `7️⃣ *الخصم المطلوب:* ${data.discount}\n`;
+  if (data.discountText) {
+    msg += `7️⃣ *الخصم:* ${data.discountText}`;
+    if (data.netText) msg += ` _(مشمول في الصافي أدناه — لا يُخصم مرتين)_`;
+    msg += `\n`;
+  }
+  if (data.netText) msg += `✅ *الصافي النهائي بعد الخصم:* ${data.netText}\n`;
   if (data.details) msg += `8️⃣ *تفاصيل إضافية:*\n${data.details}\n`;
   return msg.trim();
 }
@@ -2507,10 +3566,7 @@ async function sendOfficeQuoteRequestWhatsApp(cid) {
   const name = trimOf('qrName') || c.name;
   const phone = trimOf('qrPhone') || c.phone || '';
   const productText = trimOf('qrProductText') || (proj ? proj.model : c.model) || 'غير محدد';
-  const areaNum = parseAreaM2(valOf('qrArea'));
-  const invNum = parseMoneyAmount(valOf('qrInvoiceRef'));
-  const rateNum = parseMoneyAmount(valOf('qrPricePerM2'));
-  const discount = trimOf('qrDiscount');
+  const b = getQuoteComputedBreakdown();
   const details = trimOf('qrDetails');
   const officeWa = trimOf('qrOfficeWa');
 
@@ -2519,9 +3575,13 @@ async function sendOfficeQuoteRequestWhatsApp(cid) {
 
   setSavedOfficeWhatsApp(officeWa);
 
-  const areaText = Number.isFinite(areaNum) && areaNum > 0 ? `${areaNum} م²` : trimOf('qrArea');
-  const rateText = Number.isFinite(rateNum) && rateNum > 0 ? formatMoneyEgp(rateNum) : '';
-  const invoiceText = Number.isFinite(invNum) && invNum > 0 ? formatMoneyEgp(invNum) : '';
+  const areaText = b.area > 0 ? `${b.area} م²` : trimOf('qrArea');
+  const rateText = b.rate > 0 ? formatMoneyEgp(b.rate) : '';
+  const grossText = b.gross > 0 ? formatMoneyEgp(b.gross) : '';
+  const discountText = b.discountAmt > 0
+    ? formatMoneyEgp(b.discountAmt) + (b.discountRaw && b.discountRaw.includes('%') ? ` (${b.discountRaw})` : '')
+    : (b.discountRaw || '');
+  const netText = (b.gross > 0 && b.discountAmt > 0) ? formatMoneyEgp(b.net) : '';
   const mediaItem = _qrDraft ? _qrDraft.selectedMedia : null;
 
   const text = buildOfficeQuoteRequestText({
@@ -2531,25 +3591,41 @@ async function sendOfficeQuoteRequestWhatsApp(cid) {
     productText,
     areaText,
     rateText,
-    invoiceText,
+    grossText,
     hasMedia: !!mediaItem,
-    discount,
+    discountText,
+    netText,
     details
   });
 
   const saveNewMediaChk = document.getElementById('qrSaveNewMediaChk');
-  const saveLogChk = document.getElementById('qrSaveLogChk');
+  const saveAsNoteVal = document.getElementById('qrSaveAsNote') ? document.getElementById('qrSaveAsNote').value === '1' : (_qrDraft ? !!_qrDraft.saveAsNote : true);
   const shouldSaveNewMedia = !!(mediaItem && _qrDraft && _qrDraft.isNewlyAddedMedia && saveNewMediaChk && saveNewMediaChk.checked);
-  const shouldSaveLog = !!(saveLogChk && saveLogChk.checked);
 
-  if (shouldSaveNewMedia || shouldSaveLog) {
+  if (saveAsNoteVal) {
+    const logMedia = shouldSaveNewMedia ? mediaItem : null;
     appendClientLogEntry(
       cid,
       {
-        type: shouldSaveNewMedia ? 'image' : 'text',
+        type: logMedia ? 'image' : 'text',
         projectId: proj ? proj.id : null,
-        text: `تم إرسال طلب تسعير للمكتب${proj ? ' (' + proj.name + ')' : ''}: ${productText}${areaText ? ' • ' + areaText : ''}${rateText ? ' • سعر المتر ' + rateText : ''}${discount ? ' • خصم ' + discount : ''}`,
-        media: shouldSaveNewMedia ? mediaItem : null
+        text: `تم إرسال طلب تسعير للمكتب${proj ? ' (' + proj.name + ')' : ''}: ${productText}${areaText ? ' • ' + areaText : ''}${rateText ? ' • سعر المتر ' + rateText : ''}${grossText ? ' • قبل الخصم ' + grossText : ''}${discountText ? ' • خصم ' + discountText : ''}${netText ? ' • الصافي ' + netText : ''}`,
+        media: logMedia,
+        mediaItems: logMedia ? [logMedia] : []
+      },
+      '',
+      true
+    );
+  } else if (shouldSaveNewMedia) {
+    // Save only the captured photo if explicitly requested without quote log text, or keep clean
+    appendClientLogEntry(
+      cid,
+      {
+        type: 'image',
+        projectId: proj ? proj.id : null,
+        text: 'صورة مرفقة لطلب تسعير',
+        media: mediaItem,
+        mediaItems: [mediaItem]
       },
       '',
       true

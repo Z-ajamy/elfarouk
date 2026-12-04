@@ -349,14 +349,23 @@
     </div>
   </div>
 
-  <!-- Fullscreen Media Lightbox -->
+  <!-- Fullscreen Media Lightbox (with Image Zoom, Pan & Drawing Markup) -->
   <div id="lightbox" class="fixed inset-0 bg-black z-[60] hidden flex flex-col justify-between select-none">
-    <div class="flex items-center justify-between p-3 text-white bg-gradient-to-b from-black/85 to-transparent gap-2">
+    <div class="flex items-center justify-between p-2.5 sm:p-3 text-white bg-gradient-to-b from-black/85 to-transparent gap-2 flex-wrap">
       <div class="flex items-center gap-2">
         <button onclick="closeLightbox()" class="p-2 rounded-full bg-white/10 hover:bg-white/20"><i data-lucide="x" class="w-5 h-5"></i></button>
         <span id="lbCounter" class="text-xs font-bold">1 / 1</span>
       </div>
-      <div class="flex items-center gap-1.5">
+      <div class="flex items-center gap-1.5 flex-wrap">
+        <div id="lbImgControls" class="hidden flex items-center gap-1 bg-white/10 rounded-full px-1.5 py-0.5">
+          <button type="button" onclick="lbAdjustZoom(-0.5)" title="تصغير" class="p-1.5 rounded-full hover:bg-white/15"><i data-lucide="zoom-out" class="w-4 h-4"></i></button>
+          <button type="button" id="lbZoomBadge" onclick="lbResetZoom()" title="إعادة الحجم الطبيعي" class="text-[11px] font-extrabold px-1.5 min-w-[38px] text-center">100%</button>
+          <button type="button" onclick="lbAdjustZoom(0.5)" title="تكبير" class="p-1.5 rounded-full hover:bg-white/15"><i data-lucide="zoom-in" class="w-4 h-4"></i></button>
+          <span class="w-px h-4 bg-white/20 mx-0.5"></span>
+          <button type="button" id="lbDrawToggleBtn" onclick="toggleLbDrawMode()" title="الرسم والتحديد على الصورة" class="px-2.5 py-1 rounded-full text-xs font-extrabold flex items-center gap-1 bg-white/10 hover:bg-white/20 transition">
+            <i data-lucide="pencil" class="w-3.5 h-3.5"></i> رسم
+          </button>
+        </div>
         <button onclick="deleteCurrentLightboxMedia()" title="حذف هذا الملف" class="p-2 rounded-full bg-white/10 hover:bg-red-600 text-white">
           <i data-lucide="trash-2" class="w-4 h-4"></i>
         </button>
@@ -367,17 +376,18 @@
     </div>
 
     <div id="lbStage" class="flex-1 flex items-center justify-center relative overflow-hidden px-2"
-         ontouchstart="lbTouchStart(event)" ontouchend="lbTouchEnd(event)">
-      <button onclick="lbStep(-1)" class="absolute right-2 z-10 p-2.5 rounded-full bg-black/50 text-white hover:bg-black/80">
+         ontouchstart="lbTouchStart(event)" ontouchmove="lbTouchMove(event)" ontouchend="lbTouchEnd(event)">
+      <button id="lbPrevBtn" onclick="lbStep(-1)" class="absolute right-2 z-20 p-2.5 rounded-full bg-black/50 text-white hover:bg-black/80">
         <i data-lucide="chevron-right" class="w-6 h-6"></i>
       </button>
       <div id="lbContent" class="w-full h-full flex items-center justify-center"></div>
-      <button onclick="lbStep(1)" class="absolute left-2 z-10 p-2.5 rounded-full bg-black/50 text-white hover:bg-black/80">
+      <button id="lbNextBtn" onclick="lbStep(1)" class="absolute left-2 z-20 p-2.5 rounded-full bg-black/50 text-white hover:bg-black/80">
         <i data-lucide="chevron-left" class="w-6 h-6"></i>
       </button>
     </div>
 
     <div id="lbCaption" class="p-3 text-center text-xs text-zinc-300 bg-gradient-to-t from-black/85 to-transparent"></div>
+    <div id="lbDrawToolbar" class="hidden p-2.5 sm:p-3 bg-zinc-950/95 border-t border-white/10 text-white space-y-2 z-30"></div>
   </div>
 
   <!-- Custom Styled Dropdown Overlay -->

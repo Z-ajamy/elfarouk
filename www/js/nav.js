@@ -14,7 +14,10 @@ function switchRootTab(tab) {
 
 function getDefaultReturnLabel() {
   if (activeTab === 'home') return 'رجوع للرئيسية';
-  if (activeTab === 'clients' && typeof activeClientId !== 'undefined' && activeClientId) return 'رجوع لملف العميل';
+  if (activeTab === 'clients' && typeof activeClientId !== 'undefined' && activeClientId) {
+    if (typeof _clientProjectPageId !== 'undefined' && _clientProjectPageId) return 'رجوع لصفحة المشروع';
+    return 'رجوع لملف العميل';
+  }
   if (activeTab === 'products' && !byId('productPageView')?.classList.contains('hidden')) return 'رجوع للمنتج';
   if (activeTab === 'materials' && !byId('materialPageView')?.classList.contains('hidden')) return 'رجوع للخامة';
   if (activeTab === 'calculator' && !byId('pricingPageView')?.classList.contains('hidden')) return 'رجوع للتسعيرة';
@@ -36,8 +39,10 @@ function pushNavReturnContext(customLabel = '') {
     tab: activeTab,
     scrollY: window.scrollY || 0,
     activeClientId: typeof activeClientId !== 'undefined' ? activeClientId : null,
+    clientProjectPageId: typeof _clientProjectPageId !== 'undefined' ? _clientProjectPageId : null,
     activeClientProjectId: typeof _activeClientProjectId !== 'undefined' ? _activeClientProjectId : 'all',
     clientLogFilter: typeof _clientLogFilter !== 'undefined' ? _clientLogFilter : 'all',
+    clientLogProjFilter: typeof _clientLogProjFilter !== 'undefined' ? _clientLogProjFilter : 'all',
     clientLogsLimit: typeof _clientLogsLimit !== 'undefined' ? _clientLogsLimit : 40,
     currentFolderId: typeof currentFolderId !== 'undefined' ? currentFolderId : null,
     productDetailId: isProdDet && typeof _activeProductDetailId !== 'undefined' ? _activeProductDetailId : null,
@@ -69,8 +74,10 @@ function popNavReturnContext() {
   if (typeof currentMatGroupId !== 'undefined') currentMatGroupId = snap.currentMatGroupId;
   if (typeof currentPriceFolderId !== 'undefined') currentPriceFolderId = snap.currentPriceFolderId;
   if (typeof activeClientId !== 'undefined') activeClientId = snap.tab === 'clients' ? snap.activeClientId : null;
+  if (typeof _clientProjectPageId !== 'undefined' && snap.tab === 'clients') _clientProjectPageId = snap.clientProjectPageId || null;
   if (typeof _activeClientProjectId !== 'undefined' && snap.tab === 'clients') _activeClientProjectId = snap.activeClientProjectId || 'all';
   if (typeof _clientLogFilter !== 'undefined' && snap.tab === 'clients') _clientLogFilter = snap.clientLogFilter || 'all';
+  if (typeof _clientLogProjFilter !== 'undefined' && snap.tab === 'clients') _clientLogProjFilter = snap.clientLogProjFilter || 'all';
   if (typeof _clientLogsLimit !== 'undefined' && snap.tab === 'clients') _clientLogsLimit = snap.clientLogsLimit || 40;
   if (typeof _calViewMode !== 'undefined' && snap.tab === 'calendar') _calViewMode = snap.calViewMode || 'calendar';
   if (typeof _calSelectedDate !== 'undefined' && snap.tab === 'calendar') _calSelectedDate = snap.calSelectedDate || '';
@@ -171,10 +178,15 @@ function handleBackNavigation() {
     }
   }
 
-  // 6. Clients tab: Client detail -> Return Stack -> List
+  // 6. Clients tab: Project page -> Return Stack -> Client overview -> List
   if (activeTab === 'clients' && activeClientId) {
     if (typeof stopActiveVoiceRecorderIfAny === 'function') stopActiveVoiceRecorderIfAny(true);
     if (popNavReturnContext()) return true;
+    if (typeof _clientProjectPageId !== 'undefined' && _clientProjectPageId) {
+      _clientProjectPageId = null;
+      if (typeof renderClientDetail === 'function') renderClientDetail(activeClientId);
+      return true;
+    }
     activeClientId = null;
     renderClients();
     return true;

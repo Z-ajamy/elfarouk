@@ -9,6 +9,8 @@ let _calMonth = new Date().getMonth(); // 0-11
 let _calSelectedDate = '';
 let _calFilter = 'upcoming';
 let _calLimit = 40;
+let _calViewMode = 'calendar'; // 'calendar' | 'route'
+let _routeSmartOrder = false;
 
 let _remModalState = null;
 let _remCheckInterval = null;
@@ -625,6 +627,293 @@ function loadMoreCalendarReminders() {
   renderCalendarTab();
 }
 
+function setCalendarViewMode(mode) {
+  _calViewMode = mode === 'route' ? 'route' : 'calendar';
+  if (!_calSelectedDate) _calSelectedDate = localDateStr();
+  renderCalendarTab();
+}
+
+function openDailyRouteTab(dateStr = '') {
+  _calViewMode = 'route';
+  const target = dateStr || localDateStr();
+  _calSelectedDate = target;
+  const parts = target.split('-');
+  if (parts.length === 3) {
+    _calYear = parseInt(parts[0], 10) || _calYear;
+    _calMonth = (parseInt(parts[1], 10) || 1) - 1;
+  }
+  openTab('calendar');
+}
+
+function stepRouteDate(deltaDays) {
+  const cur = _calSelectedDate || localDateStr();
+  const parts = cur.split('-').map(Number);
+  const dt = (parts.length === 3) ? new Date(parts[0], parts[1] - 1, parts[2]) : new Date();
+  dt.setDate(dt.getDate() + deltaDays);
+  _calSelectedDate = localDateStr(dt);
+  _calYear = dt.getFullYear();
+  _calMonth = dt.getMonth();
+  renderCalendarTab();
+}
+
+function jumpRouteToday() {
+  const now = new Date();
+  _calSelectedDate = localDateStr(now);
+  _calYear = now.getFullYear();
+  _calMonth = now.getMonth();
+  renderCalendarTab();
+}
+
+function toggleRouteSmartOrder() {
+  _routeSmartOrder = !_routeSmartOrder;
+  renderCalendarTab();
+}
+
+function openCalendarClientWhatsApp(cid) {
+  const c = (appData && appData.clients) ? appData.clients.find(x => x.id === cid) : null;
+  if (!c) return;
+  openWhatsAppBusiness(c.phone || '', '', null);
+}
+
+function getStopCoordsForRoute(client) {
+  if (!client) return null;
+  const direct = typeof parseCoordsFromLocationUrl === 'function' ? parseCoordsFromLocationUrl(client.mapsUrl || '') : null;
+  if (direct) return { lat: direct.lat, lng: direct.lng, exact: true };
+  if (client.area && typeof findEgyptZone === 'function') {
+    const z = findEgyptZone(client.area);
+    if (z) return { lat: z.lat, lng: z.lng, exact: false };
+  }
+  return null;
+}
+
+function orderDailyRouteStops(stops, smartOrder = false) {
+  const chrono = [...stops].sort((a, b) => (a.reminder.atMs || 0) - (b.reminder.atMs || 0));
+  if (!smartOrder || chrono.length < 3) return chrono;
+
+  const withCoords = [];
+  const withoutCoords = [];
+  for (const item of chrono) {
+    const coords = getStopCoordsForRoute(item.client);
+    if (coords) withCoords.push({ item, coords });
+    else withoutCoords.push(item);
+  }
+  if (withCoords.length < 3 || typeof haversineKm !== 'function') return chrono;
+
+  const ordered = [withCoords.shift()];
+  while (withCoords.length) {
+    const last = ordered[ordered.length - 1];
+    let bestIdx = 0;
+    let bestDist = Infinity;
+    for (let i = 0; i < withCoords.length; i++) {
+      const d = haversineKm(last.coords.lat, last.coords.lng, withCoords[i].coords.lat, withCoords[i].coords.lng);
+      if (d < bestDist) {
+        bestDist = d;
+        bestIdx = i;
+      }
+    }
+    ordered.push(withCoords.splice(bestIdx, 1)[0]);
+  }
+  return [...ordered.map(x => x.item), ...withoutCoords];
+}
+
+async function openMultiStopDailyRouteMaps(dateStr) {
+  const target = dateStr || localDateStr();
+  const all = getAllReminders();
+  const dayActive = all.filter(x => x.reminder.date === target && !x.reminder.done);
+  const pool = dayActive.length ? dayActive : all.filter(x => x.reminder.date === target);
+  const stops = orderDailyRouteStops(pool, _routeSmartOrder);
+
+  const waypoints = [];
+  const validStops = [];
+  for (const s of stops) {
+    const direct = typeof parseCoordsFromLocationUrl === 'function' ? parseCoordsFromLocationUrl(s.client.mapsUrl || '') : null;
+    let wp = '';
+    if (direct) wp = `${direct.lat},${direct.lng}`;
+    else if (s.client.area) wp = `${s.client.area}, مصر`;
+    if (wp && waypoints[waypoints.length - 1] !== wp) {
+      waypoints.push(wp);
+      validStops.push(s);
+    }
+  }
+
+  if (!waypoints.length) {
+    return showToast('أضف رابط لوكيشن أو منطقة لعملاء هذا اليوم أولاً');
+  }
+  if (waypoints.length === 1) {
+    return openLocationTarget(validStops[0].client, 'maps');
+  }
+
+  const dest = waypoints[waypoints.length - 1];
+  const mid = waypoints.slice(0, -1);
+  let url = `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(dest)}&travelmode=driving`;
+  if (mid.length) url += `&waypoints=${encodeURIComponent(mid.join('|'))}`;
+
+  const native = getNativePlugin();
+  if (native && native.openLocationUrl) {
+    try {
+      await native.openLocationUrl({
+        url,
+        packageName: 'com.google.android.apps.maps',
+        chooserTitle: 'فتح خط السير في خرائط جوجل'
+      });
+      return;
+    } catch (e) {}
+  }
+  window.open(url, '_blank');
+}
+
+function renderDailyVisitRouteView(sec, permBanner, all) {
+  const targetDate = _calSelectedDate || localDateStr();
+  const today = localDateStr();
+  const now = Date.now();
+  const dayStops = all.filter(x => x.reminder.date === targetDate);
+  const activeRaw = dayStops.filter(x => !x.reminder.done);
+  const doneRaw = dayStops.filter(x => !!x.reminder.done).sort((a, b) => (a.reminder.atMs || 0) - (b.reminder.atMs || 0));
+  const orderedActive = orderDailyRouteStops(activeRaw, _routeSmartOrder);
+
+  const stopCardsHtml = orderedActive.length ? orderedActive.map(({ client, log, reminder }, idx) => {
+    const phoneNorm = normalizeEgyptPhone(client.phone || '');
+    const isOverdue = reminder.atMs <= now;
+    const hasLink = !!safeExternalUrl(client.mapsUrl);
+    const curCoords = getStopCoordsForRoute(client);
+    const prevCoords = idx > 0 ? getStopCoordsForRoute(orderedActive[idx - 1].client) : null;
+    let distBadge = '';
+    if (curCoords && prevCoords && typeof haversineKm === 'function') {
+      const km = haversineKm(prevCoords.lat, prevCoords.lng, curCoords.lat, curCoords.lng);
+      distBadge = `<span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-900">≈ ${km < 1 ? Math.round(km * 1000) + ' م' : km.toFixed(1) + ' كم'} عن السابقة</span>`;
+    }
+
+    return `
+      <div class="bg-white dark:bg-zinc-900 rounded-2xl p-3.5 border ${isOverdue ? 'border-red-400 ring-1 ring-red-400/25' : 'border-zinc-200 dark:border-zinc-800'} shadow-sm space-y-2.5">
+        <div class="flex items-start justify-between gap-2">
+          <div class="flex items-start gap-2.5 min-w-0 flex-1">
+            <div class="w-7 h-7 rounded-xl bg-red-600 text-white font-extrabold text-xs flex items-center justify-center shrink-0 mt-0.5 shadow-sm">
+              ${idx + 1}
+            </div>
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <span class="text-xs font-extrabold text-red-600 dark:text-red-400">⏰ ${escHtml(formatTime12hAr(reminder.time))}</span>
+                ${distBadge}
+                ${hasLink
+                  ? `<span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900">📍 رابط محفوظ</span>`
+                  : `<button type="button" onclick="openClientLocationModal('${escAttr(client.id)}')" class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-900 hover:border-amber-500">+ أضف لوكيشن</button>`}
+              </div>
+              <div class="text-sm font-extrabold font-display text-zinc-900 dark:text-white mt-0.5 truncate">${escHtml(client.name)}</div>
+              <div class="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">${escHtml(client.area || 'منطقة غير محددة')} • ${escHtml(client.phone || 'بدون رقم')}</div>
+              ${reminder.desc ? `<div class="text-xs font-bold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 px-2.5 py-1 rounded-lg mt-1 inline-block">${escHtml(reminder.desc)}</div>` : ''}
+            </div>
+          </div>
+          <button type="button" onclick="toggleReminderDone('${escAttr(client.id)}', '${escAttr(log.id)}', '${escAttr(reminder.id)}')"
+            title="إنهاء الزيارة" class="p-1.5 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-zinc-400 hover:text-emerald-600 shrink-0">
+            <i data-lucide="circle" class="w-5 h-5"></i>
+          </button>
+        </div>
+
+        ${log.text ? `<div class="text-[11px] text-zinc-600 dark:text-zinc-300 bg-zinc-50 dark:bg-zinc-800/70 px-2.5 py-1.5 rounded-xl line-clamp-2 whitespace-pre-wrap">${escHtml(log.text)}</div>` : ''}
+
+        <div class="grid grid-cols-3 gap-1.5">
+          <button type="button" onclick="openLocationTargetByClientId('${escAttr(client.id)}', 'maps')" class="py-1.5 px-2 rounded-xl bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-900 text-blue-700 dark:text-blue-300 text-[11px] font-bold flex items-center justify-center gap-1">
+            <i data-lucide="map" class="w-3.5 h-3.5"></i> خرائط جوجل
+          </button>
+          <button type="button" onclick="openLocationTargetByClientId('${escAttr(client.id)}', 'uber')" class="py-1.5 px-2 rounded-xl bg-zinc-900 dark:bg-zinc-800 text-white text-[11px] font-bold flex items-center justify-center gap-1">
+            <i data-lucide="car" class="w-3.5 h-3.5"></i> أوبر
+          </button>
+          <button type="button" onclick="openLocationTargetByClientId('${escAttr(client.id)}', 'chooser')" class="py-1.5 px-2 rounded-xl bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-zinc-800 dark:text-zinc-200 text-[11px] font-bold flex items-center justify-center gap-1">
+            <i data-lucide="navigation" class="w-3.5 h-3.5 text-red-600"></i> تطبيق آخر
+          </button>
+        </div>
+
+        <div class="flex items-center justify-between gap-2 pt-0.5 flex-wrap">
+          <div class="flex items-center gap-1.5">
+            ${phoneNorm.tel ? `<a href="tel:${escAttr(phoneNorm.tel)}" class="px-2.5 py-1 rounded-lg bg-zinc-900 dark:bg-zinc-800 text-white text-[11px] font-bold flex items-center gap-1"><i data-lucide="phone" class="w-3 h-3"></i> اتصال</a>` : ''}
+            ${phoneNorm.wa ? `<button type="button" onclick="openCalendarClientWhatsApp('${escAttr(client.id)}')" class="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold flex items-center gap-1"><i data-lucide="message-circle" class="w-3 h-3"></i> واتساب بيزنس</button>` : ''}
+            <button type="button" onclick="openClientLocationModal('${escAttr(client.id)}')" class="px-2.5 py-1 rounded-lg bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 text-[11px] font-bold">تعديل اللوكيشن</button>
+          </div>
+          <button type="button" onclick="openClientNoteFromReminder('${escAttr(client.id)}', '${escAttr(log.id)}')" class="text-[11px] font-extrabold text-red-600 dark:text-red-400 hover:underline flex items-center gap-1">
+            <span>ملف العميل</span><i data-lucide="chevron-left" class="w-3.5 h-3.5"></i>
+          </button>
+        </div>
+      </div>`;
+  }).join('') : `
+    <div class="text-center py-9 bg-white dark:bg-zinc-900 rounded-2xl border border-dashed border-zinc-300 dark:border-zinc-700 space-y-2.5">
+      <div class="text-3xl">🗺️</div>
+      <div class="text-xs font-bold text-zinc-500">لا توجد زيارات مجدولة ليوم ${escHtml(formatDateFriendlyAr(targetDate))}</div>
+      <button type="button" onclick="openReminderModal({ mode: 'calendar', defaultDate: '${escAttr(targetDate)}' })"
+        class="bg-red-600 text-white px-4 py-2 rounded-xl text-xs font-bold">+ جدولة زيارة لعميل في هذا اليوم</button>
+    </div>`;
+
+  const doneHtml = doneRaw.length ? `
+    <details class="bg-white dark:bg-zinc-900 rounded-2xl border border-zinc-200 dark:border-zinc-800 shadow-sm overflow-hidden">
+      <summary class="px-4 py-3 text-xs font-extrabold cursor-pointer select-none flex items-center justify-between text-emerald-700 dark:text-emerald-400">
+        <span>زيارات مكتملة (${doneRaw.length}) ✓</span>
+        <i data-lucide="chevron-down" class="w-4 h-4"></i>
+      </summary>
+      <div class="px-3 pb-3 space-y-2 border-t border-zinc-100 dark:border-zinc-800 pt-2">
+        ${doneRaw.map(({ client, log, reminder }) => `
+          <div class="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-zinc-50 dark:bg-zinc-800/60 text-xs opacity-80">
+            <div class="flex items-center gap-2 min-w-0">
+              <button type="button" onclick="toggleReminderDone('${escAttr(client.id)}', '${escAttr(log.id)}', '${escAttr(reminder.id)}')" class="text-emerald-600 shrink-0"><i data-lucide="check-circle" class="w-4 h-4"></i></button>
+              <div class="min-w-0">
+                <div class="font-bold truncate">${escHtml(client.name)} • ${escHtml(formatTime12hAr(reminder.time))}</div>
+                ${reminder.desc ? `<div class="text-[10px] text-zinc-500 truncate">${escHtml(reminder.desc)}</div>` : ''}
+              </div>
+            </div>
+            <button type="button" onclick="openClientNoteFromReminder('${escAttr(client.id)}', '${escAttr(log.id)}')" class="text-[11px] font-bold text-red-600 shrink-0">فتح</button>
+          </div>`).join('')}
+      </div>
+    </details>` : '';
+
+  sec.innerHTML = `
+    <div class="flex items-center justify-between gap-2">
+      <button type="button" onclick="openTab('clients')" class="text-xs font-bold text-zinc-600 dark:text-zinc-300 hover:text-red-600 flex items-center gap-1 bg-white dark:bg-zinc-900 px-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800">
+        <i data-lucide="arrow-right" class="w-4 h-4"></i> العملاء
+      </button>
+      <h2 class="text-sm font-extrabold font-display flex items-center gap-1.5">
+        <i data-lucide="navigation" class="w-4 h-4 text-blue-600"></i>
+        خط سير الزيارات
+      </h2>
+      <button type="button" onclick="openReminderModal({ mode: 'calendar', defaultDate: '${escAttr(targetDate)}' })"
+        class="bg-red-600 hover:bg-red-700 text-white px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1 shadow-sm">
+        <i data-lucide="plus" class="w-4 h-4"></i> زيارة
+      </button>
+    </div>
+
+    <div class="grid grid-cols-2 gap-1.5 bg-zinc-200/70 dark:bg-zinc-800/80 p-1 rounded-2xl text-xs font-extrabold">
+      <button type="button" onclick="setCalendarViewMode('calendar')" class="py-2 rounded-xl text-zinc-700 dark:text-zinc-300">📅 التقويم والمنبهات</button>
+      <button type="button" onclick="setCalendarViewMode('route')" class="py-2 rounded-xl bg-white dark:bg-zinc-900 text-blue-600 dark:text-blue-400 shadow-sm">🚗 خط سير اليوم</button>
+    </div>
+
+    ${permBanner}
+
+    <div class="bg-white dark:bg-zinc-900 rounded-2xl p-3 border border-zinc-200 dark:border-zinc-800 shadow-sm space-y-2.5">
+      <div class="flex items-center justify-between gap-2">
+        <button type="button" onclick="stepRouteDate(-1)" class="p-1.5 rounded-xl bg-zinc-100 dark:bg-zinc-800 hover:text-red-600"><i data-lucide="chevron-right" class="w-4 h-4"></i></button>
+        <div class="text-center">
+          <div class="text-xs font-extrabold font-display">${escHtml(formatDateFriendlyAr(targetDate))}</div>
+          <div class="text-[10px] text-zinc-500">${targetDate === today ? 'خط سير اليوم' : escHtml(targetDate)} • ${orderedActive.length} محطة متبقية</div>
+        </div>
+        <button type="button" onclick="stepRouteDate(1)" class="p-1.5 rounded-xl bg-zinc-100 dark:bg-zinc-800 hover:text-red-600"><i data-lucide="chevron-left" class="w-4 h-4"></i></button>
+      </div>
+      <div class="flex flex-wrap items-center gap-1.5">
+        ${targetDate !== today ? `<button type="button" onclick="jumpRouteToday()" class="px-2.5 py-1.5 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-[11px] font-bold">العودة لليوم</button>` : ''}
+        <button type="button" onclick="toggleRouteSmartOrder()" class="px-2.5 py-1.5 rounded-xl border text-[11px] font-bold ${_routeSmartOrder ? 'bg-blue-600 text-white border-blue-600' : 'bg-zinc-50 dark:bg-zinc-800 border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200'}">
+          ${_routeSmartOrder ? '✓ مرتب حسب الأقرب جغرافياً' : 'ترتيب حسب الأقرب جغرافياً'}
+        </button>
+        ${orderedActive.length >= 1 ? `
+          <button type="button" onclick="openMultiStopDailyRouteMaps('${escAttr(targetDate)}')" class="flex-1 py-1.5 px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-extrabold flex items-center justify-center gap-1 shadow-sm">
+            <i data-lucide="map-pinned" class="w-3.5 h-3.5"></i> فتح المسار كله في Maps
+          </button>` : ''}
+      </div>
+    </div>
+
+    <div class="space-y-2.5">
+      ${stopCardsHtml}
+      ${doneHtml}
+    </div>`;
+
+  renderLucide(sec);
+}
+
 async function refreshNativeReminderPermStatus() {
   const native = getNativePlugin();
   if (!native || !native.getReminderPermissionStatus) return null;
@@ -779,6 +1068,10 @@ function renderCalendarTabBody(sec, permSt) {
       </button>
     </div>` : '';
 
+  if (_calViewMode === 'route') {
+    return renderDailyVisitRouteView(sec, permBanner, all);
+  }
+
   const filterBtn = (key, label, count) => {
     const act = _calFilter === key;
     return `<button type="button" onclick="setCalendarFilter('${key}')" class="px-3 py-1.5 rounded-full text-xs font-bold shrink-0 border transition ${act ? 'bg-red-600 text-white border-transparent' : 'bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 border-zinc-200 dark:border-zinc-800'}">${label} (${count})</button>`;
@@ -818,9 +1111,10 @@ function renderCalendarTabBody(sec, permSt) {
         ${log.text ? `<div class="text-xs text-zinc-600 dark:text-zinc-300 bg-zinc-50 dark:bg-zinc-800/70 px-3 py-2 rounded-xl line-clamp-2 whitespace-pre-wrap">${escHtml(log.text)}</div>` : ''}
 
         <div class="flex items-center justify-between gap-2 pt-1 flex-wrap">
-          <div class="flex items-center gap-1.5">
+          <div class="flex items-center gap-1.5 flex-wrap">
             ${phoneNorm.tel ? `<a href="tel:${escAttr(phoneNorm.tel)}" class="px-2.5 py-1 rounded-lg bg-zinc-900 dark:bg-zinc-800 text-white text-[11px] font-bold flex items-center gap-1"><i data-lucide="phone" class="w-3 h-3"></i> اتصال</a>` : ''}
-            ${phoneNorm.wa ? `<a href="https://wa.me/${escAttr(phoneNorm.wa)}" target="_blank" class="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold flex items-center gap-1"><i data-lucide="message-circle" class="w-3 h-3"></i> واتساب</a>` : ''}
+            ${phoneNorm.wa ? `<button type="button" onclick="openCalendarClientWhatsApp('${escAttr(client.id)}')" class="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold flex items-center gap-1"><i data-lucide="message-circle" class="w-3 h-3"></i> واتساب بيزنس</button>` : ''}
+            ${(client.mapsUrl || client.area) ? `<button type="button" onclick="openLocationTargetByClientId('${escAttr(client.id)}', 'chooser')" class="px-2.5 py-1 rounded-lg bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-900 text-blue-700 dark:text-blue-300 text-[11px] font-bold flex items-center gap-1"><i data-lucide="map-pin" class="w-3 h-3"></i> الموقع</button>` : ''}
           </div>
           <button type="button" onclick="openClientNoteFromReminder('${escAttr(client.id)}', '${escAttr(log.id)}')"
             class="text-[11px] font-extrabold text-red-600 dark:text-red-400 hover:underline flex items-center gap-1">
@@ -850,6 +1144,11 @@ function renderCalendarTabBody(sec, permSt) {
         class="bg-red-600 hover:bg-red-700 text-white px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1 shadow-sm">
         <i data-lucide="plus" class="w-4 h-4"></i> موعد
       </button>
+    </div>
+
+    <div class="grid grid-cols-2 gap-1.5 bg-zinc-200/70 dark:bg-zinc-800/80 p-1 rounded-2xl text-xs font-extrabold">
+      <button type="button" onclick="setCalendarViewMode('calendar')" class="py-2 rounded-xl bg-white dark:bg-zinc-900 text-red-600 dark:text-red-400 shadow-sm">📅 التقويم والمنبهات</button>
+      <button type="button" onclick="setCalendarViewMode('route')" class="py-2 rounded-xl text-zinc-700 dark:text-zinc-300 flex items-center justify-center gap-1">🚗 خط سير اليوم (${todayCount})</button>
     </div>
 
     ${permBanner}
@@ -1064,7 +1363,11 @@ function showInAppAlarmModal(dueItems) {
             ⏰ ${escHtml(formatTime12hAr(reminder.time))} • ${escHtml(formatDateFriendlyAr(reminder.date))}
           </div>
         </div>
-        ${client.phone ? `<a href="tel:${escAttr(normalizeEgyptPhone(client.phone).tel)}" class="px-2.5 py-1 rounded-xl bg-zinc-900 text-white text-[11px] font-bold shrink-0">اتصال</a>` : ''}
+        <div class="flex items-center gap-1 shrink-0">
+          ${client.phone ? `<a href="tel:${escAttr(normalizeEgyptPhone(client.phone).tel)}" onclick="stopAlarmRingSound()" class="px-2 py-1 rounded-xl bg-zinc-900 text-white text-[11px] font-bold">اتصال</a>` : ''}
+          ${normalizeEgyptPhone(client.phone || '').wa ? `<button type="button" onclick="stopAlarmRingSound(); openCalendarClientWhatsApp('${escAttr(client.id)}')" class="px-2 py-1 rounded-xl bg-emerald-600 text-white text-[11px] font-bold">واتساب</button>` : ''}
+          ${(client.mapsUrl || client.area) ? `<button type="button" onclick="stopAlarmRingSound(); openLocationTargetByClientId('${escAttr(client.id)}', 'chooser')" class="px-2 py-1 rounded-xl bg-blue-600 text-white text-[11px] font-bold">الموقع</button>` : ''}
+        </div>
       </div>
       ${reminder.desc ? `<div class="bg-amber-50 dark:bg-amber-950/50 text-amber-900 dark:text-amber-200 font-bold px-2.5 py-1.5 rounded-xl">${escHtml(reminder.desc)}</div>` : ''}
       ${log.text ? `<div class="text-zinc-600 dark:text-zinc-300 text-[11px] leading-relaxed whitespace-pre-wrap">${escHtml(log.text)}</div>` : ''}

@@ -197,7 +197,18 @@ function openPortfolioDetail(wid) {
         <h2 class="text-base font-extrabold font-display leading-snug">${escHtml(w.title)}</h2>
         <div class="text-xs font-bold text-red-600 dark:text-red-400">${escHtml(w.area)}${w.address ? ` — ${escHtml(w.address)}` : ''}</div>
         <div class="text-[11px] text-zinc-500 dark:text-zinc-400">العميل/المكان: <strong>${escHtml(w.client || '—')}</strong> • ${escHtml(w.date || '')}</div>
-        ${mapsHref ? `<a href="${escAttr(mapsHref)}" target="_blank" class="inline-flex items-center gap-1 text-[11px] font-bold text-blue-600 dark:text-blue-400 underline"><i data-lucide="external-link" class="w-3 h-3"></i> فتح الموقع على الخريطة</a>` : ''}
+        ${(mapsHref || w.area) ? `
+          <div class="flex flex-wrap items-center gap-1.5 pt-0.5">
+            <button type="button" onclick="openPortfolioLocation('${escAttr(w.id)}', 'maps')" class="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-900 text-[10px] font-bold text-blue-700 dark:text-blue-300">
+              <i data-lucide="map" class="w-3 h-3"></i> خرائط جوجل
+            </button>
+            <button type="button" onclick="openPortfolioLocation('${escAttr(w.id)}', 'uber')" class="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-zinc-900 dark:bg-zinc-800 text-[10px] font-bold text-white">
+              <i data-lucide="car" class="w-3 h-3"></i> أوبر
+            </button>
+            <button type="button" onclick="openPortfolioLocation('${escAttr(w.id)}', 'chooser')" class="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-[10px] font-bold text-zinc-700 dark:text-zinc-300">
+              <i data-lucide="navigation" class="w-3 h-3 text-red-600"></i> تطبيق آخر
+            </button>
+          </div>` : ''}
       </div>
       <button onclick="openEditProjectModal('${escAttr(w.id)}')" title="تعديل المشروع" class="p-2 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 hover:bg-red-50 hover:text-red-600 shrink-0">
         <i data-lucide="settings" class="w-4 h-4"></i>
@@ -253,6 +264,16 @@ async function sharePortfolioToClient(wid, mediaIdx = 0) {
   const sorted = getSortedMedia(w);
   const mediaItem = sorted[mediaIdx] || null;
   await shareTextAndMedia(w.title, text, mediaItem);
+}
+
+function openPortfolioLocation(wid, mode = 'maps') {
+  const w = appData.portfolio.find(x => x.id === wid);
+  if (!w) return;
+  openLocationTarget({
+    name: w.client || w.title,
+    area: w.address ? `${w.address} ${w.area || ''}`.trim() : (w.area || ''),
+    mapsUrl: w.mapsUrl || ''
+  }, mode);
 }
 
 function buildPortfolioLinkSelects(selProd, selClient, selPrice, prefix) {

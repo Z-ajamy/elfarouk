@@ -1845,4 +1845,169 @@ public class ElfaroukNativePlugin extends Plugin {
         ret.put("ok", true);
         call.resolve(ret);
     }
+
+    private boolean isPackageInstalled(String packageName) {
+        if (packageName == null || packageName.isEmpty()) return false;
+        try {
+            getContext().getPackageManager().getPackageInfo(packageName, 0);
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private String sanitizePhoneDigits(String raw) {
+        if (raw == null) return "";
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < raw.length(); i++) {
+            char ch = raw.charAt(i);
+            if (ch >= '0' && ch <= '9') sb.append(ch);
+        }
+        return sb.toString();
+    }
+
+    @PluginMethod
+    public void openWhatsAppBusiness(PluginCall call) {
+        final String phoneDigits = sanitizePhoneDigits(call.getString("phone", ""));
+        final String text = call.getString("text", "");
+        final String relPath = normalizeRelPath(call.getString("relPath", ""));
+        final String mimeType = call.getString("mimeType", "");
+        final String w4bPkg = "com.whatsapp.w4b";
+
+        ioExecutor.execute(() -> {
+            JSObject ret = new JSObject();
+            boolean hasW4b = isPackageInstalled(w4bPkg);
+            if (!hasW4b) {
+                ret.put("ok", false);
+                ret.put("notInstalled", true);
+                ret.put("packageName", w4bPkg);
+                call.resolve(ret);
+                return;
+            }
+
+            try {
+                Uri shareUri = !relPath.isEmpty() ? resolveShareableUri(relPath) : null;
+                if (shareUri != null) {
+                    Intent sendIntent = new Intent(Intent.ACTION_SEND);
+                    sendIntent.setPackage(w4bPkg);
+                    String mime = !mimeType.isEmpty() ? mimeType : LocalMediaServer.guessMimeType(relPath);
+                    sendIntent.setType(mime);
+                    sendIntent.putExtra(Intent.EXTRA_STREAM, shareUri);
+                    sendIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                    if (text != null && !text.isEmpty()) {
+                        sendIntent.putExtra(Intent.EXTRA_TEXT, text);
+                    }
+                    if (!phoneDigits.isEmpty()) {
+                        sendIntent.putExtra("jid", phoneDigits + "@s.whatsapp.net");
+                    }
+                    getContext().startActivity(sendIntent);
+                    ret.put("ok", true);
+                    ret.put("usedBusiness", true);
+                    ret.put("withMedia", true);
+                    call.resolve(ret);
+                    return;
+                }
+
+                if (!phoneDigits.isEmpty()) {
+                    StringBuilder url = new StringBuilder("https://api.whatsapp.com/send?phone=").append(phoneDigits);
+                    if (text != null && !text.isEmpty()) {
+                        url.append("&text=").append(Uri.encode(text));
+                    }
+                    Intent viewIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(url.toString()));
+                    viewIntent.setPackage(w4bPkg);
+                    viewIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    getContext().startActivity(viewIntent);
+                    ret.put("ok", true);
+                    ret.put("usedBusiness", true);
+                    ret.put("withMedia", false);
+                    call.resolve(ret);
+                    return;
+                }
+
+                Intent textIntent = new Intent(Intent.ACTION_SEND);
+                textIntent.setPackage(w4bPkg);
+                textIntent.setType("text/plain");
+                textIntent.putExtra(Intent.EXTRA_TEXT, text != null ? text : "");
+                textIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                getContext().startActivity(textIntent);
+                ret.put("ok", true);
+                ret.put("usedBusiness", true);
+                ret.put("withMedia", false);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("تعذر فتح واتساب بيزنس: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void openLocationUrl(PluginCall call) {
+        final String primaryUrl = call.getString("url", "");
+        final String fallbackUrl = call.getString("fallbackUrl", "");
+        final String geoUri = call.getString("geoUri", "");
+        final String packageName = call.getString("packageName", "");
+        final String chooserTitle = call.getString("chooserTitle", "فتح الموقع عبر");
+        final boolean preferChooser = Boolean.TRUE.equals(call.getBoolean("preferChooser", false));
+
+        if ((primaryUrl == null || primaryUrl.isEmpty())
+            && (geoUri == null || geoUri.isEmpty())
+            && (fallbackUrl == null || fallbackUrl.isEmpty())) {
+            call.reject("لا يوجد رابط موقع");
+            return;
+        }
+
+        mainHandler.post(() -> {
+            PackageManager pm = getContext().getPackageManager();
+            try {
+                if (preferChooser) {
+                    String target = (geoUri != null && !geoUri.isEmpty()) ? geoUri : primaryUrl;
+                    Intent baseIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(target));
+                    Intent chooser = Intent.createChooser(baseIntent, chooserTitle);
+                    chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    getContext().startActivity(chooser);
+                    JSObject ret = new JSObject();
+                    ret.put("ok", true);
+                    ret.put("mode", "chooser");
+                    call.resolve(ret);
+                    return;
+                }
+
+                if (packageName != null && !packageName.isEmpty() && isPackageInstalled(packageName)) {
+                    String[] candidates = new String[]{primaryUrl, geoUri, fallbackUrl};
+                    for (String cand : candidates) {
+                        if (cand == null || cand.isEmpty()) continue;
+                        Intent appIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(cand));
+                        appIntent.setPackage(packageName);
+                        appIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        if (appIntent.resolveActivity(pm) != null) {
+                            getContext().startActivity(appIntent);
+                            JSObject ret = new JSObject();
+                            ret.put("ok", true);
+                            ret.put("packageName", packageName);
+                            call.resolve(ret);
+                            return;
+                        }
+                    }
+                }
+
+                String[] generalCandidates = new String[]{primaryUrl, fallbackUrl, geoUri};
+                for (String cand : generalCandidates) {
+                    if (cand == null || cand.isEmpty()) continue;
+                    Intent viewIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(cand));
+                    viewIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    if (viewIntent.resolveActivity(pm) != null) {
+                        getContext().startActivity(viewIntent);
+                        JSObject ret = new JSObject();
+                        ret.put("ok", true);
+                        ret.put("packageName", "");
+                        call.resolve(ret);
+                        return;
+                    }
+                }
+                call.reject("لا يوجد تطبيق مناسب لفتح الموقع");
+            } catch (Exception e) {
+                call.reject("تعذر فتح الموقع: " + e.getMessage());
+            }
+        });
+    }
 }

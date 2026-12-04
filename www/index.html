@@ -162,6 +162,9 @@
             <input id="clientSearch" oninput="debouncedRenderClients()" type="text" placeholder="ابحث باسم العميل أو الهاتف أو المنطقة..."
               class="w-full pr-9 pl-3 py-2 text-sm bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl" />
           </div>
+          <button onclick="openDailyRouteTab()" title="خط سير الزيارات اليومية (Daily Route)" class="p-2.5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-200 hover:border-blue-500 shrink-0">
+            <i data-lucide="navigation" class="w-4 h-4 text-blue-600"></i>
+          </button>
           <button onclick="openTab('calendar')" title="التقويم ومنبهات العملاء" class="relative p-2.5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-200 hover:border-red-500 shrink-0">
             <i data-lucide="calendar-days" class="w-4 h-4 text-red-600"></i>
             <span id="clientsCalBadge" class="hidden absolute -top-1 -left-1 min-w-[16px] h-[16px] px-1 rounded-full bg-red-600 text-white text-[9px] font-extrabold flex items-center justify-center">0</span>

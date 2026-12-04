@@ -67,25 +67,64 @@ def patch_manifest(manifest_path: str) -> None:
         root.insert(insert_pos, uf)
         insert_pos += 1
 
-    # Add <queries> for camera/video capture & file viewers on Android 11+
-    if root.find("queries") is None:
+    # Add or enrich <queries> for camera/video capture, file viewers, WhatsApp Business, Maps, and Ride apps on Android 11+
+    queries = root.find("queries")
+    if queries is None:
         queries = ET.Element("queries")
-        for action_name in (
-            "android.media.action.IMAGE_CAPTURE",
-            "android.media.action.VIDEO_CAPTURE",
-            "android.intent.action.GET_CONTENT",
-            "android.intent.action.OPEN_DOCUMENT",
-            "android.intent.action.OPEN_DOCUMENT_TREE",
-        ):
+        root.insert(insert_pos, queries)
+
+    existing_q_packages = {
+        pkg.attrib.get(f"{{{ANDROID_NS}}}name") for pkg in queries.findall("package")
+    }
+    for pkg_name in (
+        "com.whatsapp.w4b",
+        "com.google.android.apps.maps",
+        "com.ubercab",
+    ):
+        if pkg_name not in existing_q_packages:
+            ET.SubElement(queries, "package", {f"{{{ANDROID_NS}}}name": pkg_name})
+            existing_q_packages.add(pkg_name)
+
+    def _has_query_intent(action_val: str, attr_key: str = None, attr_val: str = None) -> bool:
+        for q_int in queries.findall("intent"):
+            act = q_int.find("action")
+            if act is None or act.attrib.get(f"{{{ANDROID_NS}}}name") != action_val:
+                continue
+            if attr_key is None:
+                return True
+            data_el = q_int.find("data")
+            if data_el is not None and data_el.attrib.get(f"{{{ANDROID_NS}}}{attr_key}") == attr_val:
+                return True
+        return False
+
+    for action_name in (
+        "android.media.action.IMAGE_CAPTURE",
+        "android.media.action.VIDEO_CAPTURE",
+        "android.intent.action.GET_CONTENT",
+        "android.intent.action.OPEN_DOCUMENT",
+        "android.intent.action.OPEN_DOCUMENT_TREE",
+    ):
+        if not _has_query_intent(action_name):
             intent = ET.SubElement(queries, "intent")
             ET.SubElement(intent, "action", {f"{{{ANDROID_NS}}}name": action_name})
 
-        for mime in ("video/*", "image/*", "application/pdf", "*/*"):
+    for mime in ("video/*", "image/*", "application/pdf", "*/*"):
+        if not _has_query_intent("android.intent.action.VIEW", "mimeType", mime):
             intent = ET.SubElement(queries, "intent")
             ET.SubElement(intent, "action", {f"{{{ANDROID_NS}}}name": "android.intent.action.VIEW"})
             ET.SubElement(intent, "data", {f"{{{ANDROID_NS}}}mimeType": mime})
 
-        root.insert(insert_pos, queries)
+    for scheme in ("geo", "https", "uber"):
+        if not _has_query_intent("android.intent.action.VIEW", "scheme", scheme):
+            intent = ET.SubElement(queries, "intent")
+            ET.SubElement(intent, "action", {f"{{{ANDROID_NS}}}name": "android.intent.action.VIEW"})
+            ET.SubElement(intent, "data", {f"{{{ANDROID_NS}}}scheme": scheme})
+
+    for mime in ("text/plain", "image/*", "video/*", "*/*"):
+        if not _has_query_intent("android.intent.action.SEND", "mimeType", mime):
+            intent = ET.SubElement(queries, "intent")
+            ET.SubElement(intent, "action", {f"{{{ANDROID_NS}}}name": "android.intent.action.SEND"})
+            ET.SubElement(intent, "data", {f"{{{ANDROID_NS}}}mimeType": mime})
 
     app_el = root.find("application")
     app_el.set(f"{{{ANDROID_NS}}}requestLegacyExternalStorage", "true")

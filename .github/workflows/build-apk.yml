@@ -20,15 +20,18 @@ jobs:
       - name: Install Dependencies, Compile Static Tailwind CSS & Bundle Offline Vendors
         run: |
           if [ -f package-lock.json ]; then
-            npm ci
+            npm ci --no-audit --no-fund
           else
-            npm install --no-audit
+            npm install --no-audit --no-fund
           fi
           npm audit --audit-level=high || true
           npm run build:css
           mkdir -p www/vendor
           cp node_modules/lucide/dist/umd/lucide.min.js www/vendor/lucide.min.js
           cp node_modules/xlsx/dist/xlsx.full.min.js www/vendor/xlsx.full.min.js
+          test -s www/css/tailwind.min.css
+          test -s www/vendor/lucide.min.js
+          test -s www/vendor/xlsx.full.min.js
 
       - name: Add & Sync Android Platform
         run: |
@@ -56,7 +59,7 @@ jobs:
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug
+          ./gradlew assembleDebug --no-daemon --stacktrace
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4

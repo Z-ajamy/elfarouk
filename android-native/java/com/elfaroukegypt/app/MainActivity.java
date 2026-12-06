@@ -12,18 +12,19 @@ import com.getcapacitor.BridgeActivity;
 public class MainActivity extends BridgeActivity {
     @Override
     protected void onNewIntent(Intent intent) {
-        super.onNewIntent(intent);
-        setIntent(intent);
         applyAlarmWakeFlagsIfNeeded(intent);
-        ElfaroukNativePlugin.captureReminderTapFromIntent(intent);
+        setIntent(intent);
+        super.onNewIntent(intent);
     }
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
+        final boolean shouldWake = shouldWakeForAlarm(getIntent());
         registerPlugin(ElfaroukNativePlugin.class);
         super.onCreate(savedInstanceState);
-        applyAlarmWakeFlagsIfNeeded(getIntent());
-        ElfaroukNativePlugin.captureReminderTapFromIntent(getIntent());
+        if (shouldWake) {
+            enableLockscreenWakeFlags();
+        }
         try {
             if (getBridge() != null) {
                 WebView webView = getBridge().getWebView();
@@ -39,11 +40,20 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    private static boolean shouldWakeForAlarm(Intent intent) {
+        return intent != null && (
+            intent.getBooleanExtra("launchAlarmScreen", false)
+            || intent.getBooleanExtra("strictDailyFollowUp", false)
+        );
+    }
+
     private void applyAlarmWakeFlagsIfNeeded(Intent intent) {
-        if (intent == null) return;
-        boolean wake = intent.getBooleanExtra("launchAlarmScreen", false)
-            || intent.getBooleanExtra("strictDailyFollowUp", false);
-        if (!wake) return;
+        if (shouldWakeForAlarm(intent)) {
+            enableLockscreenWakeFlags();
+        }
+    }
+
+    private void enableLockscreenWakeFlags() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(true);
             setTurnScreenOn(true);

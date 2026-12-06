@@ -107,8 +107,8 @@ function ensureClientProjects(c) {
       pricingIds: Array.isArray(c.pricingIds) ? [...c.pricingIds] : [],
       portfolioIds: [],
       notes: '',
-      createdAt: c.updatedAt || Date.now(),
-      updatedAt: c.updatedAt || Date.now()
+      createdAt: c.updatedAt || nowTrustedMs(),
+      updatedAt: c.updatedAt || nowTrustedMs()
     }];
   } else {
     c.projects = [];
@@ -145,7 +145,7 @@ function syncClientAggregates(c) {
     c.productId = projs[0].productId || null;
     c.pricingIds = Array.from(pIds);
   }
-  c.updatedAt = Date.now();
+  c.updatedAt = nowTrustedMs();
 }
 
 function getProjectPaymentSummary(proj) {

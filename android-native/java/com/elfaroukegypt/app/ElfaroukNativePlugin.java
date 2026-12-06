@@ -1552,7 +1552,7 @@ public class ElfaroukNativePlugin extends Plugin {
         int orientation = ExifInterface.ORIENTATION_NORMAL;
         try {
             ExifInterface exif = new ExifInterface(srcFile.getAbsolutePath());
-            orientation = exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.TAG_ORIENTATION_NORMAL);
+            orientation = exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL);
         } catch (Exception ex) {
             android.util.Log.d("ElfaroukNative", "EXIF orientation check skipped", ex);
         }
@@ -2163,7 +2163,8 @@ public class ElfaroukNativePlugin extends Plugin {
 
     @PluginMethod
     public void anchorTrustedUtcTime(PluginCall call) {
-        long trustedUtc = (long) call.getDouble("trustedUtcMs", (double) System.currentTimeMillis());
+        Double rawUtc = call.getDouble("trustedUtcMs", (double) System.currentTimeMillis());
+        long trustedUtc = rawUtc != null ? rawUtc.longValue() : System.currentTimeMillis();
         String source = call.getString("source", "network_utc");
         if (trustedUtc > 1700000000000L) {
             SharedPreferences prefs = getContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);

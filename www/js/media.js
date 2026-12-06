@@ -48,7 +48,7 @@ function initMediaProgressListener() {
           showMediaProgress(pct, info.label || 'جاري المعالجة...');
         }
       });
-    } catch (e) {}
+    } catch (e) { handleAppError('mediaProgressListener', e); }
   }
 }
 
@@ -131,7 +131,7 @@ async function hydrateMediaThumb(imgEl, mediaItem) {
       imgEl.src = res.url;
       imgEl.classList.remove('opacity-0');
     }
-  } catch (e) {}
+  } catch (e) { handleAppError('hydrateMediaThumb', e); }
 }
 
 function enqueueThumbHydration(imgEl) {
@@ -147,7 +147,7 @@ function drainThumbQueue() {
     if (!imgEl || !imgEl.isConnected || !imgEl.dataset.mediaJson) continue;
     _activeThumbWorkers++;
     let parsed = null;
-    try { parsed = JSON.parse(decodeURIComponent(imgEl.dataset.mediaJson)); } catch (e) {}
+    try { parsed = JSON.parse(decodeURIComponent(imgEl.dataset.mediaJson)); } catch (e) { handleAppError('drainThumbQueue:parse', e); }
     hydrateMediaThumb(imgEl, parsed).finally(() => {
       _activeThumbWorkers = Math.max(0, _activeThumbWorkers - 1);
       drainThumbQueue();
@@ -366,44 +366,56 @@ function openMediaCaptureModal(sourceType, targetId, onlyKind = 'all') {
 }
 
 async function handleMediaPickOrCapture(sourceType, targetId, action, kind = 'all') {
+  const capturedSource = sourceType;
+  const capturedTarget = targetId;
+  const opCtx = beginAsyncOp('media_capture', {
+    sourceType: capturedSource,
+    targetId: capturedTarget,
+    clientProjectId: (capturedSource === 'client' && typeof _activeClientProjectId !== 'undefined') ? _activeClientProjectId : null
+  });
+
   const native = getNativePlugin();
   initMediaProgressListener();
 
   if (native) {
-    try {
-      if (action === 'camera_photo') {
-        showMediaProgress(25, 'جاري فتح الكاميرا...');
-        const item = await native.capturePhoto();
+    return await runSingleFlight(`capture:${capturedSource}:${capturedTarget}`, async () => {
+      try {
+        if (action === 'camera_photo') {
+          showMediaProgress(25, 'جاري فتح الكاميرا...');
+          const item = await native.capturePhoto();
+          hideMediaProgress();
+          if (!item || item.cancelled) return;
+          if (!isAsyncOpValid(opCtx)) return;
+          await appendCapturedItemsToEntity(opCtx.snapshot.sourceType, opCtx.snapshot.targetId, [item], opCtx.snapshot);
+          return;
+        }
+        if (action === 'camera_video') {
+          const item = await native.recordVideo();
+          hideMediaProgress();
+          if (!item || item.cancelled) return;
+          if (!isAsyncOpValid(opCtx)) return;
+          await appendCapturedItemsToEntity(opCtx.snapshot.sourceType, opCtx.snapshot.targetId, [item], opCtx.snapshot);
+          return;
+        }
+        if (action === 'gallery') {
+          const res = await native.pickMedia({ kind, multiple: true });
+          hideMediaProgress();
+          if (!res || res.cancelled || !Array.isArray(res.items) || !res.items.length) return;
+          if (!isAsyncOpValid(opCtx)) return;
+          await appendCapturedItemsToEntity(opCtx.snapshot.sourceType, opCtx.snapshot.targetId, res.items, opCtx.snapshot);
+          return;
+        }
+      } catch (err) {
         hideMediaProgress();
-        if (!item || item.cancelled) return;
-        await appendCapturedItemsToEntity(sourceType, targetId, [item]);
+        handleAppError(`handleMediaPickOrCapture:${action}`, err, { notifyUser: true, fallbackMsg: 'تعذر تنفيذ العملية' });
         return;
       }
-      if (action === 'camera_video') {
-        const item = await native.recordVideo();
-        hideMediaProgress();
-        if (!item || item.cancelled) return;
-        await appendCapturedItemsToEntity(sourceType, targetId, [item]);
-        return;
-      }
-      if (action === 'gallery') {
-        const res = await native.pickMedia({ kind, multiple: true });
-        hideMediaProgress();
-        if (!res || res.cancelled || !Array.isArray(res.items) || !res.items.length) return;
-        await appendCapturedItemsToEntity(sourceType, targetId, res.items);
-        return;
-      }
-    } catch (err) {
-      hideMediaProgress();
-      showToast((err && err.message) ? err.message : 'تعذر تنفيذ العملية');
-      return;
-    }
+    });
   }
 
-  // Web / Desktop Browser Fallback
   const isMobileBrowser = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
   if ((action === 'camera_photo' || action === 'camera_video') && !isMobileBrowser && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-    openWebCameraModal(sourceType, targetId, action === 'camera_video' ? 'video' : 'image');
+    openWebCameraModal(capturedSource, capturedTarget, action === 'camera_video' ? 'video' : 'image');
     return;
   }
 
@@ -421,14 +433,23 @@ async function handleMediaPickOrCapture(sourceType, targetId, action, kind = 'al
   }
   input.onchange = async (ev) => {
     const files = Array.from(ev.target.files || []);
-    if (!files.length) return;
-    await processWebMediaFiles(sourceType, targetId, files);
+    if (!files.length || !isAsyncOpValid(opCtx)) return;
+    await processWebMediaFiles(opCtx.snapshot.sourceType, opCtx.snapshot.targetId, files, opCtx.snapshot);
   };
   input.click();
 }
 
-async function appendCapturedItemsToEntity(sourceType, targetId, items) {
+async function appendCapturedItemsToEntity(sourceType, targetId, items, snapshot = null) {
   if (!Array.isArray(items) || !items.length) return;
+  const effectiveSource = (snapshot && snapshot.sourceType) || sourceType;
+  const effectiveTarget = (snapshot && snapshot.targetId) || targetId;
+  const targetEntity = findMediaEntity(effectiveSource, effectiveTarget);
+  if (!targetEntity) {
+    showToast('لم يعد السجل الهدف موجوداً — تم إلغاء إرفاق الملف لحماية البيانات');
+    return;
+  }
+
+  const stamp = nextHlcStamp();
   const formatted = items.map(it => {
     if (it.streamUrl && it.filePath) cacheStreamUrl(it.filePath, it.streamUrl);
     if (it.thumbStreamUrl && it.thumbPath) cacheStreamUrl(it.thumbPath, it.thumbStreamUrl);
@@ -446,49 +467,42 @@ async function appendCapturedItemsToEntity(sourceType, targetId, items) {
       dataUrl: '',
       thumbUrl: '',
       starred: false,
-      createdAt: Date.now()
+      verified: true,
+      createdAt: stamp.hlcMs,
+      createdAtUtc: stamp.utcIso
     };
   });
 
-  if (sourceType === 'client') {
+  if (effectiveSource === 'client') {
     if (typeof stageClientDraftMedia === 'function') {
-      stageClientDraftMedia(targetId, formatted);
+      stageClientDraftMedia(effectiveTarget, formatted);
       showToast(formatted.length > 1
         ? `تم تجهيز ${formatted.length} ملفات في المسودة — اكتب ملاحظتك ثم اضغط حفظ`
         : (formatted[0].kind === 'video' ? 'تم تجهيز الفيديو في المسودة — اكتب ملاحظتك ثم اضغط حفظ' : 'تم تجهيز الصورة في المسودة — اكتب ملاحظتك ثم اضغط حفظ'));
       return;
     }
-    const noteEl = document.getElementById('logText');
-    const noteTxtBase = noteEl ? noteEl.value.trim() : '';
-    const projEl = document.getElementById('logProjectId');
-    const selectedProjId = (projEl && projEl.value)
-      ? projEl.value
-      : ((typeof _activeClientProjectId !== 'undefined' && _activeClientProjectId !== 'all') ? _activeClientProjectId : null);
-    const draftReminders = typeof consumeDraftRemindersForClient === 'function' ? consumeDraftRemindersForClient(targetId) : [];
+    const projIdForClient = (snapshot && snapshot.clientProjectId && snapshot.clientProjectId !== 'all') ? snapshot.clientProjectId : null;
     if (typeof appendClientLogEntry === 'function') {
-      appendClientLogEntry(targetId, {
+      appendClientLogEntry(effectiveTarget, {
         type: formatted[0].kind,
-        projectId: selectedProjId,
-        createdAt: Date.now(),
-        text: noteTxtBase,
+        projectId: projIdForClient,
+        createdAt: stamp.hlcMs,
+        text: '',
         media: formatted[0],
-        mediaItems: formatted,
-        reminders: draftReminders
-      }, '', true);
+        mediaItems: formatted
+      }, '', activeClientId !== effectiveTarget);
     }
-    if (noteEl) noteEl.value = '';
     saveData('clients');
-    if (typeof renderClientDetail === 'function') renderClientDetail(targetId);
+    if (typeof renderClientDetail === 'function' && activeClientId === effectiveTarget) renderClientDetail(effectiveTarget);
     showToast(formatted.length > 1 ? `تم حفظ ${formatted.length} ملفات` : (formatted[0].kind === 'video' ? 'تم حفظ الفيديو' : 'تم حفظ الصورة'));
     return;
   }
 
-  const ent = findMediaEntity(sourceType, targetId);
-  if (!ent) return;
-  ent.media = ent.media || [];
-  ent.media.push(...formatted);
-  saveData(tableForMediaSource(sourceType));
-  rerenderMediaOwner(sourceType, targetId);
+  targetEntity.media = targetEntity.media || [];
+  targetEntity.media.push(...formatted);
+  targetEntity.updatedAt = stamp.hlcMs;
+  saveData(tableForMediaSource(effectiveSource));
+  rerenderMediaOwner(effectiveSource, effectiveTarget);
   showToast(`تم حفظ ${formatted.length} ملف بنجاح`);
 }
 
@@ -571,70 +585,103 @@ function extractWebVideoThumbnail(file) {
   });
 }
 
-async function processWebMediaFiles(sourceType, targetId, files) {
+const _MAX_WEB_VIDEO_SECONDS = 180;
+const _MAX_WEB_VIDEO_BYTES = 95 * 1024 * 1024;
+const _MAX_UPLOAD_VIDEO_BYTES = 250 * 1024 * 1024;
+
+async function processWebMediaFiles(sourceType, targetId, files, snapshot = null) {
+  const effectiveSource = (snapshot && snapshot.sourceType) || sourceType;
+  const effectiveTarget = (snapshot && snapshot.targetId) || targetId;
   const results = [];
   for (let i = 0; i < files.length; i++) {
     const file = files[i];
     const pct = Math.round(((i + 0.5) / files.length) * 100);
-    showMediaProgress(pct, `جاري حفظ (${i + 1}/${files.length})...`);
+    showMediaProgress(pct, `جاري التحقق وحفظ (${i + 1}/${files.length})...`);
     const isVid = (file.type && file.type.startsWith('video')) || /\.(mp4|mov|m4v|webm|mkv|3gp|avi)$/i.test(file.name || '');
 
-    if (isVid) {
-      const key = uid('vid');
-      const ext = ((file.name || '').split('.').pop() || 'mp4').toLowerCase();
-      const saved = await saveMediaBinary(key, file, ext, 'media');
-      const meta = await extractWebVideoThumbnail(file);
-      let thumbSaved = { filePath: '', blobKey: '' };
-      if (meta.thumbBlob) {
-        thumbSaved = await saveMediaBinary(`${key}_thumb`, meta.thumbBlob, 'jpg', 'media/thumbs');
+    try {
+      if (isVid) {
+        if ((file.size || 0) > _MAX_UPLOAD_VIDEO_BYTES) {
+          throw createTypedError('STORAGE_FULL', 'Video exceeds 250MB limit', `تم تخطي الفيديو (${file.name}) لتجاوز الحد الأقصى (250 MB)`);
+        }
+        const key = uid('vid');
+        const ext = ((file.name || '').split('.').pop() || 'mp4').toLowerCase();
+        const saved = await saveMediaBinary(key, file, ext, 'media');
+        if (!saved || !saved.verified) throw createTypedError('IO_VERIFICATION_FAILED', 'Video file could not be verified');
+        const meta = await extractWebVideoThumbnail(file);
+        let thumbSaved = { filePath: '', blobKey: '' };
+        if (meta.thumbBlob) {
+          try {
+            thumbSaved = await saveMediaBinary(`${key}_thumb`, meta.thumbBlob, 'jpg', 'media/thumbs');
+          } catch (te) {
+            handleAppError('processWebMediaFiles:videoThumb', te);
+          }
+        }
+        results.push({
+          kind: 'video',
+          name: file.name || `${key}.${ext}`,
+          filePath: saved.filePath,
+          thumbPath: thumbSaved.filePath || '',
+          blobKey: saved.blobKey,
+          thumbBlobKey: thumbSaved.blobKey || '',
+          size: saved.size || file.size || 0,
+          durationMs: meta.durationMs || 0,
+          mimeType: file.type || 'video/mp4'
+        });
+      } else {
+        const key = uid('img');
+        const fullBlob = await compressImageBlob(file, 1600, 0.84);
+        const thumbBlob = await compressImageBlob(file, 360, 0.72);
+        const saved = await saveMediaBinary(key, fullBlob, 'jpg', 'media');
+        if (!saved || !saved.verified) throw createTypedError('IO_VERIFICATION_FAILED', 'Image file could not be verified');
+        let thumbSaved = { filePath: '', blobKey: '' };
+        try {
+          thumbSaved = await saveMediaBinary(`${key}_thumb`, thumbBlob, 'jpg', 'media/thumbs');
+        } catch (te) {
+          handleAppError('processWebMediaFiles:imgThumb', te);
+        }
+        results.push({
+          kind: 'image',
+          name: file.name || `${key}.jpg`,
+          filePath: saved.filePath,
+          thumbPath: thumbSaved.filePath || '',
+          blobKey: saved.blobKey,
+          thumbBlobKey: thumbSaved.blobKey || '',
+          size: saved.size || fullBlob.size || 0,
+          mimeType: 'image/jpeg'
+        });
       }
-      results.push({
-        kind: 'video',
-        name: file.name || `${key}.${ext}`,
-        filePath: saved.filePath,
-        thumbPath: thumbSaved.filePath,
-        blobKey: saved.blobKey,
-        thumbBlobKey: thumbSaved.blobKey,
-        size: file.size || 0,
-        durationMs: meta.durationMs || 0,
-        mimeType: file.type || 'video/mp4'
-      });
-    } else {
-      const key = uid('img');
-      const fullBlob = await compressImageBlob(file, 1600, 0.84);
-      const thumbBlob = await compressImageBlob(file, 360, 0.72);
-      const saved = await saveMediaBinary(key, fullBlob, 'jpg', 'media');
-      const thumbSaved = await saveMediaBinary(`${key}_thumb`, thumbBlob, 'jpg', 'media/thumbs');
-      results.push({
-        kind: 'image',
-        name: file.name || `${key}.jpg`,
-        filePath: saved.filePath,
-        thumbPath: thumbSaved.filePath,
-        blobKey: saved.blobKey,
-        thumbBlobKey: thumbSaved.blobKey,
-        size: fullBlob.size || 0,
-        mimeType: 'image/jpeg'
-      });
+    } catch (fileErr) {
+      handleAppError(`processWebMediaFiles:${file.name || i}`, fileErr, { notifyUser: true });
     }
   }
   hideMediaProgress();
-  await appendCapturedItemsToEntity(sourceType, targetId, results);
+  if (results.length) {
+    await appendCapturedItemsToEntity(effectiveSource, effectiveTarget, results, snapshot);
+  }
 }
 
-/* ==================== DESKTOP / WEB IN-APP WEBCAM PHOTO & VIDEO RECORDER ==================== */
+/* ==================== CHUNKED LOW-RAM WEBCAM PHOTO & STREAMING VIDEO RECORDER ==================== */
 let _webCamStream = null;
 let _webCamRecorder = null;
-let _webCamChunks = [];
+let _webCamUploadId = '';
+let _webCamChunkSeq = 0;
+let _webCamTotalBytes = 0;
+let _webCamChunkChain = Promise.resolve();
+let _webCamDiscard = false;
 let _webCamTimer = null;
 let _webCamSec = 0;
 
-function stopWebCameraStream() {
+function stopWebCameraStream(discardActive = false) {
   clearInterval(_webCamTimer);
+  if (discardActive) _webCamDiscard = true;
   if (_webCamRecorder && _webCamRecorder.state === 'recording') {
-    try { _webCamRecorder.stop(); } catch (e) {}
+    try { _webCamRecorder.stop(); } catch (e) { handleAppError('stopWebCamRecorder', e); }
   }
   if (_webCamStream) {
-    _webCamStream.getTracks().forEach(t => t.stop());
+    _webCamStream.getTracks().forEach(t => {
+      try { t.stop(); } catch (e) { handleAppError('stopWebCamTrack', e); }
+    });
     _webCamStream = null;
   }
 }
@@ -642,22 +689,26 @@ function stopWebCameraStream() {
 async function openWebCameraModal(sourceType, targetId, mode = 'video') {
   try {
     _webCamStream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: 'environment' },
+      video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } },
       audio: mode === 'video'
     });
   } catch (e) {
-    showToast('تعذر الوصول للكاميرا — جرب اختيار ملف من الجهاز');
+    handleAppError('openWebCameraModal', e, { notifyUser: true, fallbackMsg: 'تعذر الوصول للكاميرا — جرب اختيار ملف من الجهاز' });
     return;
   }
 
-  openModal(mode === 'video' ? 'تصوير فيديو بالكاميرا' : 'التقاط صورة بالكاميرا', `
+  openModal(mode === 'video' ? 'تصوير فيديو بالكاميرا (بث مباشر منخفض الذاكرة)' : 'التقاط صورة بالكاميرا', `
     <div class="space-y-3 text-xs">
       <div class="relative rounded-2xl overflow-hidden bg-black aspect-video border border-zinc-700">
         <video id="webCamPreview" autoplay muted playsinline class="w-full h-full object-cover"></video>
         <div id="webCamRecBadge" class="hidden absolute top-2.5 right-2.5 px-2.5 py-1 rounded-full bg-red-600 text-white font-bold text-[11px] flex items-center gap-1.5">
           <span class="w-2 h-2 rounded-full bg-white animate-pulse"></span>
-          <span id="webCamTimerTxt">0:00</span>
+          <span id="webCamTimerTxt">0:00 / 3:00</span>
         </div>
+      </div>
+      <div class="text-[10px] text-zinc-500 flex items-center justify-between">
+        <span>الحد الأقصى للفيديو: 3 دقائق (95 MB) لتجنب امتلاء الذاكرة</span>
+        <span id="webCamSizeTxt" class="font-bold">0 B</span>
       </div>
       <div class="flex items-center gap-2">
         ${mode === 'image' ? `
@@ -665,7 +716,7 @@ async function openWebCameraModal(sourceType, targetId, mode = 'video') {
         ` : `
           <button id="webCamRecBtn" onclick="toggleWebCamVideoRec('${escAttr(sourceType)}', '${escAttr(targetId)}')" class="flex-1 bg-red-600 hover:bg-red-700 text-white py-2.5 rounded-xl font-bold">بدء تسجيل الفيديو</button>
         `}
-        <button onclick="stopWebCameraStream(); closeModal();" class="px-4 py-2.5 rounded-xl bg-zinc-200 dark:bg-zinc-800 font-bold">إلغاء</button>
+        <button onclick="stopWebCameraStream(true); closeModal();" class="px-4 py-2.5 rounded-xl bg-zinc-200 dark:bg-zinc-800 font-bold">إلغاء</button>
       </div>
     </div>`);
   const prev = document.getElementById('webCamPreview');
@@ -675,46 +726,135 @@ async function openWebCameraModal(sourceType, targetId, mode = 'video') {
 function captureWebCamPhoto(sourceType, targetId) {
   const prev = document.getElementById('webCamPreview');
   if (!prev) return;
+  const opCtx = beginAsyncOp('media_capture', {
+    sourceType,
+    targetId,
+    clientProjectId: (sourceType === 'client' && typeof _activeClientProjectId !== 'undefined') ? _activeClientProjectId : null
+  });
   const c = document.createElement('canvas');
   c.width = prev.videoWidth || 1280;
   c.height = prev.videoHeight || 720;
   c.getContext('2d').drawImage(prev, 0, 0, c.width, c.height);
   c.toBlob(async (blob) => {
-    stopWebCameraStream();
+    stopWebCameraStream(true);
     closeModal();
-    if (!blob) return;
-    const f = new File([blob], `camera_${Date.now()}.jpg`, { type: 'image/jpeg' });
-    await processWebMediaFiles(sourceType, targetId, [f]);
+    if (!blob || !isAsyncOpValid(opCtx)) return;
+    const f = new File([blob], `camera_${nowTrustedMs()}.jpg`, { type: 'image/jpeg' });
+    await processWebMediaFiles(opCtx.snapshot.sourceType, opCtx.snapshot.targetId, [f], opCtx.snapshot);
   }, 'image/jpeg', 0.88);
 }
 
 function toggleWebCamVideoRec(sourceType, targetId) {
   if (_webCamRecorder && _webCamRecorder.state === 'recording') {
+    _webCamDiscard = false;
     _webCamRecorder.stop();
     clearInterval(_webCamTimer);
     return;
   }
   if (!_webCamStream) return;
-  _webCamChunks = [];
+
+  const opCtx = beginAsyncOp('media_capture', {
+    sourceType,
+    targetId,
+    clientProjectId: (sourceType === 'client' && typeof _activeClientProjectId !== 'undefined') ? _activeClientProjectId : null
+  });
+  const uploadId = uid('recvid');
+  _webCamUploadId = uploadId;
+  _webCamChunkSeq = 0;
+  _webCamTotalBytes = 0;
+  _webCamDiscard = false;
+  _webCamChunkChain = Promise.resolve();
+
   const mimeType = ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4']
     .find(t => window.MediaRecorder && MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(t)) || '';
 
-  _webCamRecorder = mimeType ? new MediaRecorder(_webCamStream, { mimeType }) : new MediaRecorder(_webCamStream);
-  _webCamRecorder.ondataavailable = (e) => { if (e.data && e.data.size > 0) _webCamChunks.push(e.data); };
+  const recOpts = mimeType
+    ? { mimeType, videoBitsPerSecond: 1400000, audioBitsPerSecond: 96000 }
+    : { videoBitsPerSecond: 1400000 };
+  _webCamRecorder = new MediaRecorder(_webCamStream, recOpts);
+  const native = getNativePlugin();
+  const ext = (mimeType || '').includes('mp4') ? 'mp4' : 'webm';
+
+  _webCamRecorder.ondataavailable = (e) => {
+    if (!e.data || e.data.size <= 0 || _webCamDiscard) return;
+    const chunkBlob = e.data;
+    const seq = _webCamChunkSeq++;
+    _webCamTotalBytes += chunkBlob.size;
+
+    const sizeEl = document.getElementById('webCamSizeTxt');
+    if (sizeEl) sizeEl.textContent = fmtBytes(_webCamTotalBytes);
+
+    // Flush chunk directly to IndexedDB / Native disk staging so JS heap stays near zero!
+    _webCamChunkChain = _webCamChunkChain.then(async () => {
+      if (_webCamDiscard) return;
+      if (native && native.appendMediaChunk) {
+        const b64 = await blobToBase64(chunkBlob);
+        await native.appendMediaChunk({ uploadId, ext, base64: b64 });
+      } else {
+        await idbPutVideoChunk(uploadId, seq, chunkBlob);
+      }
+    }).catch((err) => {
+      handleAppError('webCamChunkWrite', err, { notifyUser: true });
+      if (_webCamRecorder && _webCamRecorder.state === 'recording') {
+        try { _webCamRecorder.stop(); } catch (se) { handleAppError('autoStopRecorder', se); }
+      }
+    });
+
+    if (_webCamTotalBytes >= _MAX_WEB_VIDEO_BYTES && _webCamRecorder && _webCamRecorder.state === 'recording') {
+      showToast('تم بلوغ الحد الأقصى لحجم الفيديو (95 MB) — جاري الإيقاف والحفظ');
+      _webCamRecorder.stop();
+    }
+  };
+
   _webCamRecorder.onstop = async () => {
     const usedMime = (_webCamRecorder && _webCamRecorder.mimeType) || mimeType || 'video/webm';
-    const ext = usedMime.includes('mp4') ? 'mp4' : 'webm';
-    const blob = new Blob(_webCamChunks, { type: usedMime });
-    stopWebCameraStream();
+    const recordedCount = _webCamChunkSeq;
+    const shouldDiscard = _webCamDiscard;
+    stopWebCameraStream(false);
     closeModal();
-    if (blob.size > 0) {
-      const f = new File([blob], `camera_video_${Date.now()}.${ext}`, { type: usedMime });
-      await processWebMediaFiles(sourceType, targetId, [f]);
+    await _webCamChunkChain;
+
+    if (shouldDiscard || recordedCount === 0) {
+      if (native && native.finalizeChunkedMedia) {
+        native.finalizeChunkedMedia({ uploadId, ext, discard: true }).catch((err) => handleAppError('discardNativeVid', err));
+      } else {
+        await idbPurgeVideoChunks(uploadId, recordedCount + 5);
+      }
+      return;
+    }
+
+    if (native && native.finalizeChunkedMedia) {
+      try {
+        showMediaProgress(65, 'جاري إنهاء وحفظ الفيديو من المقاطع...');
+        const item = await native.finalizeChunkedMedia({ uploadId, ext, name: `camera_video_${nowTrustedMs()}.${ext}`, discard: false });
+        hideMediaProgress();
+        if (item && item.ok && isAsyncOpValid(opCtx)) {
+          await appendCapturedItemsToEntity(opCtx.snapshot.sourceType, opCtx.snapshot.targetId, [item], opCtx.snapshot);
+        }
+      } catch (err) {
+        hideMediaProgress();
+        handleAppError('finalizeNativeChunkedMedia', err, { notifyUser: true });
+      }
+      return;
+    }
+
+    try {
+      showMediaProgress(55, 'جاري تجميع مقاطع الفيديو وحفظه...');
+      const blob = await idbAssembleAndDeleteVideoChunks(uploadId, recordedCount, usedMime);
+      if (blob.size > 0 && isAsyncOpValid(opCtx)) {
+        const f = new File([blob], `camera_video_${nowTrustedMs()}.${ext}`, { type: usedMime });
+        await processWebMediaFiles(opCtx.snapshot.sourceType, opCtx.snapshot.targetId, [f], opCtx.snapshot);
+      } else {
+        hideMediaProgress();
+      }
+    } catch (err) {
+      hideMediaProgress();
+      handleAppError('assembleIdbVideoChunks', err, { notifyUser: true });
     }
   };
 
   _webCamSec = 0;
-  _webCamRecorder.start(400);
+  _webCamRecorder.start(2000);
   const badge = document.getElementById('webCamRecBadge');
   const btn = document.getElementById('webCamRecBtn');
   if (badge) badge.classList.remove('hidden');
@@ -722,7 +862,11 @@ function toggleWebCamVideoRec(sourceType, targetId) {
   _webCamTimer = setInterval(() => {
     _webCamSec++;
     const txt = document.getElementById('webCamTimerTxt');
-    if (txt) txt.textContent = formatVidTime(_webCamSec);
+    if (txt) txt.textContent = `${formatVidTime(_webCamSec)} / 3:00`;
+    if (_webCamSec >= _MAX_WEB_VIDEO_SECONDS && _webCamRecorder && _webCamRecorder.state === 'recording') {
+      showToast('تم بلوغ الحد الأقصى لمدة الفيديو (3 دقائق) — جاري الحفظ');
+      _webCamRecorder.stop();
+    }
   }, 1000);
 }
 
@@ -1431,12 +1575,15 @@ async function saveLbDrawing(mode = 'copy') {
   const origMedia = t && t.list[lbIndex];
   if (!origMedia || origMedia.kind !== 'image') return;
 
+  const capSourceType = lbSourceType;
+  const capTargetId = lbTargetId;
+  const capOrigMedia = { ...origMedia };
   _lbSavingDrawing = true;
   showMediaProgress(35, 'جاري دمج الرسم وحفظ الصورة...');
   try {
-    const resolved = await resolveMediaPlayableUrl(origMedia, false);
+    const resolved = await resolveMediaPlayableUrl(capOrigMedia, false);
     const srcUrl = (resolved && resolved.url) || _activeLbImgUrl;
-    if (!srcUrl) throw new Error('تعذر تحميل الصورة الأصلية');
+    if (!srcUrl) throw createTypedError('IO_FAILED', 'تعذر تحميل الصورة الأصلية');
     const srcImg = await loadBitmapImageSafe(srcUrl);
 
     const w = srcImg.naturalWidth || srcImg.width || 1200;
@@ -1451,45 +1598,53 @@ async function saveLbDrawing(mode = 'copy') {
     }
 
     const fullBlob = await new Promise((res) => off.toBlob(b => res(b), 'image/jpeg', 0.9));
-    if (!fullBlob) throw new Error('تعذر تصدير الصورة');
+    if (!fullBlob) throw createTypedError('IO_FAILED', 'تعذر تصدير الصورة');
     const thumbBlob = await compressImageBlob(fullBlob, 360, 0.72);
 
     const key = uid('draw');
     const saved = await saveMediaBinary(key, fullBlob, 'jpg', 'media');
-    const thumbSaved = await saveMediaBinary(`${key}_thumb`, thumbBlob, 'jpg', 'media/thumbs');
-    const baseName = String(origMedia.name || 'image.jpg').replace(/\.[^.]+$/, '');
+    if (!saved || !saved.verified) throw createTypedError('IO_VERIFICATION_FAILED', 'فشل التحقق من حفظ الصورة المعدّلة');
+    let thumbSaved = { filePath: '', blobKey: '' };
+    try {
+      thumbSaved = await saveMediaBinary(`${key}_thumb`, thumbBlob, 'jpg', 'media/thumbs');
+    } catch (te) { handleAppError('saveLbDrawing:thumb', te); }
+
+    const baseName = String(capOrigMedia.name || 'image.jpg').replace(/\.[^.]+$/, '');
+    const stamp = nextHlcStamp();
     const newMediaObj = {
       id: uid('mimg'),
       kind: 'image',
-      name: mode === 'copy' ? `${baseName}_edited.jpg` : (origMedia.name || `${key}.jpg`),
+      name: mode === 'copy' ? `${baseName}_edited.jpg` : (capOrigMedia.name || `${key}.jpg`),
       filePath: saved.filePath,
-      thumbPath: thumbSaved.filePath,
+      thumbPath: thumbSaved.filePath || '',
       blobKey: saved.blobKey,
-      thumbBlobKey: thumbSaved.blobKey,
+      thumbBlobKey: thumbSaved.blobKey || '',
       size: saved.size || fullBlob.size,
       mimeType: 'image/jpeg',
-      starred: !!origMedia.starred,
-      createdAt: Date.now()
+      starred: !!capOrigMedia.starred,
+      verified: true,
+      createdAt: stamp.hlcMs,
+      createdAtUtc: stamp.utcIso
     };
 
-    if (lbSourceType === 'client') {
-      const c = appData.clients.find(x => x.id === lbTargetId);
+    if (capSourceType === 'client') {
+      const c = appData.clients.find(x => x.id === capTargetId);
       if (c) {
-        const log = (c.logs || []).find(l => l.id === origMedia._logId);
+        const log = (c.logs || []).find(l => l.id === capOrigMedia._logId);
         if (log) {
           if (!Array.isArray(log.mediaItems)) log.mediaItems = log.media ? [log.media] : [];
           if (mode === 'replace') {
-            const old = log.mediaItems[origMedia._inLogIdx];
+            const old = log.mediaItems[capOrigMedia._inLogIdx];
             if (old) await deleteMediaBinaryFiles(old);
-            log.mediaItems[origMedia._inLogIdx] = newMediaObj;
+            log.mediaItems[capOrigMedia._inLogIdx] = newMediaObj;
           } else {
             log.mediaItems.push(newMediaObj);
           }
           log.media = log.mediaItems[0] || null;
-          c.updatedAt = Date.now();
+          c.updatedAt = stamp.hlcMs;
           saveData('clients');
-          if (typeof renderClientDetail === 'function') renderClientDetail(c.id);
-          if (mode === 'copy') {
+          if (typeof renderClientDetail === 'function' && activeClientId === c.id) renderClientDetail(c.id);
+          if (mode === 'copy' && lbTargetId === capTargetId) {
             const refreshed = getLbTarget();
             const newIdx = refreshed ? refreshed.list.findIndex(x => x.id === newMediaObj.id) : -1;
             if (newIdx >= 0) lbIndex = newIdx;
@@ -1497,20 +1652,23 @@ async function saveLbDrawing(mode = 'copy') {
         }
       }
     } else {
-      const ent = findMediaEntity(lbSourceType, lbTargetId);
+      const ent = findMediaEntity(capSourceType, capTargetId);
       if (ent) {
         ent.media = ent.media || [];
-        if (mode === 'replace' && ent.media[origMedia._origIdx]) {
-          await deleteMediaBinaryFiles(ent.media[origMedia._origIdx]);
-          ent.media[origMedia._origIdx] = newMediaObj;
+        if (mode === 'replace' && ent.media[capOrigMedia._origIdx]) {
+          await deleteMediaBinaryFiles(ent.media[capOrigMedia._origIdx]);
+          ent.media[capOrigMedia._origIdx] = newMediaObj;
         } else {
           ent.media.push(newMediaObj);
-          const refreshed = getLbTarget();
-          const newIdx = refreshed ? refreshed.list.findIndex(x => x.id === newMediaObj.id) : -1;
-          if (newIdx >= 0) lbIndex = newIdx;
+          if (lbTargetId === capTargetId) {
+            const refreshed = getLbTarget();
+            const newIdx = refreshed ? refreshed.list.findIndex(x => x.id === newMediaObj.id) : -1;
+            if (newIdx >= 0) lbIndex = newIdx;
+          }
         }
-        saveData(tableForMediaSource(lbSourceType));
-        rerenderMediaOwner(lbSourceType, lbTargetId);
+        ent.updatedAt = stamp.hlcMs;
+        saveData(tableForMediaSource(capSourceType));
+        rerenderMediaOwner(capSourceType, capTargetId);
       }
     }
 
@@ -1522,7 +1680,7 @@ async function saveLbDrawing(mode = 'copy') {
     showToast(mode === 'copy' ? 'تم حفظ الصورة المرسومة كنسخة جديدة' : 'تم حفظ التعديلات على الصورة');
   } catch (e) {
     hideMediaProgress();
-    showToast((e && e.message) ? e.message : 'تعذر حفظ الرسم على الصورة');
+    handleAppError('saveLbDrawing', e, { notifyUser: true, fallbackMsg: 'تعذر حفظ الرسم على الصورة' });
   } finally {
     _lbSavingDrawing = false;
   }
@@ -1601,7 +1759,7 @@ async function openCurrentLightboxExternal() {
   try {
     await native.openExternalFile({ relPath: m.filePath, mimeType: m.mimeType || '' });
   } catch (e) {
-    showToast('لا يوجد تطبيق مناسب لفتح الملف');
+    handleAppError('openCurrentLightboxExternal', e, { notifyUser: true, fallbackMsg: 'لا يوجد تطبيق مناسب لفتح الملف' });
   }
 }
 
@@ -1618,14 +1776,19 @@ function deleteCurrentLightboxMedia() {
 
 /* ==================== UNIFIED CLIENT-SAFE SHARING (TEXT + PHOTO/VIDEO) ==================== */
 function buildClientShareText(p) {
-  const linkedMats = (p.materialIds || []).map(mid => getMaterialById(mid)).filter(Boolean);
+  if (!p) return '';
+  const eff = typeof resolveEffectiveProductData === 'function' ? resolveEffectiveProductData(p.id) : null;
+  const shareCaption = (eff && eff.shareCaption) || p.shareCaption || p.appBio || p.desc || '';
+  const specsList = (eff && Array.isArray(eff.specsList)) ? eff.specsList : (Array.isArray(p.specsList) ? p.specsList : []);
+  const publicSpecs = specsList.filter(s => s && s.label && s.value && s.shareable !== false);
+
   let text = `*الفاروق إيجيبت (Elfarouk Egypt)*\n`;
-  text += `📌 *${p.name}*\n`;
-  if (p.desc) text += `${p.desc}\n`;
-  if (linkedMats.length) {
-    text += `\n🛠️ *المواصفات والخامات:*\n`;
-    linkedMats.forEach(m => {
-      text += `• ${m.name}${m.warranty && m.warranty !== '-' ? ` (ضمان ${m.warranty})` : ''}${m.note ? ` — ${m.note}` : ''}\n`;
+  text += `*${p.name}*\n`;
+  if (shareCaption) text += `\n${shareCaption}\n`;
+  if (publicSpecs.length) {
+    text += `\n*المواصفات الفنية:*\n`;
+    publicSpecs.forEach(s => {
+      text += `• *${s.label}:* ${s.value}\n`;
     });
   }
   return text.trim();
@@ -1648,7 +1811,7 @@ async function getMediaFileForShare(m) {
         return new File([blob], m.name || (m.kind === 'video' ? 'video.mp4' : 'image.jpg'), {
           type: m.mimeType || blob.type || (m.kind === 'video' ? 'video/mp4' : 'image/jpeg')
         });
-      } catch (e) {}
+      } catch (e) { handleAppError('getMediaFileForShare:fetch', e); }
     }
   }
   if (m.blobKey) {
@@ -1666,51 +1829,61 @@ async function getMediaFileForShare(m) {
 }
 
 async function shareTextAndMedia(title, text, mediaItem) {
-  const native = getNativePlugin();
-  if (native && mediaItem && mediaItem.filePath) {
-    try {
-      await native.shareExternalFile({
-        relPath: mediaItem.filePath,
-        text: text || '',
-        title: title || 'الفاروق إيجيبت',
-        mimeType: mediaItem.mimeType || ''
-      });
-      return;
-    } catch (e) {}
-  }
+  const frozenTitle = String(title || 'الفاروق إيجيبت');
+  const frozenText = String(text || '');
+  const frozenMedia = mediaItem ? { ...mediaItem } : null;
 
-  if (navigator.share) {
-    try {
-      const payload = { title: title || 'الفاروق إيجيبت', text: text || '' };
-      if (mediaItem) {
-        const file = await getMediaFileForShare(mediaItem);
-        if (file && navigator.canShare && navigator.canShare({ files: [file] })) {
-          payload.files = [file];
+  return await runSingleFlight('share_media', async () => {
+    const native = getNativePlugin();
+    if (native && frozenMedia && frozenMedia.filePath) {
+      try {
+        await native.shareExternalFile({
+          relPath: frozenMedia.filePath,
+          text: frozenText,
+          title: frozenTitle,
+          mimeType: frozenMedia.mimeType || ''
+        });
+        return true;
+      } catch (e) { handleAppError('shareTextAndMedia:nativeFile', e); }
+    }
+
+    if (navigator.share) {
+      try {
+        const payload = { title: frozenTitle, text: frozenText };
+        if (frozenMedia) {
+          const file = await getMediaFileForShare(frozenMedia);
+          if (file && navigator.canShare && navigator.canShare({ files: [file] })) {
+            payload.files = [file];
+          }
         }
+        await navigator.share(payload);
+        return true;
+      } catch (e) {
+        if (e && e.name === 'AbortError') return false;
+        handleAppError('shareTextAndMedia:webShare', e);
       }
-      await navigator.share(payload);
-      return;
-    } catch (e) {
-      if (e && e.name === 'AbortError') return;
     }
-  }
 
-  if (native && text) {
-    try {
-      await native.shareExternalFile({ relPath: '', text, title: title || 'الفاروق إيجيبت' });
-      return;
-    } catch (e) {}
-  }
-
-  if (text) {
-    try { await navigator.clipboard.writeText(text); } catch (e) {
-      const ta = document.createElement('textarea');
-      ta.value = text; document.body.appendChild(ta); ta.select();
-      document.execCommand('copy'); document.body.removeChild(ta);
+    if (native && frozenText) {
+      try {
+        await native.shareExternalFile({ relPath: '', text: frozenText, title: frozenTitle });
+        return true;
+      } catch (e) { handleAppError('shareTextAndMedia:nativeText', e); }
     }
-    showToast('تم نسخ التفاصيل للعميل (بدون أسعار) — جاري فتح واتساب');
-    window.open('https://wa.me/?text=' + encodeURIComponent(text), '_blank');
-  }
+
+    if (frozenText) {
+      try { await navigator.clipboard.writeText(frozenText); } catch (e) {
+        handleAppError('shareTextAndMedia:clipboard', e);
+        const ta = document.createElement('textarea');
+        ta.value = frozenText; document.body.appendChild(ta); ta.select();
+        document.execCommand('copy'); document.body.removeChild(ta);
+      }
+      showToast('تم نسخ التفاصيل للعميل (بدون أسعار أو ملاحظات داخلية) — جاري فتح واتساب');
+      window.open('https://wa.me/?text=' + encodeURIComponent(frozenText), '_blank');
+      return true;
+    }
+    return false;
+  });
 }
 
 async function shareProductToClient(pid, mediaIdx = 0) {
@@ -1718,18 +1891,21 @@ async function shareProductToClient(pid, mediaIdx = 0) {
   if (!p) return;
   const text = buildClientShareText(p);
   const sorted = getSortedMedia(p);
-  const mediaItem = sorted[mediaIdx] || null;
+  const mediaItem = sorted[mediaIdx] ? { ...sorted[mediaIdx] } : null;
   await shareTextAndMedia(p.name, text, mediaItem);
 }
 
 async function shareCurrentLightboxMedia() {
-  if (!lbTargetId) return;
-  if (lbSourceType === 'material') return shareMaterialToClient(lbTargetId, lbIndex);
-  if (lbSourceType === 'node') return shareProductToClient(lbTargetId, lbIndex);
-  if (lbSourceType === 'portfolio') return sharePortfolioToClient(lbTargetId, lbIndex);
+  const capTarget = lbTargetId;
+  const capType = lbSourceType;
+  const capIndex = lbIndex;
+  if (!capTarget) return;
+  if (capType === 'material') return shareMaterialToClient(capTarget, capIndex);
+  if (capType === 'node') return shareProductToClient(capTarget, capIndex);
+  if (capType === 'portfolio') return sharePortfolioToClient(capTarget, capIndex);
 
   const t = getLbTarget();
-  const m = t && t.list[lbIndex];
+  const m = t && t.list[capIndex] ? { ...t.list[capIndex] } : null;
   if (!m) return;
   await shareTextAndMedia(t.name, '', m);
 }

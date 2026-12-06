@@ -77,7 +77,7 @@ function renderPricingGrid() {
       </button>
       ${path.map((n, idx) => `
         <span class="text-zinc-400">/</span>
-        <button onclick="navigatePricingFolder('${escAttr(n.id)}')" class="font-bold ${idx === path.length - 1 ? 'text-red-600 dark:text-red-400' : 'text-zinc-500'}">${escHtml(n.emoji || '')} ${escHtml(n.name)}</button>
+        <button onclick="navigatePricingFolder('${escAttr(n.id)}')" class="font-bold ${idx === path.length - 1 ? 'text-red-600 dark:text-red-400' : 'text-zinc-500'} inline-flex items-center gap-1">${renderIconHtml(n.icon || n.emoji, 'w-3.5 h-3.5', 'folder')} ${escHtml(n.name)}</button>
       `).join('')}
     </div>
     ${currentPriceFolderId ? `
@@ -101,8 +101,8 @@ function renderPricingGrid() {
   const grid = document.getElementById('pricingGrid');
   if (!items.length) {
     grid.innerHTML = `
-      <div class="col-span-2 sm:col-span-3 text-center py-12 bg-white dark:bg-zinc-900 rounded-2xl border border-dashed border-zinc-300 dark:border-zinc-700 space-y-2">
-        <div class="text-3xl">📂</div>
+      <div class="col-span-2 sm:col-span-3 text-center py-12 bg-white dark:bg-zinc-900 rounded-2xl border border-dashed border-zinc-300 dark:border-zinc-700 space-y-2.5">
+        <div class="flex justify-center"><i data-lucide="folder-open" class="w-9 h-9 text-zinc-400"></i></div>
         <div class="text-xs font-bold text-zinc-500">${q ? 'لا توجد نتائج مطابقة' : 'هذا المجلد فارغ حالياً'}</div>
         ${!q && currentPriceFolderId ? `<button onclick="openAddPricingHere()" class="bg-red-600 text-white px-4 py-2 rounded-xl text-xs font-bold">+ إضافة هنا</button>` : ''}
       </div>`;
@@ -146,7 +146,7 @@ function renderPricingGrid() {
         </div>
 
         <div onclick="${clickAction}" class="flex-1 flex flex-col items-center justify-center py-2 cursor-pointer w-full">
-          <div class="w-12 h-12 rounded-2xl bg-zinc-100 dark:bg-zinc-800/90 flex items-center justify-center text-2xl mb-2 shadow-inner">${escHtml(n.emoji || '📁')}</div>
+          <div class="w-12 h-12 rounded-2xl bg-zinc-100 dark:bg-zinc-800/90 flex items-center justify-center mb-2 shadow-inner">${renderIconHtml(n.icon || n.emoji, 'w-6 h-6 text-red-600 dark:text-red-400', n.type === 'folder' ? 'folder' : (n.type === 'excel_item' ? 'file-spreadsheet' : 'calculator'))}</div>
           <div class="text-xs font-extrabold leading-snug line-clamp-2">${escHtml(n.name)}</div>
           ${n.desc ? `<div class="text-[10px] text-zinc-400 mt-0.5 line-clamp-1">${escHtml(n.desc)}</div>` : ''}
         </div>
@@ -174,24 +174,22 @@ function renderPricingGrid() {
 
 function togglePricingStar(id) {
   const n = appData.pricingNodes.find(x => x.id === id);
-  if (n) { n.starred = !n.starred; saveData('pricingNodes'); renderPricingGrid(); }
+  if (n) { n.starred = !n.starred; n.updatedAt = nowTrustedMs(); saveData('pricingNodes'); renderPricingGrid(); }
 }
 
 function deletePricingNode(id) {
   const target = appData.pricingNodes.find(n => n.id === id);
   confirmAction('حذف من الأسعار', `هل أنت متأكد من حذف «${target ? target.name : 'هذا العنصر'}»؟`, async () => {
-    const toDel = new Set([id]);
-    let added = true;
-    while (added) {
-      added = false;
-      appData.pricingNodes.forEach(n => { if (toDel.has(n.parentId) && !toDel.has(n.id)) { toDel.add(n.id); added = true; } });
-    }
+    const toDel = getDescendantNodeIds(appData.pricingNodes || [], id);
     for (const n of appData.pricingNodes) {
       if (toDel.has(n.id)) {
         _loadedExcelCache.delete(n.id);
         await deleteMediaBinaryFiles(n);
       }
     }
+    toDel.forEach(delId => {
+      if (typeof recordDeletionTombstone === 'function') recordDeletionTombstone('pricingNode', delId);
+    });
     if (toDel.has(currentPriceFolderId)) {
       currentPriceFolderId = target ? target.parentId : null;
     }
@@ -207,17 +205,14 @@ function openAddPricingHere() {
       value: 'custom',
       title: 'نوع مجلد الأسعار',
       options: [
-        { value: 'custom', label: 'مجلد تسعيرات مخصصة', sublabel: 'يدعم المجلدات الفرعية والتسعير بالماتيريالز', emoji: '🛠️' },
-        { value: 'ready', label: 'مجلد شيتات إكسيل جاهزة', sublabel: 'يدعم المجلدات الفرعية ورفع ملفات Excel', emoji: '📗' },
-        { value: 'general', label: 'مجلد أسعار عامة', sublabel: 'يدعم المجلدات التنظيمية الفرعية', emoji: '🏷️' }
+        { value: 'custom', label: 'مجلد تسعيرات مخصصة', sublabel: 'يدعم المجلدات الفرعية والتسعير بالماتيريالز', icon: 'wrench' },
+        { value: 'ready', label: 'مجلد شيتات إكسيل جاهزة', sublabel: 'يدعم المجلدات الفرعية ورفع ملفات Excel', icon: 'file-spreadsheet' },
+        { value: 'general', label: 'مجلد أسعار عامة', sublabel: 'يدعم المجلدات التنظيمية الفرعية', icon: 'tag' }
       ]
     });
     openModal('إنشاء مجلد رئيسي في الأسعار', `
       <div class="space-y-2.5 text-xs">
-        <div class="grid grid-cols-4 gap-2">
-          <input id="pnEmoji" value="📁" class="col-span-1 p-2.5 text-center text-lg bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
-          <input id="pnName" placeholder="اسم المجلد الجديد" class="col-span-3 p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl font-bold" />
-        </div>
+        <input id="pnName" placeholder="اسم المجلد الجديد" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl font-bold" />
         <div>
           <label class="block text-[11px] font-bold text-zinc-500 mb-1">طبيعة محتوى المجلد</label>
           ${typeSelectHtml}
@@ -242,10 +237,7 @@ function openAddPricingHere() {
         </div>
         <div class="border-t border-zinc-200 dark:border-zinc-700 pt-2.5 space-y-2">
           <div class="font-bold">أو إنشاء مجلد فرعي جديد:</div>
-          <div class="grid grid-cols-4 gap-2">
-            <input id="pnEmoji" value="📁" class="col-span-1 p-2 text-center text-lg bg-zinc-50 dark:bg-zinc-800 border rounded-lg" />
-            <input id="pnName" placeholder="اسم المجلد" class="col-span-3 p-2 bg-zinc-50 dark:bg-zinc-800 border rounded-lg" />
-          </div>
+          <input id="pnName" placeholder="اسم المجلد" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl font-bold" />
           <button onclick="saveNewPricingFolder('ready')" class="w-full bg-zinc-900 dark:bg-zinc-700 text-white py-2 rounded-xl font-bold">إنشاء مجلد</button>
         </div>
       </div>`;
@@ -255,8 +247,8 @@ function openAddPricingHere() {
       value: 'custom_item',
       title: 'نوع العنصر',
       options: [
-        { value: 'custom_item', label: 'تسعيرة مخصصة جديدة', sublabel: 'تجميع ماتيريالز + مارجين', emoji: '🛠️' },
-        { value: 'folder', label: 'مجلد فرعي', sublabel: 'لتنظيم عروض الأسعار', emoji: '📁' }
+        { value: 'custom_item', label: 'تسعيرة مخصصة جديدة', sublabel: 'تجميع ماتيريالز + مارجين', icon: 'wrench' },
+        { value: 'folder', label: 'مجلد فرعي', sublabel: 'لتنظيم عروض الأسعار', icon: 'folder' }
       ],
       onChange: (val) => {
         const wrap = document.getElementById('pnProdWrap');
@@ -275,10 +267,7 @@ function openAddPricingHere() {
     });
     bodyHtml = `
       <div class="space-y-2.5 text-xs">
-        <div class="grid grid-cols-4 gap-2">
-          <input id="pnEmoji" value="🛠️" class="col-span-1 p-2 text-center text-lg bg-zinc-50 dark:bg-zinc-800 border rounded-lg" />
-          <input id="pnName" placeholder="الاسم (مثلاً: لافيدا 37×15 جمالون)" class="col-span-3 p-2 bg-zinc-50 dark:bg-zinc-800 border rounded-lg" />
-        </div>
+        <input id="pnName" placeholder="الاسم (مثلاً: لافيدا 37×15 جمالون)" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl font-bold" />
         <div>${kindSelectHtml}</div>
         <div id="pnProdWrap">
           <label class="block text-[11px] font-bold text-zinc-500 mb-1">ربط بمنتج في الكتالوج (اختياري — هرمي)</label>
@@ -289,10 +278,7 @@ function openAddPricingHere() {
   } else {
     bodyHtml = `
       <div class="space-y-2.5 text-xs">
-        <div class="grid grid-cols-4 gap-2">
-          <input id="pnEmoji" value="📁" class="col-span-1 p-2 text-center text-lg bg-zinc-50 dark:bg-zinc-800 border rounded-lg" />
-          <input id="pnName" placeholder="اسم المجلد الفرعي" class="col-span-3 p-2 bg-zinc-50 dark:bg-zinc-800 border rounded-lg" />
-        </div>
+        <input id="pnName" placeholder="اسم المجلد الفرعي" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl font-bold" />
         <button onclick="saveNewPricingFolder('general')" class="w-full bg-red-600 text-white py-2.5 rounded-xl font-bold">إنشاء مجلد</button>
       </div>`;
   }
@@ -302,10 +288,11 @@ function openAddPricingHere() {
 function saveNewPricingFolder(rootType) {
   const name = document.getElementById('pnName').value.trim();
   if (!name) return showToast('اكتب الاسم أولاً');
+  const stamp = nextHlcStamp();
   appData.pricingNodes.push({
     id: uid('pf'), parentId: currentPriceFolderId, rootType,
-    name, emoji: document.getElementById('pnEmoji').value.trim() || '📁',
-    type: 'folder', starred: false, createdAt: Date.now()
+    name, icon: rootType === 'ready' ? 'file-spreadsheet' : 'folder',
+    type: 'folder', starred: false, createdAt: stamp.hlcMs, updatedAt: stamp.hlcMs
   });
   saveData('pricingNodes'); closeModal(); renderPricingGrid(); showToast('تم إنشاء المجلد');
 }
@@ -314,15 +301,35 @@ function saveNewCustomOrFolder() {
   const name = document.getElementById('pnName').value.trim();
   if (!name) return showToast('اكتب الاسم أولاً');
   const kind = document.getElementById('pnKind').value;
+  const stamp = nextHlcStamp();
   const newNode = {
     id: uid(kind === 'folder' ? 'pf' : 'pc'),
     parentId: currentPriceFolderId, rootType: 'custom',
-    name, emoji: document.getElementById('pnEmoji').value.trim() || (kind === 'folder' ? '📁' : '🛠️'),
-    type: kind, starred: false, createdAt: Date.now()
+    name, icon: kind === 'folder' ? 'folder' : 'wrench',
+    type: kind, starred: false, createdAt: stamp.hlcMs, updatedAt: stamp.hlcMs
   };
   if (kind === 'custom_item') {
     newNode.linkedProductId = (document.getElementById('pnProdId') ? document.getElementById('pnProdId').value : '') || null;
-    newNode.config = { areaLabel: '', areaM2: 0, margin: 50, lines: [] };
+    const preLines = [];
+    if (newNode.linkedProductId && typeof resolveEffectiveProductData === 'function') {
+      const eff = resolveEffectiveProductData(newNode.linkedProductId);
+      if (eff && Array.isArray(eff.materialIds)) {
+        eff.materialIds.forEach(mid => {
+          const found = findMaterialGroupAndItem(mid);
+          if (found && found.item) {
+            const it = found.item;
+            const pm = it.priceMethod || 'm2';
+            const weightPerM = (it.specs && it.specs.weightPerM) ? parseNumericWeight(it.specs.weightPerM) : 1;
+            preLines.push({
+              matId: mid, title: it.name, matName: it.name, priceMethod: pm,
+              calcMode: pm === 'kg' ? 'kg' : (pm === 'linear' ? 'linear' : (pm === 'unit' ? 'unit' : 'm2')),
+              qty: 1, factor: pm === 'kg' ? weightPerM : 1, defaultPrice: it.cost, unitPrice: it.cost
+            });
+          }
+        });
+      }
+    }
+    newNode.config = { areaLabel: '', areaM2: 0, margin: 50, lines: preLines };
   }
   appData.pricingNodes.push(newNode);
   saveData('pricingNodes'); closeModal();
@@ -354,8 +361,8 @@ function openEditPricingNodeModal(nid) {
       f.type === 'folder' && !blocked.has(f.id) && getPricingNodeRootType(f) === rootType
     );
     const parentOpts = [
-      ...(n.type === 'folder' ? [{ value: '', label: 'القسم الرئيسي للأسعار (الجذر)', emoji: '🏠' }] : []),
-      ...validFolders.map(f => ({ value: f.id, label: f.name, emoji: f.emoji || '📁' }))
+      ...(n.type === 'folder' ? [{ value: '', label: 'القسم الرئيسي للأسعار (الجذر)', icon: 'home' }] : []),
+      ...validFolders.map(f => ({ value: f.id, label: f.name, icon: resolveIconName(f.icon || f.emoji, 'folder') }))
     ];
     if (parentOpts.length) {
       parentSelectHtml = `
@@ -386,12 +393,28 @@ function openEditPricingNodeModal(nid) {
       </div>`;
   }
 
+  const iconSelectHtml = renderCustomSelect({
+    id: 'epnIcon',
+    value: resolveIconName(n.icon || n.emoji, n.type === 'folder' ? 'folder' : (n.type === 'excel_item' ? 'file-spreadsheet' : 'tag')),
+    title: 'أيقونة العنصر',
+    options: [
+      { value: 'folder', label: 'مجلد', icon: 'folder' },
+      { value: 'calculator', label: 'حاسبة / تسعير', icon: 'calculator' },
+      { value: 'tag', label: 'تسعيرة', icon: 'tag' },
+      { value: 'file-spreadsheet', label: 'ملف إكسيل', icon: 'file-spreadsheet' },
+      { value: 'umbrella', label: 'مظلة / شمسية', icon: 'umbrella' },
+      { value: 'tent', label: 'خيمة / قماش', icon: 'tent' },
+      { value: 'layers', label: 'خامات', icon: 'layers' },
+      { value: 'wrench', label: 'تصنيع', icon: 'wrench' }
+    ]
+  });
+
   const labelKind = n.type === 'folder' ? 'مجلد' : (n.type === 'excel_item' ? 'ملف إكسيل' : (n.type === 'custom_item' ? 'تسعيرة مخصصة' : 'حاسبة سعر'));
   openModal(`تعديل ${labelKind}: ${n.name}`, `
     <div class="space-y-2.5 text-xs">
-      <div class="grid grid-cols-4 gap-2">
-        <input id="epnEmoji" value="${escAttr(n.emoji || '📁')}" class="col-span-1 p-2.5 text-center text-lg bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
-        <input id="epnName" value="${escAttr(n.name)}" placeholder="الاسم" class="col-span-3 p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl font-bold" />
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+        <div class="sm:col-span-1">${iconSelectHtml}</div>
+        <input id="epnName" value="${escAttr(n.name)}" placeholder="الاسم" class="sm:col-span-2 p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl font-bold" />
       </div>
       <textarea id="epnDesc" rows="2" placeholder="وصف مختصر (اختياري)" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl">${escHtml(n.desc || '')}</textarea>
       ${parentSelectHtml}
@@ -408,8 +431,11 @@ function saveEditedPricingNode(nid) {
   const name = trimOf('epnName');
   if (!name) return showToast('اكتب الاسم أولاً');
   n.name = name;
-  n.emoji = trimOf('epnEmoji') || (n.type === 'folder' ? '📁' : '🏷️');
+  const iconVal = trimOf('epnIcon');
+  n.icon = resolveIconName(iconVal || n.icon || n.emoji, n.type === 'folder' ? 'folder' : 'tag');
+  delete n.emoji;
   n.desc = trimOf('epnDesc');
+  n.updatedAt = nowTrustedMs();
 
   const parentEl = document.getElementById('epnParentId');
   if (parentEl && !isSystemRoot) {
@@ -462,22 +488,22 @@ function openGeneralCalc(nodeId) {
       searchable: true,
       groupTabs: true,
       options: [
-        { value: '10500', label: 'عادي خشب — مربعة 3×3', sublabel: '10,500 ج', group: 'عادي خشب', emoji: '🪵' },
-        { value: '10000', label: 'عادي خشب — مثمنة 3×3', sublabel: '10,000 ج', group: 'عادي خشب', emoji: '🪵' },
-        { value: '12800', label: 'عادي خشب — مربعة 4×4', sublabel: '12,800 ج', group: 'عادي خشب', emoji: '🪵' },
-        { value: '12300', label: 'عادي خشب — مثمنة 4×4', sublabel: '12,300 ج', group: 'عادي خشب', emoji: '🪵' },
-        { value: '19500', label: 'عادي ألومنيوم — مربعة 3×3', sublabel: '19,500 ج', group: 'عادي ألومنيوم', emoji: '🔩' },
-        { value: '19000', label: 'عادي ألومنيوم — مثمنة 3×3', sublabel: '19,000 ج', group: 'عادي ألومنيوم', emoji: '🔩' },
-        { value: '22500', label: 'عادي ألومنيوم — مربعة 4×4', sublabel: '22,500 ج', group: 'عادي ألومنيوم', emoji: '🔩' },
-        { value: '22000', label: 'عادي ألومنيوم — مثمنة 4×4', sublabel: '22,000 ج', group: 'عادي ألومنيوم', emoji: '🔩' },
-        { value: '18500', label: 'كانتليفر خشب — مربعة 3×3', sublabel: '18,500 ج', group: 'كانتليفر خشب', emoji: '⛱️' },
-        { value: '18000', label: 'كانتليفر خشب — مثمنة 3×3', sublabel: '18,000 ج', group: 'كانتليفر خشب', emoji: '⛱️' },
-        { value: '23500', label: 'كانتليفر خشب — مربعة 4×4', sublabel: '23,500 ج', group: 'كانتليفر خشب', emoji: '⛱️' },
-        { value: '23000', label: 'كانتليفر خشب — مثمنة 4×4', sublabel: '23,000 ج', group: 'كانتليفر خشب', emoji: '⛱️' },
-        { value: '28500', label: 'كانتليفر ألومنيوم — مربعة 3×3', sublabel: '28,500 ج', group: 'كانتليفر ألومنيوم', emoji: '🏖️' },
-        { value: '28000', label: 'كانتليفر ألومنيوم — مثمنة 3×3', sublabel: '28,000 ج', group: 'كانتليفر ألومنيوم', emoji: '🏖️' },
-        { value: '34500', label: 'كانتليفر ألومنيوم — مربعة 4×4', sublabel: '34,500 ج', group: 'كانتليفر ألومنيوم', emoji: '🏖️' },
-        { value: '34000', label: 'كانتليفر ألومنيوم — مثمنة 4×4', sublabel: '34,000 ج', group: 'كانتليفر ألومنيوم', emoji: '🏖️' }
+        { value: '10500', label: 'عادي خشب — مربعة 3×3', sublabel: '10,500 ج', group: 'عادي خشب', icon: 'layers' },
+        { value: '10000', label: 'عادي خشب — مثمنة 3×3', sublabel: '10,000 ج', group: 'عادي خشب', icon: 'layers' },
+        { value: '12800', label: 'عادي خشب — مربعة 4×4', sublabel: '12,800 ج', group: 'عادي خشب', icon: 'layers' },
+        { value: '12300', label: 'عادي خشب — مثمنة 4×4', sublabel: '12,300 ج', group: 'عادي خشب', icon: 'layers' },
+        { value: '19500', label: 'عادي ألومنيوم — مربعة 3×3', sublabel: '19,500 ج', group: 'عادي ألومنيوم', icon: 'wrench' },
+        { value: '19000', label: 'عادي ألومنيوم — مثمنة 3×3', sublabel: '19,000 ج', group: 'عادي ألومنيوم', icon: 'wrench' },
+        { value: '22500', label: 'عادي ألومنيوم — مربعة 4×4', sublabel: '22,500 ج', group: 'عادي ألومنيوم', icon: 'wrench' },
+        { value: '22000', label: 'عادي ألومنيوم — مثمنة 4×4', sublabel: '22,000 ج', group: 'عادي ألومنيوم', icon: 'wrench' },
+        { value: '18500', label: 'كانتليفر خشب — مربعة 3×3', sublabel: '18,500 ج', group: 'كانتليفر خشب', icon: 'umbrella' },
+        { value: '18000', label: 'كانتليفر خشب — مثمنة 3×3', sublabel: '18,000 ج', group: 'كانتليفر خشب', icon: 'umbrella' },
+        { value: '23500', label: 'كانتليفر خشب — مربعة 4×4', sublabel: '23,500 ج', group: 'كانتليفر خشب', icon: 'umbrella' },
+        { value: '23000', label: 'كانتليفر خشب — مثمنة 4×4', sublabel: '23,000 ج', group: 'كانتليفر خشب', icon: 'umbrella' },
+        { value: '28500', label: 'كانتليفر ألومنيوم — مربعة 3×3', sublabel: '28,500 ج', group: 'كانتليفر ألومنيوم', icon: 'tent' },
+        { value: '28000', label: 'كانتليفر ألومنيوم — مثمنة 3×3', sublabel: '28,000 ج', group: 'كانتليفر ألومنيوم', icon: 'tent' },
+        { value: '34500', label: 'كانتليفر ألومنيوم — مربعة 4×4', sublabel: '34,500 ج', group: 'كانتليفر ألومنيوم', icon: 'tent' },
+        { value: '34000', label: 'كانتليفر ألومنيوم — مثمنة 4×4', sublabel: '34,000 ج', group: 'كانتليفر ألومنيوم', icon: 'tent' }
       ],
       onChange: () => runGeneralCalc(cid, node.name)
     });
@@ -496,8 +522,8 @@ function openGeneralCalc(nodeId) {
           value: '100000',
           title: 'اختر مقاس الفول كاسيت',
           options: [
-            { value: '100000', label: 'فول كاسيت 5 متر', sublabel: '100,000 ج', emoji: '📦' },
-            { value: '85000', label: 'فول كاسيت 4 متر', sublabel: '85,000 ج', emoji: '📦' }
+            { value: '100000', label: 'فول كاسيت 5 متر', sublabel: '100,000 ج', icon: 'package' },
+            { value: '85000', label: 'فول كاسيت 4 متر', sublabel: '85,000 ج', icon: 'package' }
           ],
           onChange: () => runGeneralCalc(cid, node.name)
         })}
@@ -512,11 +538,11 @@ function openGeneralCalc(nodeId) {
           value: 'fixed',
           title: 'اختر نوع الزجاج',
           options: [
-            { value: 'fixed', label: 'زجاج ثابت', sublabel: '3,000/م²', emoji: '🪞' },
-            { value: 'folding', label: 'زجاج فولدنج', sublabel: '5,700/م²', emoji: '🪟' },
-            { value: 'sliding', label: 'زجاج سلايدنج', sublabel: '5,500/م²', emoji: '↔️' },
-            { value: 'accordion', label: 'زجاج كورديون', sublabel: '8,700/م²', emoji: '🚪' },
-            { value: 'triplex', label: 'زجاج تربلكس 3×6مم', sublabel: '7,000/م² + قاعدة التثبيت', emoji: '🛡️' }
+            { value: 'fixed', label: 'زجاج ثابت', sublabel: '3,000/م²', icon: 'maximize-2' },
+            { value: 'folding', label: 'زجاج فولدنج', sublabel: '5,700/م²', icon: 'panel-top' },
+            { value: 'sliding', label: 'زجاج سلايدنج', sublabel: '5,500/م²', icon: 'move-horizontal' },
+            { value: 'accordion', label: 'زجاج كورديون', sublabel: '8,700/م²', icon: 'door-open' },
+            { value: 'triplex', label: 'زجاج تربلكس 3×6مم', sublabel: '7,000/م² + قاعدة التثبيت', icon: 'shield-check' }
           ],
           onChange: () => runGeneralCalc(cid, node.name)
         })}
@@ -530,9 +556,9 @@ function openGeneralCalc(nodeId) {
           value: 'pvc',
           title: 'اختر نوع الستارة',
           options: [
-            { value: 'pvc', label: 'ستارة PVC', sublabel: '1,800/م² + 15,000 موتور', emoji: '🪟' },
-            { value: 'fv', label: 'ستارة Face View', sublabel: '4,500/م² + 5,000 موتور', emoji: '✨' },
-            { value: 'claro', label: 'ستارة كلارو ثابتة', sublabel: '1,200/م²', emoji: '📌' }
+            { value: 'pvc', label: 'ستارة PVC', sublabel: '1,800/م² + 15,000 موتور', icon: 'panel-top' },
+            { value: 'fv', label: 'ستارة Face View', sublabel: '4,500/م² + 5,000 موتور', icon: 'sparkles' },
+            { value: 'claro', label: 'ستارة كلارو ثابتة', sublabel: '1,200/م²', icon: 'pin' }
           ],
           onChange: () => runGeneralCalc(cid, node.name)
         })}
@@ -583,7 +609,7 @@ function openGeneralCalc(nodeId) {
 
     <div class="bg-white dark:bg-zinc-900 rounded-2xl p-4 border border-zinc-200 dark:border-zinc-800 shadow-sm space-y-3">
       <div class="flex items-center gap-2 border-b border-zinc-100 dark:border-zinc-800 pb-2.5">
-        <span class="text-2xl">${escHtml(node.emoji || '🏷️')}</span>
+        <span class="w-9 h-9 rounded-xl bg-red-50 dark:bg-red-950/50 text-red-600 flex items-center justify-center shrink-0">${renderIconHtml(node.icon || node.emoji, 'w-5 h-5', 'calculator')}</span>
         <h2 class="text-base font-extrabold font-display">${escHtml(node.name)}</h2>
       </div>
 
@@ -726,10 +752,10 @@ async function shareGeneralQuote() {
   if (!_lastGenCalcSummary) return;
   const s = _lastGenCalcSummary;
   let text = `*عرض سعر مبدئي — الفاروق إيجيبت (Elfarouk Egypt)*\n`;
-  text += `📌 *${s.name}*\n`;
+  text += `• *${s.name}*\n`;
   if (s.subText) text += `• النوع: ${s.subText.split('(')[0].trim()}\n`;
-  text += `📐 المقاس / الكمية: ${s.dims} (${s.areaLbl})\n`;
-  text += `💰 *الإجمالي التقديري: ${s.total}*`;
+  text += `• المقاس / الكمية: ${s.dims} (${s.areaLbl})\n`;
+  text += `• *الإجمالي التقديري: ${s.total}*`;
   await shareTextAndMedia(s.name, text, null);
 }
 
@@ -755,7 +781,7 @@ function jumpToProductPricing(productId) {
       <div class="space-y-2 text-xs">
         ${linked.map(l => `
           <button onclick="closeModal(); if(typeof pushNavReturnContext==='function') pushNavReturnContext('رجوع للمنتج'); openTab('calculator'); openCustomBuilder('${escAttr(l.id)}')" class="w-full text-right p-3 rounded-xl bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 font-bold flex items-center justify-between hover:border-red-500">
-            <span>${escHtml(l.emoji || '📝')} ${escHtml(l.name)}</span>
+            <span class="flex items-center gap-2">${renderIconHtml(l.icon || l.emoji, 'w-4 h-4 text-red-600 shrink-0', 'calculator')} ${escHtml(l.name)}</span>
             <i data-lucide="chevron-left" class="w-4 h-4 text-zinc-400"></i>
           </button>`).join('')}
         <button onclick="closeModal(); createLinkedCustomSheet('${escAttr(prod.id)}')" class="w-full bg-red-600 text-white py-2.5 rounded-xl font-bold">+ إنشاء صفحة تسعير مخصصة جديدة لهذا المنتج</button>
@@ -765,26 +791,68 @@ function jumpToProductPricing(productId) {
   createLinkedCustomSheet(productId);
 }
 
+function buildCustomLinesFromMaterialIds(matIds) {
+  const out = [];
+  (matIds || []).forEach(mid => {
+    const found = typeof findMaterialGroupAndItem === 'function' ? findMaterialGroupAndItem(mid) : null;
+    if (!found) return;
+    const it = found.item;
+    const pm = it.priceMethod || 'm2';
+    const weightPerM = (it.specs && it.specs.weightPerM) ? parseNumericWeight(it.specs.weightPerM) : 1;
+    out.push({
+      matId: mid,
+      title: it.name,
+      matName: it.name,
+      priceMethod: pm,
+      calcMode: pm === 'kg' ? 'kg' : (pm === 'linear' ? 'linear' : (pm === 'unit' ? 'unit' : 'm2')),
+      qty: 1,
+      factor: pm === 'kg' ? weightPerM : 1,
+      defaultPrice: it.cost,
+      unitPrice: it.cost
+    });
+  });
+  return out;
+}
+
 function createLinkedCustomSheet(productId) {
   const prod = appData.nodes.find(n => n.id === productId);
+  const eff = (prod && typeof resolveEffectiveProductData === 'function') ? resolveEffectiveProductData(prod.id) : null;
+  const initialLines = eff && eff.materialIds && eff.materialIds.length ? buildCustomLinesFromMaterialIds(eff.materialIds) : [];
   const newNode = {
     id: uid('pc'),
     parentId: 'pr_custom',
     rootType: 'custom',
     name: prod ? `تسعيرة: ${prod.name}` : 'تسعيرة مخصصة جديدة',
-    emoji: '📝',
+    icon: 'calculator',
     type: 'custom_item',
     starred: false,
-    createdAt: Date.now(),
+    createdAt: nowTrustedMs(),
     linkedProductId: productId || null,
-    config: { areaLabel: '', areaM2: 0, margin: 50, lines: [] }
+    config: { areaLabel: '', areaM2: 0, margin: 50, lines: initialLines }
   };
   appData.pricingNodes.push(newNode);
   saveData('pricingNodes');
   if (typeof pushNavReturnContext === 'function') pushNavReturnContext('رجوع للمنتج');
   openTab('calculator');
   openCustomBuilder(newNode.id);
-  showToast('تم إنشاء صفحة تسعير مرتبطة بالمنتج');
+  showToast(initialLines.length ? `تم إنشاء صفحة تسعير مع استيراد ${initialLines.length} خامة مرتبطة بالمنتج` : 'تم إنشاء صفحة تسعير مرتبطة بالمنتج');
+}
+
+function importLinkedProductMaterials() {
+  const node = appData.pricingNodes.find(n => n.id === activeCustomNodeId);
+  if (!node || !node.linkedProductId) return showToast('اربط التسعيرة بمنتج أولاً');
+  const eff = typeof resolveEffectiveProductData === 'function' ? resolveEffectiveProductData(node.linkedProductId) : null;
+  const matIds = eff && eff.materialIds ? eff.materialIds : [];
+  if (!matIds.length) return showToast('لا توجد خامات مرتبطة بهذا المنتج أو مجلده');
+  const existing = new Set((node.config.lines || []).map(l => l.matId).filter(Boolean));
+  const missingIds = matIds.filter(id => !existing.has(id));
+  if (!missingIds.length) return showToast('كل خامات المنتج مضافة بالفعل في الشيت');
+  const added = buildCustomLinesFromMaterialIds(missingIds);
+  node.config.lines.push(...added);
+  node.updatedAt = nowTrustedMs();
+  saveData('pricingNodes');
+  renderCustomLines();
+  showToast(`تم استيراد ${added.length} خامة من مواصفات المنتج`);
 }
 
 function openCustomBuilder(nodeId) {
@@ -810,17 +878,21 @@ function openCustomBuilder(nodeId) {
 
   const matPickOptions = [];
   (appData.materialGroups || []).forEach(g => {
-    const grpLabel = (typeof getMaterialGroupPathText === 'function' ? getMaterialGroupPathText(g.id) : '') || `${g.emoji ? g.emoji + ' ' : ''}${g.name}`;
+    const grpLabel = (typeof getMaterialGroupPathText === 'function' ? getMaterialGroupPathText(g.id) : '') || g.name;
     (g.items || []).forEach(i => {
       matPickOptions.push({
         value: i.id,
         label: i.name,
         sublabel: `السوق: ${fmt(i.cost)} ج/${matUnitLabel(i.priceMethod)}`,
-        emoji: i.emoji || '🧵',
+        icon: resolveIconName(i.icon || i.emoji, 'layers'),
         group: grpLabel
       });
     });
   });
+  const linkedEff = node.linkedProductId && typeof resolveEffectiveProductData === 'function'
+    ? resolveEffectiveProductData(node.linkedProductId)
+    : null;
+  const linkedMatCount = linkedEff && linkedEff.materialIds ? linkedEff.materialIds.length : 0;
   const matPickerHtml = renderCustomSelect({
     id: 'cbMatPick',
     value: matPickOptions[0] ? matPickOptions[0].value : '',
@@ -878,7 +950,10 @@ function openCustomBuilder(nodeId) {
       </div>
 
       <div class="bg-zinc-50 dark:bg-zinc-800/50 p-3 rounded-2xl border border-zinc-200 dark:border-zinc-700 space-y-2">
-        <label class="block text-[11px] font-bold text-zinc-500">اختر خامة من قاعدة الماتيريالز</label>
+        <div class="flex items-center justify-between gap-2">
+          <label class="block text-[11px] font-bold text-zinc-500">اختر خامة من قاعدة الماتيريالز</label>
+          ${linkedMatCount ? `<button onclick="importLinkedProductMaterials()" class="text-[10px] font-bold px-2 py-1 rounded-lg bg-red-50 dark:bg-red-950/40 text-red-600 border border-red-200 dark:border-red-900 flex items-center gap-1"><i data-lucide="download" class="w-3 h-3"></i> استيراد خامات المنتج (${linkedMatCount})</button>` : ''}
+        </div>
         ${matPickerHtml}
         <div class="grid grid-cols-2 gap-2">
           <button onclick="addCustomMatLine()" class="bg-red-600 hover:bg-red-700 text-white py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1 shadow-sm">
@@ -901,7 +976,7 @@ function openCustomBuilder(nodeId) {
               <span id="cbMarginLbl" class="text-xs font-extrabold text-red-600 dark:text-red-400">%</span>
             </div>
           </div>
-          <input id="cbMargin" type="range" min="0" max="150" value="${Math.min(150, Number(c.margin) || 0)}" oninput="updateCustomTotals()" class="w-full accent-red-600" />
+          <input id="cbMargin" type="range" min="0" max="300" value="${Math.min(300, Math.max(0, Number(c.margin) || 0))}" oninput="syncMarginSlider(this.value)" class="w-full accent-red-600" />
           <div class="grid grid-cols-5 gap-1.5 text-[11px]">
             ${[35, 45, 50, 60, 70].map(pct => `<button onclick="syncMarginNum(${pct})" class="py-1 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 font-bold hover:border-red-500">${pct}%</button>`).join('')}
           </div>
@@ -999,7 +1074,7 @@ function duplicateCustomSheet() {
   copy.id = uid('pc');
   copy.name = node.name + ' (نسخة)';
   copy.starred = false;
-  copy.createdAt = Date.now();
+  copy.createdAt = nowTrustedMs();
   appData.pricingNodes.push(copy);
   saveData('pricingNodes');
   openCustomBuilder(copy.id);
@@ -1014,12 +1089,12 @@ async function shareCustomSheetToClient() {
   const sell = cost + cost * (margin / 100);
   const areaM2 = Number(node.config.areaM2) || 0;
   // NEVER expose internal material costs or profit margin to the client!
-  let text = `*عرض سعر — الفاروق إيجيبت (Elfarouk Egypt)*\n📌 *${node.name}*\n`;
+  let text = `*عرض سعر — الفاروق إيجيبت (Elfarouk Egypt)*\n• *${node.name}*\n`;
   if (node.config.areaLabel || areaM2) {
-    text += `📐 المقاس: ${node.config.areaLabel || ''}${areaM2 ? ` (${areaM2} م²)` : ''}\n`;
+    text += `• المقاس: ${node.config.areaLabel || ''}${areaM2 ? ` (${areaM2} م²)` : ''}\n`;
   }
-  text += `💰 *الإجمالي للعميل: ${fmt(sell)} ج.م*`;
-  if (areaM2 > 0) text += `\n📊 متوسط سعر المتر: ${fmt(sell / areaM2)} ج.م/م²`;
+  text += `• *الإجمالي للعميل: ${fmt(sell)} ج.م*`;
+  if (areaM2 > 0) text += `\n• متوسط سعر المتر: ${fmt(sell / areaM2)} ج.م/م²`;
   await shareTextAndMedia(node.name, text, null);
 }
 
@@ -1205,19 +1280,36 @@ function removeCustomLine(idx) {
 }
 
 function syncMarginNum(v) {
+  const n = Math.min(500, Math.max(0, Number(toAsciiDigits(v)) || 0));
+  const sliderEl = document.getElementById('cbMargin');
+  if (sliderEl) sliderEl.value = Math.min(300, n);
+  updateCustomTotals(n);
+}
+
+function syncMarginSlider(v) {
   const n = Math.max(0, Number(toAsciiDigits(v)) || 0);
-  document.getElementById('cbMargin').value = Math.min(150, n);
+  const numEl = document.getElementById('cbMarginNum');
+  if (numEl) numEl.value = n;
   updateCustomTotals(n);
 }
 
 function updateCustomTotals(overrideMargin) {
   const node = appData.pricingNodes.find(n => n.id === activeCustomNodeId);
   if (!node) return;
-  const margin = overrideMargin !== undefined ? overrideMargin : Math.max(0, Number(document.getElementById('cbMargin').value) || 0);
+  const numEl = document.getElementById('cbMarginNum');
+  const sliderEl = document.getElementById('cbMargin');
+  let margin = Number(node.config.margin) || 0;
+  if (overrideMargin !== undefined) {
+    margin = Math.max(0, Number(overrideMargin) || 0);
+  } else if (numEl) {
+    margin = Math.min(500, Math.max(0, Number(toAsciiDigits(numEl.value)) || 0));
+  } else if (sliderEl) {
+    margin = Math.max(0, Number(sliderEl.value) || 0);
+  }
   node.config.margin = margin;
   document.getElementById('cbMarginLbl').textContent = '%';
-  const numEl = document.getElementById('cbMarginNum');
   if (numEl && document.activeElement !== numEl) numEl.value = margin;
+  if (sliderEl && document.activeElement !== sliderEl) sliderEl.value = Math.min(300, margin);
 
   const cost = node.config.lines.reduce((acc, l) => acc + calcLineStats(l).total, 0);
   const profit = cost * (margin / 100);
@@ -1255,6 +1347,11 @@ function colIndexToLetter(c) {
   return s;
 }
 
+const MAX_EXCEL_UPLOAD_BYTES = 15 * 1024 * 1024;
+const MAX_EXCEL_SHEETS = 15;
+const MAX_EXCEL_ROWS = 25000;
+const MAX_EXCEL_COLS = 120;
+
 async function uploadExcelFile(ev) {
   const file = ev.target.files[0];
   if (!file) return;
@@ -1262,23 +1359,34 @@ async function uploadExcelFile(ev) {
     showToast('مكتبة الإكسيل غير محملة');
     return;
   }
+  if (file.size > MAX_EXCEL_UPLOAD_BYTES) {
+    showToast('حجم ملف الإكسيل كبير جداً (الحد الأقصى 15 ميجابايت)');
+    if (ev && ev.target) ev.target.value = '';
+    return;
+  }
   showMediaProgress(30, 'جاري قراءة ومعالجة ملف الإكسيل...');
   try {
     const ab = await file.arrayBuffer();
     const buf = new Uint8Array(ab);
-    const wb = XLSX.read(buf, { type: 'array', cellFormula: true, cellNF: true });
-    const sheets = wb.SheetNames.map(name => {
+    const wb = XLSX.read(buf, { type: 'array', cellFormula: false, cellNF: true, sheetRows: MAX_EXCEL_ROWS });
+    const sheets = (wb.SheetNames || []).slice(0, MAX_EXCEL_SHEETS).map(name => {
       const ws = wb.Sheets[name];
-      const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: false });
-      const merges = (ws['!merges'] || []).map(m => ({ sr: m.s.r, sc: m.s.c, er: m.e.r, ec: m.e.c }));
-      return { name, rows, merges };
+      const rawRows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: false });
+      const rows = (Array.isArray(rawRows) ? rawRows.slice(0, MAX_EXCEL_ROWS) : []).map(r =>
+        Array.isArray(r) ? r.slice(0, MAX_EXCEL_COLS) : []
+      );
+      const merges = (ws['!merges'] || [])
+        .filter(m => m && m.s && m.e && m.e.r < MAX_EXCEL_ROWS && m.e.c < MAX_EXCEL_COLS)
+        .map(m => ({ sr: m.s.r, sc: m.s.c, er: m.e.r, ec: m.e.c }));
+      return { name: String(name || 'Sheet').slice(0, 80), rows, merges };
     });
+    const cleanSheets = typeof sanitizeJsonDeep === 'function' ? sanitizeJsonDeep(sheets) : sheets;
 
     const nodeId = uid('px');
-    const totalRows = sheets.reduce((acc, s) => acc + (s.rows ? s.rows.length : 0), 0);
+    const totalRows = cleanSheets.reduce((acc, s) => acc + (s.rows ? s.rows.length : 0), 0);
     showMediaProgress(70, 'جاري حفظ الشيت في المجلد المستقل...');
-    const savedPaths = await saveExcelPayload(nodeId, sheets, buf, file.name);
-    _loadedExcelCache.set(nodeId, sheets);
+    const savedPaths = await saveExcelPayload(nodeId, cleanSheets, buf, file.name);
+    _loadedExcelCache.set(nodeId, cleanSheets);
 
     const newNode = {
       id: nodeId,
@@ -1286,11 +1394,11 @@ async function uploadExcelFile(ev) {
       rootType: 'ready',
       name: file.name.replace(/\.(xlsx|xls|csv)$/i, ''),
       fileName: file.name,
-      emoji: '📗',
+      icon: 'file-spreadsheet',
       type: 'excel_item',
       starred: false,
-      createdAt: Date.now(),
-      sheetCount: sheets.length,
+      createdAt: nowTrustedMs(),
+      sheetCount: cleanSheets.length,
       totalRows,
       ...savedPaths
     };
@@ -1302,7 +1410,7 @@ async function uploadExcelFile(ev) {
     showToast('تم حفظ الشيت في التخزين المستقل بنجاح');
   } catch (err) {
     hideMediaProgress();
-    showToast('تعذر قراءة ملف الإكسيل');
+    handleAppError('pricing.uploadExcelFile', err, { userMessage: 'تعذر قراءة ملف الإكسيل: ' + ((err && err.message) || 'صيغة غير صالحة') });
   } finally {
     if (ev && ev.target) ev.target.value = '';
   }
@@ -1323,14 +1431,16 @@ async function downloadOriginalExcel(nodeId) {
         mimeType: mime
       });
       return;
-    } catch (e) {}
+    } catch (e) {
+      handleAppError('pricing.downloadOriginalExcel.shareNative', e, { silent: true });
+    }
   }
 
   let blob = null;
   if (node.rawFilePath) {
     const url = await resolveExternalPathUrl(node.rawFilePath);
     if (url) {
-      try { blob = await (await fetch(url)).blob(); } catch (e) {}
+      try { blob = await (await fetch(url)).blob(); } catch (e) { handleAppError('pricing.downloadOriginalExcel.fetchRaw', e, { silent: true }); }
     }
   }
   if (!blob && node.rawBlobKey) {
@@ -1366,7 +1476,9 @@ async function downloadOriginalExcel(nodeId) {
           await native.shareExternalFile({ relPath, title: node.name, text: node.name, mimeType: mime });
           showToast('تم تجهيز ومشاركة ملف Excel');
           return;
-        } catch (e) {}
+        } catch (e) {
+          handleAppError('pricing.downloadOriginalExcel.rebuildNativeShare', e, { silent: true });
+        }
       }
       XLSX.writeFile(wb, safeOutName);
       showToast('تم تحميل ملف Excel');
@@ -1387,7 +1499,9 @@ async function downloadOriginalExcel(nodeId) {
       await native.shareExternalFile({ relPath, title: node.name, text: node.name, mimeType: mime });
       showToast('تم تجهيز ومشاركة الملف الأصلي');
       return;
-    } catch (e) {}
+    } catch (e) {
+      handleAppError('pricing.downloadOriginalExcel.blobNativeShare', e, { silent: true });
+    }
   }
 
   const dlUrl = URL.createObjectURL(blob);
@@ -1470,7 +1584,7 @@ async function openExcelViewer(nodeId, sheetIdx = 0) {
     <div class="bg-white dark:bg-zinc-900 rounded-2xl p-3 border border-zinc-200 dark:border-zinc-800 shadow-sm space-y-2.5">
       <div class="flex items-center justify-between gap-2">
         <div class="min-w-0">
-          <h2 class="text-sm font-extrabold font-display truncate">${escHtml(node.emoji || '📗')} ${escHtml(node.name)}</h2>
+          <h2 class="text-sm font-extrabold font-display truncate flex items-center gap-1.5">${renderIconHtml(node.icon || node.emoji, 'w-4 h-4 text-emerald-600 shrink-0', 'file-spreadsheet')} ${escHtml(node.name)}</h2>
           <div class="text-[10px] text-zinc-400 truncate">${escHtml(node.fileName || '')}</div>
         </div>
         <div class="relative w-40 shrink-0">

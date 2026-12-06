@@ -49,10 +49,11 @@ function renderCustomSelectTriggerInner(opt, cfg) {
       <i data-lucide="chevron-down" class="w-4 h-4 text-zinc-400 shrink-0"></i>`;
   }
   const dotCls = opt.color ? (UI_DOT_COLORS[opt.color] || 'bg-zinc-400') : '';
+  const iconHtml = (opt.icon || opt.emoji) ? `<span class="shrink-0 text-zinc-600 dark:text-zinc-300 flex items-center">${renderIconHtml(opt.icon || opt.emoji, 'w-4 h-4', 'circle-dot')}</span>` : '';
   return `
     <span class="flex items-center gap-2 min-w-0 flex-1 text-right">
       ${dotCls ? `<span class="w-2.5 h-2.5 rounded-full ${dotCls} shrink-0"></span>` : ''}
-      ${opt.emoji ? `<span class="text-sm leading-none shrink-0">${escHtml(opt.emoji)}</span>` : ''}
+      ${iconHtml}
       <span class="truncate font-bold">${escHtml(opt.label)}</span>
       ${opt.sublabel && !cfg.compact ? `<span class="text-[10px] text-zinc-400 shrink-0 hidden sm:inline">${escHtml(opt.sublabel)}</span>` : ''}
     </span>
@@ -186,7 +187,7 @@ function openCustomSelect(key) {
   if (listEl) listEl.scrollTop = 0;
   renderLucide(overlay);
   if (showSearch && searchInput && window.innerWidth >= 640) {
-    setTimeout(() => { try { searchInput.focus(); } catch (e) {} }, 60);
+    setTimeout(() => { try { searchInput.focus(); } catch (e) { handleAppError('customSelect:focus', e); } }, 60);
   }
 }
 
@@ -232,12 +233,13 @@ function renderCustomSelectOptions() {
     const isSel = String(opt.value) === curVal;
     const dotCls = opt.color ? (UI_DOT_COLORS[opt.color] || '') : '';
     const pillCls = (opt.color && UI_TAG_PILL_CLASSES[opt.color]) ? UI_TAG_PILL_CLASSES[opt.color] : '';
+    const optIconHtml = (opt.icon || opt.emoji) ? `<span class="w-7 h-7 rounded-lg bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center text-zinc-700 dark:text-zinc-200 shrink-0">${renderIconHtml(opt.icon || opt.emoji, 'w-4 h-4', 'tag')}</span>` : '';
     htmlParts.push(`
       <button type="button" onclick="pickCustomSelectOption(${idx})"
         class="w-full text-right p-2.5 rounded-xl border transition flex items-center justify-between gap-2.5 ${isSel ? 'bg-red-50 dark:bg-red-950/50 border-red-500 ring-1 ring-red-500/30' : 'bg-zinc-50 dark:bg-zinc-800/70 border-zinc-200/80 dark:border-zinc-700/80 hover:border-red-400'}">
         <div class="flex items-center gap-2.5 min-w-0 flex-1">
           ${dotCls ? `<span class="w-3 h-3 rounded-full ${dotCls} shrink-0 ring-2 ring-white dark:ring-zinc-900 shadow-sm"></span>` : ''}
-          ${opt.emoji ? `<span class="text-base leading-none shrink-0">${escHtml(opt.emoji)}</span>` : ''}
+          ${optIconHtml}
           <div class="min-w-0 flex-1">
             <div class="flex items-center gap-1.5 flex-wrap">
               <span class="text-xs font-extrabold ${isSel ? 'text-red-700 dark:text-red-300' : 'text-zinc-900 dark:text-zinc-100'}">${escHtml(opt.label)}</span>
@@ -328,7 +330,7 @@ function getCatalogNodePath(nodeId) {
 
 function getCatalogPathText(nodeId) {
   const path = getCatalogNodePath(nodeId);
-  return path.map(n => `${n.emoji ? n.emoji + ' ' : ''}${n.name}`).join(' › ');
+  return path.map(n => n.name).join(' › ');
 }
 
 function renderCatalogPickerTriggerContent(nodeId, cfg) {
@@ -351,10 +353,11 @@ function renderCatalogPickerTriggerContent(nodeId, cfg) {
   const parentTrail = path.slice(0, -1).map(p => p.name).join(' › ');
   const hero = typeof getHeroMediaInfo === 'function' ? getHeroMediaInfo(node).item : null;
   const heroSpec = hero && typeof getMediaThumbSpec === 'function' ? getMediaThumbSpec(hero) : { hasVisual: false };
+  const fallbackIcon = renderIconHtml(node.icon || node.emoji, 'w-5 h-5 text-red-600 dark:text-red-400', node.type === 'folder' ? 'folder' : 'package');
   return `
     <div class="flex items-center gap-2.5 min-w-0 flex-1 text-right">
-      <div class="w-10 h-10 rounded-xl bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-900 flex items-center justify-center text-base shrink-0 overflow-hidden relative">
-        ${heroSpec.hasVisual ? buildMediaThumbImgTag(hero, 'w-full h-full object-cover transition-opacity') : escHtml(node.emoji || (node.type === 'folder' ? '📁' : '📦'))}
+      <div class="w-10 h-10 rounded-xl bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-900 flex items-center justify-center shrink-0 overflow-hidden relative">
+        ${heroSpec.hasVisual ? buildMediaThumbImgTag(hero, 'w-full h-full object-cover transition-opacity') : fallbackIcon}
       </div>
       <div class="min-w-0 flex-1">
         ${parentTrail ? `<div class="text-[10px] text-zinc-400 truncate">${escHtml(parentTrail)}</div>` : ''}
@@ -469,7 +472,7 @@ function renderCatalogPickerView() {
       </button>
       ${path.map((n, idx) => `
         <span class="text-zinc-400">/</span>
-        <button type="button" onclick="navigateCatalogPickFolder('${escAttr(n.id)}')" class="font-bold ${idx === path.length - 1 ? 'text-red-600 dark:text-red-400' : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'}">${escHtml(n.emoji || '')} ${escHtml(n.name)}</button>
+        <button type="button" onclick="navigateCatalogPickFolder('${escAttr(n.id)}')" class="font-bold ${idx === path.length - 1 ? 'text-red-600 dark:text-red-400' : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'} inline-flex items-center gap-1">${renderIconHtml(n.icon || n.emoji, 'w-3.5 h-3.5', 'folder')} ${escHtml(n.name)}</button>
       `).join('')}
     </div>`;
 
@@ -518,12 +521,13 @@ function renderCatalogPickerView() {
     const nHero = typeof getHeroMediaInfo === 'function' ? getHeroMediaInfo(n).item : null;
     const nHeroSpec = nHero && typeof getMediaThumbSpec === 'function' ? getMediaThumbSpec(nHero) : { hasVisual: false };
     if (isFolder) {
+      const fIcon = renderIconHtml(n.icon || n.emoji, 'w-5 h-5 text-zinc-600 dark:text-zinc-300', 'folder');
       return `
         <button type="button" onclick="navigateCatalogPickFolder('${escAttr(n.id)}')"
           class="w-full text-right p-3 rounded-2xl border ${isSelected ? 'border-red-500 bg-red-50/70 dark:bg-red-950/40' : 'border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-800/60 hover:border-red-400'} flex items-center justify-between gap-2.5 transition active:scale-[0.99]">
           <div class="flex items-center gap-2.5 min-w-0 flex-1">
-            <div class="w-12 h-12 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 flex items-center justify-center text-xl shrink-0 overflow-hidden relative">
-              ${nHeroSpec.hasVisual ? buildMediaThumbImgTag(nHero, 'w-full h-full object-cover transition-opacity') : escHtml(n.emoji || '📁')}
+            <div class="w-12 h-12 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 flex items-center justify-center shrink-0 overflow-hidden relative">
+              ${nHeroSpec.hasVisual ? buildMediaThumbImgTag(nHero, 'w-full h-full object-cover transition-opacity') : fIcon}
             </div>
             <div class="min-w-0 flex-1">
               <div class="text-xs font-extrabold text-zinc-900 dark:text-white truncate">${escHtml(n.name)}</div>
@@ -537,29 +541,32 @@ function renderCatalogPickerView() {
         </button>`;
     }
 
+    const pIcon = renderIconHtml(n.icon || n.emoji, 'w-5 h-5 text-red-600 dark:text-red-400', 'package');
+    const effData = typeof resolveEffectiveProductData === 'function' ? resolveEffectiveProductData(n.id) : null;
+    const subBio = (effData && effData.appBio) || n.appBio || n.desc || '';
     return `
       <button type="button" onclick="selectCatalogPickNode('${escAttr(n.id)}')"
         class="w-full text-right p-3 rounded-2xl border ${isSelected ? 'border-red-500 bg-red-50 dark:bg-red-950/50 ring-1 ring-red-500/30' : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:border-red-500'} flex items-center justify-between gap-2.5 transition active:scale-[0.99]">
         <div class="flex items-center gap-2.5 min-w-0 flex-1">
-          <div class="w-12 h-12 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200/80 dark:border-red-900 flex items-center justify-center text-xl shrink-0 overflow-hidden relative">
-            ${nHeroSpec.hasVisual ? buildMediaThumbImgTag(nHero, 'w-full h-full object-cover transition-opacity') : escHtml(n.emoji || '📦')}
+          <div class="w-12 h-12 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200/80 dark:border-red-900 flex items-center justify-center shrink-0 overflow-hidden relative">
+            ${nHeroSpec.hasVisual ? buildMediaThumbImgTag(nHero, 'w-full h-full object-cover transition-opacity') : pIcon}
           </div>
           <div class="min-w-0 flex-1">
             <div class="text-xs font-extrabold text-zinc-900 dark:text-white truncate">${escHtml(n.name)}</div>
-            ${n.desc ? `<div class="text-[10px] text-zinc-500 dark:text-zinc-400 mt-0.5 line-clamp-1">${escHtml(n.desc)}</div>` : '<div class="text-[10px] text-red-600 dark:text-red-400 mt-0.5">منتج نهائي</div>'}
+            ${subBio ? `<div class="text-[10px] text-zinc-500 dark:text-zinc-400 mt-0.5 line-clamp-1">${escHtml(subBio)}</div>` : '<div class="text-[10px] text-red-600 dark:text-red-400 mt-0.5">منتج نهائي</div>'}
           </div>
         </div>
-        <span class="px-2.5 py-1 rounded-xl text-[11px] font-extrabold shrink-0 ${isSelected ? 'bg-red-600 text-white' : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200'}">
-          ${isSelected ? '✓ محدد' : 'اختيار'}
+        <span class="px-2.5 py-1 rounded-xl text-[11px] font-extrabold shrink-0 inline-flex items-center gap-1 ${isSelected ? 'bg-red-600 text-white' : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200'}">
+          ${isSelected ? '<i data-lucide="check" class="w-3.5 h-3.5"></i> محدد' : 'اختيار'}
         </span>
       </button>`;
   }).join('') : `
     <div class="text-center py-8 bg-zinc-50 dark:bg-zinc-800/50 rounded-2xl border border-dashed border-zinc-300 dark:border-zinc-700 space-y-2">
-      <div class="text-2xl">📂</div>
+      <div class="flex justify-center"><i data-lucide="folder-open" class="w-8 h-8 text-zinc-400"></i></div>
       <div class="text-xs font-bold text-zinc-500">لا توجد منتجات فرعية داخل هذا المجلد بعد</div>
       ${curNode && cfg.allowFolderSelect ? `
-        <button type="button" onclick="selectCatalogPickNode('${escAttr(curNode.id)}')" class="bg-red-600 text-white px-4 py-2 rounded-xl text-xs font-extrabold">
-          ✓ اختيار «${escHtml(curNode.name)}» كنوع منتج
+        <button type="button" onclick="selectCatalogPickNode('${escAttr(curNode.id)}')" class="bg-red-600 text-white px-4 py-2 rounded-xl text-xs font-extrabold inline-flex items-center gap-1">
+          <i data-lucide="check" class="w-3.5 h-3.5"></i> اختيار «${escHtml(curNode.name)}» كنوع منتج
         </button>` : ''}
     </div>`;
 

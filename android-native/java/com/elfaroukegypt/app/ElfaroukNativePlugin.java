@@ -26,6 +26,8 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
+import android.os.StatFs;
+import android.os.SystemClock;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.provider.DocumentsContract;
@@ -87,9 +89,16 @@ import java.util.concurrent.Executors;
 public class ElfaroukNativePlugin extends Plugin {
     private static final String PREFS_NAME = "elfarouk_native_prefs";
     private static final String KEY_SAF_URI = "saf_tree_uri";
+    private static final String KEY_TRUSTED_UTC = "trusted_utc_ms";
+    private static final String KEY_TRUSTED_ELAPSED = "trusted_elapsed_ms";
+    private static final String KEY_MAX_SEEN_UTC = "max_seen_utc_ms";
+    private static final String KEY_TRUSTED_SRC = "trusted_source";
     private static final String EXT_FOLDER_NAME = "ElfaroukEgypt";
+    private static final long MIN_FREE_DISK_BYTES = 8L * 1024L * 1024L;
+    private static final long MAX_VIDEO_CAPTURE_BYTES = 95L * 1024L * 1024L;
+    private static final int MAX_VIDEO_CAPTURE_SEC = 180;
     private static final String[] TABLES = {
-        "nodes", "materialGroups", "pricingNodes", "clientStatuses", "clients", "portfolio"
+        "nodes", "materialGroups", "pricingNodes", "clientStatuses", "clients", "portfolio", "marketingLeads", "tombstones"
     };
 
     private final ExecutorService ioExecutor = Executors.newFixedThreadPool(3);
@@ -114,7 +123,8 @@ public class ElfaroukNativePlugin extends Plugin {
         mediaServer = new LocalMediaServer(this::resolveMediaForServer);
         try {
             mediaServer.start();
-        } catch (IOException ignored) {
+        } catch (IOException ex) {
+            android.util.Log.w("ElfaroukNative", "MediaServer startup error during load", ex);
         }
         if (getActivity() != null) {
             captureReminderTapFromIntent(getActivity().getIntent(), false);
@@ -124,7 +134,7 @@ public class ElfaroukNativePlugin extends Plugin {
 
     private void cleanupStaleCacheFiles() {
         long cutoff = System.currentTimeMillis() - (6L * 60L * 60L * 1000L);
-        for (String dirName : new String[]{"cam_tmp", "exports"}) {
+        for (String dirName : new String[]{"cam_tmp", "exports", "stream_tmp"}) {
             File dir = new File(getContext().getCacheDir(), dirName);
             File[] files = dir.listFiles();
             if (files == null) continue;
@@ -173,7 +183,8 @@ public class ElfaroukNativePlugin extends Plugin {
         }
         try {
             mediaServer.start();
-        } catch (IOException ignored) {
+        } catch (IOException ex) {
+            android.util.Log.w("ElfaroukNative", "MediaServer startup error during load", ex);
         }
     }
 
@@ -220,7 +231,8 @@ public class ElfaroukNativePlugin extends Plugin {
                     return uri;
                 }
             }
-        } catch (Exception ignored) {
+        } catch (Exception ex) {
+            android.util.Log.d("ElfaroukNative", "Package query check skipped", ex);
         }
         return null;
     }
@@ -307,7 +319,9 @@ public class ElfaroukNativePlugin extends Plugin {
     private String querySafDisplayName(ContentResolver cr, Uri docUri) {
         try (Cursor c = cr.query(docUri, new String[]{ DocumentsContract.Document.COLUMN_DISPLAY_NAME }, null, null, null)) {
             if (c != null && c.moveToFirst()) return c.getString(0);
-        } catch (Exception ignored) {}
+        } catch (Exception ex) {
+            android.util.Log.d("ElfaroukNative", "Document display name lookup failed", ex);
+        }
         return "";
     }
 
@@ -331,7 +345,9 @@ public class ElfaroukNativePlugin extends Plugin {
                     out.add(ch);
                 }
             }
-        } catch (Exception ignored) {}
+        } catch (Exception ex) {
+            android.util.Log.d("ElfaroukNative", "Tree document listing query failed", ex);
+        }
         return out;
     }
 
@@ -520,7 +536,9 @@ public class ElfaroukNativePlugin extends Plugin {
         int takeFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
         try {
             getContext().getContentResolver().takePersistableUriPermission(treeUri, takeFlags);
-        } catch (Exception ignored) {}
+        } catch (Exception ex) {
+            android.util.Log.w("ElfaroukNative", "Persistable SAF URI permission warning", ex);
+        }
         getContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit().putString(KEY_SAF_URI, treeUri.toString()).apply();
         safUriCache.clear();
@@ -583,7 +601,9 @@ public class ElfaroukNativePlugin extends Plugin {
                                         try {
                                             arr.put(new JSONObject(raw));
                                             foundAny = true;
-                                        } catch (Exception ignored) {}
+                                        } catch (Exception ex) {
+                                            android.util.Log.w("ElfaroukNative", "Skipped malformed NDJSON line during external table load", ex);
+                                        }
                                     }
                                 }
                             }
@@ -630,7 +650,9 @@ public class ElfaroukNativePlugin extends Plugin {
                                         try {
                                             arr.put(new JSONObject(raw));
                                             foundAny = true;
-                                        } catch (Exception ignored) {}
+                                        } catch (Exception ex) {
+                                            android.util.Log.w("ElfaroukNative", "Skipped malformed NDJSON line during external table load", ex);
+                                        }
                                     }
                                 }
                                 tablesObj.put(tDir.name, arr);
@@ -660,18 +682,68 @@ public class ElfaroukNativePlugin extends Plugin {
         String relPath = normalizeRelPath(call.getString("relPath", ""));
         String data = call.getString("data", "");
         if (relPath.isEmpty()) {
-            call.reject("Invalid relPath");
+            call.reject("[IO_FAILED] Invalid relPath");
             return;
         }
         ioExecutor.execute(() -> {
             try {
-                boolean ok = writeTextToStorage(relPath, data);
+                byte[] bytes = (data != null ? data : "").getBytes(StandardCharsets.UTF_8);
+                boolean ok = writeBytesToStorage(relPath, bytes, "application/json");
                 JSObject ret = new JSObject();
                 ret.put("ok", ok);
+                ret.put("verified", ok);
+                ret.put("bytesWritten", ok ? bytes.length : 0);
+                if (!ok) {
+                    ret.put("errorCode", "IO_VERIFICATION_FAILED");
+                }
                 call.resolve(ret);
             } catch (Exception e) {
-                call.reject("Write failed: " + e.getMessage());
+                call.reject(e.getMessage() != null ? e.getMessage() : "[IO_FAILED] Write failed");
             }
+        });
+    }
+
+    @PluginMethod
+    public void verifyExternalFileExists(PluginCall call) {
+        String relPath = normalizeRelPath(call.getString("relPath", ""));
+        if (relPath.isEmpty()) {
+            JSObject ret = new JSObject();
+            ret.put("exists", false);
+            call.resolve(ret);
+            return;
+        }
+        ioExecutor.execute(() -> {
+            boolean exists = false;
+            long size = 0L;
+            String mode = getActiveStorageMode();
+            if ("direct".equals(mode)) {
+                File f = new File(getActiveDirectRoot(), relPath);
+                if (f.exists() && f.isFile() && f.length() > 0) {
+                    exists = true;
+                    size = f.length();
+                }
+            } else if ("saf".equals(mode)) {
+                Uri treeUri = getPersistedSafTreeUri();
+                Uri u = findOrCreateSafPath(treeUri, relPath, false, false, null);
+                if (u != null) {
+                    exists = true;
+                    try (ParcelFileDescriptor pfd = getContext().getContentResolver().openFileDescriptor(u, "r")) {
+                        if (pfd != null) size = pfd.getStatSize();
+                    } catch (Exception ignored) {
+                        exists = false;
+                    }
+                }
+            } else {
+                File fb = new File(getInternalFallbackRoot(), relPath);
+                if (fb.exists() && fb.isFile() && fb.length() > 0) {
+                    exists = true;
+                    size = fb.length();
+                }
+            }
+            JSObject ret = new JSObject();
+            ret.put("exists", exists);
+            ret.put("size", Math.max(0L, size));
+            call.resolve(ret);
         });
     }
 
@@ -831,22 +903,95 @@ public class ElfaroukNativePlugin extends Plugin {
         String relPath = normalizeRelPath(call.getString("relPath", ""));
         String b64 = call.getString("base64", "");
         if (relPath.isEmpty() || b64.isEmpty()) {
-            call.reject("Missing relPath or base64");
+            call.reject("[IO_FAILED] Missing relPath or base64");
             return;
         }
         ioExecutor.execute(() -> {
             try {
                 byte[] bytes = Base64.decode(b64, Base64.DEFAULT);
                 boolean ok = writeBytesToStorage(relPath, bytes, LocalMediaServer.guessMimeType(relPath));
+                if (!ok) {
+                    call.reject("[IO_VERIFICATION_FAILED] File verification failed after write");
+                    return;
+                }
                 ensureServerRunning();
                 JSObject ret = new JSObject();
-                ret.put("ok", ok);
+                ret.put("ok", true);
+                ret.put("verified", true);
                 ret.put("filePath", relPath);
                 ret.put("size", bytes.length);
                 ret.put("streamUrl", mediaServer.buildUrl(relPath));
                 call.resolve(ret);
             } catch (Exception e) {
-                call.reject("Failed to save binary media: " + e.getMessage());
+                call.reject(e.getMessage() != null ? e.getMessage() : "[IO_FAILED] Failed to save binary media");
+            }
+        });
+    }
+
+    @PluginMethod
+    public void appendMediaChunk(PluginCall call) {
+        String uploadId = call.getString("uploadId", "").replaceAll("[^a-zA-Z0-9_-]", "");
+        String b64 = call.getString("base64", "");
+        String ext = extractExt(call.getString("ext", "webm"), "webm");
+        if (uploadId.isEmpty() || b64.isEmpty()) {
+            call.reject("[IO_FAILED] Missing uploadId or base64 chunk");
+            return;
+        }
+        ioExecutor.execute(() -> {
+            try {
+                byte[] chunk = Base64.decode(b64, Base64.DEFAULT);
+                File tmpDir = new File(getContext().getCacheDir(), "stream_tmp");
+                if (!tmpDir.exists()) tmpDir.mkdirs();
+                ensureFreeSpaceForFile(tmpDir, chunk.length);
+                File stageFile = new File(tmpDir, uploadId + "." + ext);
+                if (stageFile.length() + chunk.length > MAX_VIDEO_CAPTURE_BYTES) {
+                    call.reject("[STORAGE_FULL] تم بلوغ الحد الأقصى لحجم الفيديو المسجل");
+                    return;
+                }
+                try (FileOutputStream fos = new FileOutputStream(stageFile, true)) {
+                    fos.write(chunk);
+                    fos.flush();
+                }
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("totalBytes", stageFile.length());
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject(e.getMessage() != null ? e.getMessage() : "[IO_FAILED] Chunk append failed");
+            }
+        });
+    }
+
+    @PluginMethod
+    public void finalizeChunkedMedia(PluginCall call) {
+        String uploadId = call.getString("uploadId", "").replaceAll("[^a-zA-Z0-9_-]", "");
+        String ext = extractExt(call.getString("ext", "webm"), "webm");
+        String origName = call.getString("name", uploadId + "." + ext);
+        boolean discard = Boolean.TRUE.equals(call.getBoolean("discard", false));
+        if (uploadId.isEmpty()) {
+            call.reject("[IO_FAILED] Missing uploadId");
+            return;
+        }
+        ioExecutor.execute(() -> {
+            File tmpDir = new File(getContext().getCacheDir(), "stream_tmp");
+            File stageFile = new File(tmpDir, uploadId + "." + ext);
+            try {
+                if (discard || !stageFile.exists() || stageFile.length() == 0) {
+                    if (stageFile.exists()) stageFile.delete();
+                    JSObject ret = new JSObject();
+                    ret.put("ok", false);
+                    ret.put("discarded", true);
+                    call.resolve(ret);
+                    return;
+                }
+                JSObject item = processAndSaveVideoFile(stageFile, origName);
+                item.put("ok", true);
+                item.put("verified", true);
+                call.resolve(item);
+            } catch (Exception e) {
+                call.reject(e.getMessage() != null ? e.getMessage() : "[IO_FAILED] Finalize streamed video failed");
+            } finally {
+                if (stageFile.exists()) stageFile.delete();
             }
         });
     }
@@ -979,6 +1124,7 @@ public class ElfaroukNativePlugin extends Plugin {
         try {
             File cacheDir = new File(getContext().getCacheDir(), "cam_tmp");
             if (!cacheDir.exists()) cacheDir.mkdirs();
+            ensureFreeSpaceForFile(cacheDir, 24L * 1024L * 1024L);
             pendingCameraTempFile = new File(cacheDir, "video_" + System.currentTimeMillis() + ".mp4");
             pendingMediaKind = "video";
             Uri vidUri = FileProvider.getUriForFile(getContext(), getContext().getPackageName() + ".fileprovider", pendingCameraTempFile);
@@ -986,6 +1132,8 @@ public class ElfaroukNativePlugin extends Plugin {
             Intent intent = new Intent(MediaStore.ACTION_VIDEO_CAPTURE);
             intent.putExtra(MediaStore.EXTRA_OUTPUT, vidUri);
             intent.putExtra(MediaStore.EXTRA_VIDEO_QUALITY, 1);
+            intent.putExtra(MediaStore.EXTRA_DURATION_LIMIT, MAX_VIDEO_CAPTURE_SEC);
+            intent.putExtra(MediaStore.EXTRA_SIZE_LIMIT, MAX_VIDEO_CAPTURE_BYTES);
             intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
             startActivityForResult(call, intent, "onVideoRecorded");
         } catch (Exception e) {
@@ -1112,7 +1260,8 @@ public class ElfaroukNativePlugin extends Plugin {
                             if (tmpImg != null && tmpImg.exists()) tmpImg.delete();
                         }
                     }
-                } catch (Exception ignored) {
+                } catch (Exception ex) {
+                    android.util.Log.w("ElfaroukNative", "Intent MIME handling error during pickDocument/pickMedia", ex);
                 }
             }
             emitProgress(100, "اكتمل الاستيراد");
@@ -1185,7 +1334,9 @@ public class ElfaroukNativePlugin extends Plugin {
                 long fileSize = -1;
                 try (Cursor c = getContext().getContentResolver().query(uri, new String[]{ OpenableColumns.SIZE }, null, null, null)) {
                     if (c != null && c.moveToFirst() && !c.isNull(0)) fileSize = c.getLong(0);
-                } catch (Exception ignored) {}
+                } catch (Exception ex) {
+                    android.util.Log.d("ElfaroukNative", "OpenableColumns.SIZE query unavailable for backup URI", ex);
+                }
                 if (fileSize > 64L * 1024L * 1024L) {
                     call.reject("حجم ملف النسخة الاحتياطية كبير جداً للقراءة دفعة واحدة");
                     return;
@@ -1401,19 +1552,23 @@ public class ElfaroukNativePlugin extends Plugin {
         int orientation = ExifInterface.ORIENTATION_NORMAL;
         try {
             ExifInterface exif = new ExifInterface(srcFile.getAbsolutePath());
-            orientation = exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL);
-        } catch (Exception ignored) {}
+            orientation = exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.TAG_ORIENTATION_NORMAL);
+        } catch (Exception ex) {
+            android.util.Log.d("ElfaroukNative", "EXIF orientation check skipped", ex);
+        }
 
         Bitmap fullBmp = decodeSampledBitmap(srcFile.getAbsolutePath(), 1600, 1600);
         if (fullBmp == null) throw new IOException("Cannot decode image");
         fullBmp = applyExifOrientation(fullBmp, orientation);
 
         byte[] fullBytes = compressBitmapToJpeg(fullBmp, 84);
-        writeBytesToStorage(fullRel, fullBytes, "image/jpeg");
+        if (!writeBytesToStorage(fullRel, fullBytes, "image/jpeg")) {
+            throw new IOException("[IO_VERIFICATION_FAILED] فشل التحقق من حفظ الصورة");
+        }
 
         Bitmap thumbBmp = scaleDownBitmap(fullBmp, 360);
         byte[] thumbBytes = compressBitmapToJpeg(thumbBmp, 72);
-        writeBytesToStorage(thumbRel, thumbBytes, "image/jpeg");
+        String savedThumbRel = writeBytesToStorage(thumbRel, thumbBytes, "image/jpeg") ? thumbRel : "";
 
         if (thumbBmp != fullBmp) thumbBmp.recycle();
         fullBmp.recycle();
@@ -1423,11 +1578,11 @@ public class ElfaroukNativePlugin extends Plugin {
         obj.put("kind", "image");
         obj.put("name", origName != null && !origName.isEmpty() ? origName : (key + ".jpg"));
         obj.put("filePath", fullRel);
-        obj.put("thumbPath", thumbRel);
+        obj.put("thumbPath", savedThumbRel);
         obj.put("size", fullBytes.length);
         obj.put("mimeType", "image/jpeg");
         obj.put("streamUrl", mediaServer.buildUrl(fullRel));
-        obj.put("thumbStreamUrl", mediaServer.buildUrl(thumbRel));
+        obj.put("thumbStreamUrl", savedThumbRel.isEmpty() ? "" : mediaServer.buildUrl(savedThumbRel));
         return obj;
     }
 
@@ -1463,7 +1618,7 @@ public class ElfaroukNativePlugin extends Plugin {
 
             String durStr = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
             if (durStr != null) {
-                try { durationMs = Long.parseLong(durStr); } catch (NumberFormatException ignored) {}
+                try { durationMs = Long.parseLong(durStr); } catch (NumberFormatException nfe) { android.util.Log.d("ElfaroukNative", "Duration parse failed", nfe); }
             }
             Bitmap frame = mmr.getFrameAtTime(durationMs > 1000 ? 1000000L : 0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
             if (frame == null) frame = mmr.getFrameAtTime();
@@ -1476,9 +1631,10 @@ public class ElfaroukNativePlugin extends Plugin {
                 if (thumbBmp != frame) thumbBmp.recycle();
                 frame.recycle();
             }
-        } catch (Exception ignored) {
+        } catch (Exception ex) {
+            android.util.Log.w("ElfaroukNative", "Video metadata/thumbnail extraction warning", ex);
         } finally {
-            try { mmr.release(); } catch (Exception ignored) {}
+            try { mmr.release(); } catch (Exception ex) { android.util.Log.d("ElfaroukNative", "MMR release warning", ex); }
         }
 
         ensureServerRunning();
@@ -1533,7 +1689,9 @@ public class ElfaroukNativePlugin extends Plugin {
                             return FileProvider.getUriForFile(getContext(), getContext().getPackageName() + ".fileprovider", outFile);
                         }
                     }
-                } catch (Exception ignored) {}
+                } catch (Exception ex) {
+                    android.util.Log.d("ElfaroukNative", "SAF child lookup skipped", ex);
+                }
                 return u;
             }
         }
@@ -1562,10 +1720,32 @@ public class ElfaroukNativePlugin extends Plugin {
         long total = -1;
         try (Cursor c = getContext().getContentResolver().query(srcUri, new String[]{ OpenableColumns.SIZE }, null, null, null)) {
             if (c != null && c.moveToFirst() && !c.isNull(0)) total = c.getLong(0);
-        } catch (Exception ignored) {}
+        } catch (Exception ex) {
+            android.util.Log.d("ElfaroukNative", "Stream size column lookup failed", ex);
+        }
         try (InputStream is = getContext().getContentResolver().openInputStream(srcUri)) {
             if (is == null) throw new IOException("Cannot open input stream");
             return writeStreamToStorage(relPath, is, total, mime);
+        }
+    }
+
+    private void ensureFreeSpaceForFile(File dir, long neededBytes) throws IOException {
+        if (dir == null) return;
+        File checkDir = dir;
+        while (checkDir != null && !checkDir.exists()) {
+            checkDir = checkDir.getParentFile();
+        }
+        if (checkDir == null) return;
+        try {
+            StatFs stat = new StatFs(checkDir.getAbsolutePath());
+            long avail = stat.getAvailableBytes();
+            if (avail > 0 && avail < Math.max(0L, neededBytes) + MIN_FREE_DISK_BYTES) {
+                throw new IOException("[STORAGE_FULL] مساحة التخزين على الجهاز غير كافية");
+            }
+        } catch (IOException ioe) {
+            throw ioe;
+        } catch (Exception ex) {
+            android.util.Log.w("ElfaroukNative", "Free disk check failed on StatFs", ex);
         }
     }
 
@@ -1575,68 +1755,109 @@ public class ElfaroukNativePlugin extends Plugin {
     }
 
     private boolean writeBytesToStorage(String relPath, byte[] bytes, String mime) throws IOException {
+        if (bytes == null) bytes = new byte[0];
         String mode = getActiveStorageMode();
         if ("direct".equals(mode)) {
+            if (!hasAllFilesAccess()) {
+                throw new IOException("[PERMISSION_REVOKED] تم سحب صلاحية الوصول للملفات");
+            }
             File target = new File(getActiveDirectRoot(), relPath);
             File parent = target.getParentFile();
-            if (parent != null && !parent.exists()) parent.mkdirs();
+            if (parent != null && !parent.exists() && !parent.mkdirs()) {
+                throw new IOException("[PERMISSION_REVOKED] تعذر إنشاء مجلد الحفظ الخارجي");
+            }
+            ensureFreeSpaceForFile(parent != null ? parent : getActiveDirectRoot(), bytes.length);
             File tmp = new File(parent, target.getName() + ".tmp");
             try (FileOutputStream fos = new FileOutputStream(tmp)) {
                 fos.write(bytes);
+                fos.flush();
                 fos.getFD().sync();
-            } catch (Exception ignored) {
-                try (FileOutputStream fos = new FileOutputStream(tmp)) {
-                    fos.write(bytes);
-                }
+            } catch (IOException e) {
+                if (tmp.exists()) tmp.delete();
+                throw e;
             }
             if (target.exists() && !target.delete()) {
-                // Fallback direct overwrite if delete failed
                 try (FileOutputStream fos = new FileOutputStream(target, false)) {
                     fos.write(bytes);
+                    fos.flush();
+                    fos.getFD().sync();
                 }
                 tmp.delete();
-                return true;
-            }
-            if (!tmp.renameTo(target)) {
+            } else if (!tmp.renameTo(target)) {
                 try (FileOutputStream fos = new FileOutputStream(target, false)) {
                     fos.write(bytes);
+                    fos.flush();
+                    fos.getFD().sync();
                 }
                 tmp.delete();
             }
-            return true;
+            return target.exists() && target.isFile() && target.length() == bytes.length;
         } else if ("saf".equals(mode)) {
             Uri treeUri = getPersistedSafTreeUri();
-            if (treeUri != null) safUriCache.remove(treeUri.toString() + "|" + normalizeRelPath(relPath));
+            if (treeUri == null) {
+                throw new IOException("[PERMISSION_REVOKED] تم سحب صلاحية مجلد SAF");
+            }
+            if (safUriCache.containsKey(treeUri.toString() + "|" + normalizeRelPath(relPath))) {
+                safUriCache.remove(treeUri.toString() + "|" + normalizeRelPath(relPath));
+            }
             Uri existing = findOrCreateSafPath(treeUri, relPath, true, false, mime);
             if (existing != null) {
                 try {
                     DocumentsContract.deleteDocument(getContext().getContentResolver(), existing);
-                } catch (Exception ignored) {}
-                if (treeUri != null) safUriCache.remove(treeUri.toString() + "|" + normalizeRelPath(relPath));
+                } catch (SecurityException se) {
+                    throw new IOException("[PERMISSION_REVOKED] " + se.getMessage(), se);
+                } catch (Exception ex) {
+                    android.util.Log.w("ElfaroukNative", "SAF pre-delete cleanup failed during writeBytesToStorage", ex);
+                }
+                safUriCache.remove(treeUri.toString() + "|" + normalizeRelPath(relPath));
             }
             Uri target = findOrCreateSafPath(treeUri, relPath, true, true, mime);
-            if (target == null) return false;
+            if (target == null) {
+                throw new IOException("[PERMISSION_REVOKED] تعذر إنشاء الملف في المجلد الخارجي");
+            }
             try (OutputStream os = getContext().getContentResolver().openOutputStream(target, "wt")) {
-                if (os == null) return false;
+                if (os == null) throw new IOException("[IO_FAILED] Cannot open SAF stream");
                 os.write(bytes);
                 os.flush();
-                return true;
-            } catch (Exception e) {
+            } catch (SecurityException se) {
+                throw new IOException("[PERMISSION_REVOKED] " + se.getMessage(), se);
+            } catch (IOException e) {
                 try (OutputStream os = getContext().getContentResolver().openOutputStream(target, "w")) {
-                    if (os == null) return false;
+                    if (os == null) throw new IOException("[IO_FAILED] Cannot reopen SAF stream");
                     os.write(bytes);
                     os.flush();
-                    return true;
                 }
+            }
+            try (ParcelFileDescriptor pfd = getContext().getContentResolver().openFileDescriptor(target, "r")) {
+                if (pfd == null) return false;
+                long actual = pfd.getStatSize();
+                return actual < 0 || actual == bytes.length;
+            } catch (Exception e) {
+                return false;
             }
         } else {
             File target = new File(getInternalFallbackRoot(), relPath);
             File parent = target.getParentFile();
-            if (parent != null && !parent.exists()) parent.mkdirs();
-            try (FileOutputStream fos = new FileOutputStream(target)) {
-                fos.write(bytes);
+            if (parent != null && !parent.exists() && !parent.mkdirs()) {
+                throw new IOException("[IO_FAILED] Cannot create internal fallback directory");
             }
-            return true;
+            ensureFreeSpaceForFile(parent != null ? parent : getInternalFallbackRoot(), bytes.length);
+            File tmp = new File(parent, target.getName() + ".tmp");
+            try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                fos.write(bytes);
+                fos.flush();
+                fos.getFD().sync();
+            }
+            if (target.exists()) target.delete();
+            if (!tmp.renameTo(target)) {
+                try (FileOutputStream fos = new FileOutputStream(target, false)) {
+                    fos.write(bytes);
+                    fos.flush();
+                    fos.getFD().sync();
+                }
+                tmp.delete();
+            }
+            return target.exists() && target.isFile() && target.length() == bytes.length;
         }
     }
 
@@ -1645,33 +1866,47 @@ public class ElfaroukNativePlugin extends Plugin {
         OutputStream os = null;
         File directTmp = null;
         File directTarget = null;
+        File fallbackTarget = null;
+        Uri safTargetUri = null;
 
         try {
             if ("direct".equals(mode)) {
+                if (!hasAllFilesAccess()) throw new IOException("[PERMISSION_REVOKED] تم سحب صلاحية الملفات");
                 directTarget = new File(getActiveDirectRoot(), relPath);
                 File parent = directTarget.getParentFile();
-                if (parent != null && !parent.exists()) parent.mkdirs();
+                if (parent != null && !parent.exists() && !parent.mkdirs()) {
+                    throw new IOException("[PERMISSION_REVOKED] تعذر إنشاء مجلد الحفظ");
+                }
+                ensureFreeSpaceForFile(parent != null ? parent : getActiveDirectRoot(), Math.max(0L, totalBytes));
                 directTmp = new File(parent, directTarget.getName() + ".tmp");
                 os = new FileOutputStream(directTmp);
             } else if ("saf".equals(mode)) {
                 Uri treeUri = getPersistedSafTreeUri();
-                if (treeUri != null) safUriCache.remove(treeUri.toString() + "|" + normalizeRelPath(relPath));
+                if (treeUri == null) throw new IOException("[PERMISSION_REVOKED] تم سحب صلاحية مجلد SAF");
+                safUriCache.remove(treeUri.toString() + "|" + normalizeRelPath(relPath));
                 Uri existing = findOrCreateSafPath(treeUri, relPath, true, false, mime);
                 if (existing != null) {
-                    try { DocumentsContract.deleteDocument(getContext().getContentResolver(), existing); } catch (Exception ignored) {}
-                    if (treeUri != null) safUriCache.remove(treeUri.toString() + "|" + normalizeRelPath(relPath));
+                    try {
+                        DocumentsContract.deleteDocument(getContext().getContentResolver(), existing);
+                    } catch (Exception ex) {
+                        android.util.Log.w("ElfaroukNative", "SAF delete existing failed before stream write", ex);
+                    }
+                    safUriCache.remove(treeUri.toString() + "|" + normalizeRelPath(relPath));
                 }
-                Uri target = findOrCreateSafPath(treeUri, relPath, true, true, mime);
-                if (target == null) throw new IOException("Cannot create SAF document");
-                os = getContext().getContentResolver().openOutputStream(target, "w");
+                safTargetUri = findOrCreateSafPath(treeUri, relPath, true, true, mime);
+                if (safTargetUri == null) throw new IOException("[PERMISSION_REVOKED] تعذر إنشاء الملف في المجلد الخارجي");
+                os = getContext().getContentResolver().openOutputStream(safTargetUri, "w");
             } else {
-                File target = new File(getInternalFallbackRoot(), relPath);
-                File parent = target.getParentFile();
-                if (parent != null && !parent.exists()) parent.mkdirs();
-                os = new FileOutputStream(target);
+                fallbackTarget = new File(getInternalFallbackRoot(), relPath);
+                File parent = fallbackTarget.getParentFile();
+                if (parent != null && !parent.exists() && !parent.mkdirs()) {
+                    throw new IOException("[IO_FAILED] Cannot prepare internal storage directory");
+                }
+                ensureFreeSpaceForFile(parent != null ? parent : getInternalFallbackRoot(), Math.max(0L, totalBytes));
+                os = new FileOutputStream(fallbackTarget);
             }
 
-            if (os == null) throw new IOException("Cannot open output stream");
+            if (os == null) throw new IOException("[IO_FAILED] Cannot open output stream");
             byte[] buf = new byte[65536];
             long copied = 0;
             int lastPct = -1;
@@ -1688,23 +1923,35 @@ public class ElfaroukNativePlugin extends Plugin {
                 }
             }
             os.flush();
+            if (os instanceof FileOutputStream) {
+                try { ((FileOutputStream) os).getFD().sync(); } catch (Exception ex) { android.util.Log.d("ElfaroukNative", "FD sync skipped", ex); }
+            }
             os.close();
             os = null;
 
             if (directTmp != null && directTarget != null) {
                 if (directTarget.exists()) directTarget.delete();
                 if (!directTmp.renameTo(directTarget)) {
-                    // fallback copy
                     try (FileInputStream fis2 = new FileInputStream(directTmp);
                          FileOutputStream fos2 = new FileOutputStream(directTarget)) {
                         while ((r = fis2.read(buf)) > 0) fos2.write(buf, 0, r);
+                        fos2.flush();
+                        fos2.getFD().sync();
                     }
                     directTmp.delete();
                 }
+                if (!directTarget.exists() || directTarget.length() != copied) {
+                    throw new IOException("[IO_VERIFICATION_FAILED] لم تتطابق مساحة الملف المحفوظ بعد الكتابة");
+                }
+            } else if (fallbackTarget != null && (!fallbackTarget.exists() || fallbackTarget.length() != copied)) {
+                throw new IOException("[IO_VERIFICATION_FAILED] فشل التحقق من الملف الداخلي");
             }
             return copied;
         } finally {
-            if (os != null) try { os.close(); } catch (Exception ignored) {}
+            if (os != null) try { os.close(); } catch (Exception ex) { android.util.Log.d("ElfaroukNative", "Stream close error in finally", ex); }
+            if (directTmp != null && directTmp.exists() && directTarget != null && directTarget.exists()) {
+                directTmp.delete();
+            }
         }
     }
 
@@ -1723,7 +1970,9 @@ public class ElfaroukNativePlugin extends Plugin {
             if (u != null) {
                 try {
                     return DocumentsContract.deleteDocument(getContext().getContentResolver(), u);
-                } catch (Exception ignored) {}
+                } catch (Exception ex) {
+                    android.util.Log.d("ElfaroukNative", "SAF deleteDocument failed", ex);
+                }
             }
         }
         File fb = new File(getInternalFallbackRoot(), relPath);
@@ -1759,7 +2008,9 @@ public class ElfaroukNativePlugin extends Plugin {
         String name = "";
         try (Cursor c = getContext().getContentResolver().query(uri, new String[]{ OpenableColumns.DISPLAY_NAME }, null, null, null)) {
             if (c != null && c.moveToFirst()) name = c.getString(0);
-        } catch (Exception ignored) {}
+        } catch (Exception ex) {
+            android.util.Log.d("ElfaroukNative", "OpenableColumns.DISPLAY_NAME lookup failed", ex);
+        }
         if (name == null || name.trim().isEmpty()) {
             String mime = getContext().getContentResolver().getType(uri);
             String ext = mime != null ? MimeTypeMap.getSingleton().getExtensionFromMimeType(mime) : "bin";
@@ -1850,24 +2101,83 @@ public class ElfaroukNativePlugin extends Plugin {
 
     private void captureReminderTapFromIntent(Intent intent, boolean notifyNow) {
         if (intent == null) return;
+        boolean isStrict = intent.getBooleanExtra("strictDailyFollowUp", false);
         String clientId = intent.getStringExtra("reminderClientId");
-        if (clientId == null || clientId.trim().isEmpty()) return;
+        if (!isStrict && (clientId == null || clientId.trim().isEmpty())) return;
         String logId = intent.getStringExtra("reminderLogId");
         String remId = intent.getStringExtra("reminderId");
+        boolean isAlarm = intent.getBooleanExtra("launchAlarmScreen", false);
         intent.removeExtra("reminderClientId");
         intent.removeExtra("reminderLogId");
         intent.removeExtra("reminderId");
+        intent.removeExtra("strictDailyFollowUp");
+        intent.removeExtra("launchAlarmScreen");
 
         JSObject payload = new JSObject();
         payload.put("hasTap", true);
-        payload.put("clientId", clientId);
+        payload.put("clientId", clientId != null ? clientId : "");
         payload.put("logId", logId != null ? logId : "");
         payload.put("reminderId", remId != null ? remId : "");
+        payload.put("strictDailyFollowUp", isStrict);
+        payload.put("launchAlarmScreen", isAlarm);
         if (notifyNow) {
             notifyListeners("reminderTapped", payload);
         } else {
             pendingReminderTap = payload;
         }
+    }
+
+    @PluginMethod
+    public void getTrustedTimeStatus(PluginCall call) {
+        SharedPreferences prefs = getContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        long wallNow = System.currentTimeMillis();
+        long elapsedNow = SystemClock.elapsedRealtime();
+        long savedUtc = prefs.getLong(KEY_TRUSTED_UTC, 0L);
+        long savedElapsed = prefs.getLong(KEY_TRUSTED_ELAPSED, -1L);
+        long maxSeen = prefs.getLong(KEY_MAX_SEEN_UTC, 0L);
+        String source = prefs.getString(KEY_TRUSTED_SRC, "device_wall");
+
+        long projected = wallNow;
+        boolean tamper = false;
+        if (savedUtc > 0L && savedElapsed >= 0L && elapsedNow >= savedElapsed) {
+            projected = savedUtc + (elapsedNow - savedElapsed);
+            if (Math.abs(wallNow - projected) > 120000L) {
+                tamper = true;
+            }
+        } else if (maxSeen > 0L && wallNow + 45000L < maxSeen) {
+            tamper = true;
+            projected = maxSeen;
+        }
+        long effectiveUtc = Math.max(projected, maxSeen);
+        if (effectiveUtc > maxSeen) {
+            prefs.edit().putLong(KEY_MAX_SEEN_UTC, effectiveUtc).apply();
+        }
+        JSObject ret = new JSObject();
+        ret.put("wallNowMs", wallNow);
+        ret.put("projectedUtcMs", effectiveUtc);
+        ret.put("maxSeenUtcMs", Math.max(maxSeen, effectiveUtc));
+        ret.put("tamperDetected", tamper);
+        ret.put("source", source);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void anchorTrustedUtcTime(PluginCall call) {
+        long trustedUtc = (long) call.getDouble("trustedUtcMs", (double) System.currentTimeMillis());
+        String source = call.getString("source", "network_utc");
+        if (trustedUtc > 1700000000000L) {
+            SharedPreferences prefs = getContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            long prevMax = prefs.getLong(KEY_MAX_SEEN_UTC, 0L);
+            prefs.edit()
+                .putLong(KEY_TRUSTED_UTC, trustedUtc)
+                .putLong(KEY_TRUSTED_ELAPSED, SystemClock.elapsedRealtime())
+                .putLong(KEY_MAX_SEEN_UTC, Math.max(prevMax, trustedUtc))
+                .putString(KEY_TRUSTED_SRC, source)
+                .apply();
+        }
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        call.resolve(ret);
     }
 
     private JSObject buildReminderPermStatus() {
@@ -1934,7 +2244,8 @@ public class ElfaroukNativePlugin extends Plugin {
                 intent.setData(Uri.parse("package:" + getContext().getPackageName()));
                 startActivityForResult(call, intent, "onExactAlarmSettingsResult");
                 return;
-            } catch (Exception ignored) {
+            } catch (Exception ex) {
+                android.util.Log.w("ElfaroukNative", "Failed opening exact alarm settings activity", ex);
             }
         }
         call.resolve(buildReminderPermStatus());
@@ -1973,7 +2284,8 @@ public class ElfaroukNativePlugin extends Plugin {
             if (activeRingtone != null) {
                 try {
                     if (activeRingtone.isPlaying()) activeRingtone.stop();
-                } catch (Exception ignored) {
+                } catch (Exception ex) {
+                    android.util.Log.d("ElfaroukNative", "Ringtone stop warning", ex);
                 }
                 activeRingtone = null;
             }
@@ -2011,7 +2323,8 @@ public class ElfaroukNativePlugin extends Plugin {
                         vib.vibrate(new long[]{0L, 350L, 200L, 350L}, -1);
                     }
                 }
-            } catch (Exception ignored) {
+            } catch (Exception ex) {
+                android.util.Log.w("ElfaroukNative", "Audio focus/ringtone stop error", ex);
             }
         });
         JSObject ret = new JSObject();

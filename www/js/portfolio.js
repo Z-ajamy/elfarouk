@@ -229,7 +229,7 @@ function openPortfolioDetail(wid) {
     ${w.productId && appData.nodes.find(n => n.id === w.productId) ? (() => {
       const pr = appData.nodes.find(n => n.id === w.productId);
       return `<button onclick="if(typeof pushNavReturnContext==='function') pushNavReturnContext('رجوع للمشروع المنفذ'); openTab('products'); openProductDetail('${escAttr(pr.id)}');" class="w-full bg-white dark:bg-zinc-900 rounded-2xl px-3.5 py-2.5 border border-zinc-200 dark:border-zinc-800 flex items-center justify-between text-xs font-bold hover:border-red-500">
-        <span class="flex items-center gap-2"><span class="text-base">${escHtml(pr.emoji || '📦')}</span> المنتج في الكتالوج: <strong class="text-red-600 dark:text-red-400">${escHtml(pr.name)}</strong></span>
+        <span class="flex items-center gap-2">${renderIconHtml(pr.icon || pr.emoji, 'w-4 h-4 text-red-600 dark:text-red-400', 'package')} المنتج في الكتالوج: <strong class="text-red-600 dark:text-red-400">${escHtml(pr.name)}</strong></span>
         <i data-lucide="chevron-left" class="w-4 h-4 text-zinc-400"></i>
       </button>`;
     })() : ''}
@@ -261,13 +261,13 @@ function openPortfolioDetail(wid) {
 async function sharePortfolioToClient(wid, mediaIdx = 0) {
   const w = appData.portfolio.find(x => x.id === wid);
   if (!w) return;
-  let text = `*سابقة أعمال الفاروق إيجيبت (Elfarouk Egypt)*\n📌 *${w.title}*\n📍 المكان: ${w.client ? w.client + ' — ' : ''}${w.area}${w.address ? ' (' + w.address + ')' : ''}\n`;
-  if (w.model) text += `🛠️ الموديل: ${w.model}${w.projectArea ? ' • المساحة: ' + w.projectArea : ''}\n`;
+  let text = `*سابقة أعمال الفاروق إيجيبت (Elfarouk Egypt)*\n*${w.title}*\nالمكان: ${w.client ? w.client + ' — ' : ''}${w.area}${w.address ? ' (' + w.address + ')' : ''}\n`;
+  if (w.model) text += `الموديل: ${w.model}${w.projectArea ? ' • المساحة: ' + w.projectArea : ''}\n`;
   if (w.notes) text += `${w.notes}\n`;
   text = text.trim();
 
   const sorted = getSortedMedia(w);
-  const mediaItem = sorted[mediaIdx] || null;
+  const mediaItem = sorted[mediaIdx] ? { ...sorted[mediaIdx] } : null;
   await shareTextAndMedia(w.title, text, mediaItem);
 }
 
@@ -307,7 +307,7 @@ function buildPortfolioLinkSelects(selProd, selClient, selPrice, prefix) {
     searchable: true,
     options: [
       { value: '', label: '— غير مرتبط بعرض سعر مخصص —' },
-      ...(appData.pricingNodes || []).filter(n => n.type === 'custom_item').map(p => ({ value: p.id, label: p.name, emoji: p.emoji || '📝' }))
+      ...(appData.pricingNodes || []).filter(n => n.type === 'custom_item').map(p => ({ value: p.id, label: p.name, icon: p.icon || p.emoji || 'file-text' }))
     ]
   });
 
@@ -410,6 +410,7 @@ function saveProjectEdits(wid) {
   w.productId = document.getElementById('ewProdId').value || null;
   w.clientId = document.getElementById('ewClientId').value || null;
   w.pricingId = document.getElementById('ewPriceId').value || null;
+  w.updatedAt = nowTrustedMs();
   saveData('portfolio'); closeModal(); openPortfolioDetail(wid); showToast('تم تحديث المشروع والروابط');
 }
 
@@ -419,6 +420,7 @@ function deleteProject(wid) {
     if (w && Array.isArray(w.media)) {
       for (const m of w.media) await deleteMediaBinaryFiles(m);
     }
+    if (typeof recordDeletionTombstone === 'function') recordDeletionTombstone('portfolio', wid);
     appData.portfolio = appData.portfolio.filter(x => x.id !== wid);
     saveData('portfolio'); closePortfolioPage(); renderPortfolio(); showToast('تم حذف المشروع');
   });

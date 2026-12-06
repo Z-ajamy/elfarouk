@@ -16,6 +16,7 @@ PERMISSIONS = [
     ("android.permission.READ_MEDIA_AUDIO", {}),
     ("android.permission.POST_NOTIFICATIONS", {}),
     ("android.permission.SCHEDULE_EXACT_ALARM", {}),
+    ("android.permission.USE_FULL_SCREEN_INTENT", {}),
     ("android.permission.WAKE_LOCK", {}),
     ("android.permission.VIBRATE", {}),
     ("android.permission.RECEIVE_BOOT_COMPLETED", {}),
@@ -130,6 +131,18 @@ def patch_manifest(manifest_path: str) -> None:
     app_el.set(f"{{{ANDROID_NS}}}requestLegacyExternalStorage", "true")
     app_el.set(f"{{{ANDROID_NS}}}largeHeap", "true")
     app_el.set(f"{{{ANDROID_NS}}}networkSecurityConfig", "@xml/network_security_config")
+
+    # Configure MainActivity for fast singleTask resume, full-screen lockscreen alarms, and config retention
+    for act_el in app_el.findall("activity"):
+        act_name = act_el.attrib.get(f"{{{ANDROID_NS}}}name", "")
+        if "MainActivity" in act_name:
+            act_el.set(f"{{{ANDROID_NS}}}launchMode", "singleTask")
+            act_el.set(f"{{{ANDROID_NS}}}showWhenLocked", "true")
+            act_el.set(f"{{{ANDROID_NS}}}turnScreenOn", "true")
+            act_el.set(
+                f"{{{ANDROID_NS}}}configChanges",
+                "orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode",
+            )
 
     # Ensure FileProvider is present
     has_provider = any(

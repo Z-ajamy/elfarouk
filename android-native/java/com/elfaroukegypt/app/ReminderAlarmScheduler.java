@@ -6,6 +6,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.Build;
+import android.util.Log;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -55,7 +56,8 @@ public final class ReminderAlarmScheduler {
                     pi.cancel();
                 }
             }
-        } catch (Exception ignored) {
+        } catch (Exception ex) {
+            Log.w("ElfaroukAlarm", "Error cancelling prior scheduled alarm", ex);
         }
     }
 
@@ -76,6 +78,7 @@ public final class ReminderAlarmScheduler {
                 if (notifId <= 0 || atMs <= now - 15000L) continue;
 
                 long triggerAt = Math.max(atMs, now + 500L);
+                boolean strictDaily = obj.optBoolean("strictDailyFollowUp", false);
                 Intent intent = new Intent(ctx, ReminderAlarmReceiver.class);
                 intent.setAction(ACTION_REMINDER_ALARM);
                 intent.putExtra("notifId", notifId);
@@ -84,6 +87,8 @@ public final class ReminderAlarmScheduler {
                 intent.putExtra("body", obj.optString("body", "لديك موعد متابعة"));
                 intent.putExtra("clientId", obj.optString("clientId", ""));
                 intent.putExtra("logId", obj.optString("logId", ""));
+                intent.putExtra("strictDailyFollowUp", strictDaily);
+                intent.putExtra("launchAlarmScreen", true);
 
                 PendingIntent pi = PendingIntent.getBroadcast(ctx, notifId, intent, piFlags);
                 boolean canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || am.canScheduleExactAlarms();
@@ -95,11 +100,15 @@ public final class ReminderAlarmScheduler {
                         showIntent.putExtra("reminderClientId", obj.optString("clientId", ""));
                         showIntent.putExtra("reminderLogId", obj.optString("logId", ""));
                         showIntent.putExtra("reminderId", obj.optString("id", ""));
+                        showIntent.putExtra("strictDailyFollowUp", strictDaily);
+                        showIntent.putExtra("launchAlarmScreen", true);
                         PendingIntent showPi = PendingIntent.getActivity(ctx, notifId + 50000, showIntent, piFlags);
                         am.setAlarmClock(new AlarmManager.AlarmClockInfo(triggerAt, showPi), pi);
                         continue;
-                    } catch (SecurityException ignored) {
-                    } catch (Exception ignored) {
+                    } catch (SecurityException se) {
+                        Log.w("ElfaroukAlarm", "Exact alarm security exception, falling back", se);
+                    } catch (Exception ex) {
+                        Log.w("ElfaroukAlarm", "AlarmClock schedule failed, falling back", ex);
                     }
                 }
 
@@ -109,10 +118,12 @@ public final class ReminderAlarmScheduler {
                     } else {
                         am.set(AlarmManager.RTC_WAKEUP, triggerAt, pi);
                     }
-                } catch (Exception ignored) {
+                } catch (Exception ex) {
+                    Log.e("ElfaroukAlarm", "Fallback alarm schedule failed", ex);
                 }
             }
-        } catch (Exception ignored) {
+        } catch (Exception ex) {
+            Log.e("ElfaroukAlarm", "Failed parsing scheduled alarms JSON", ex);
         }
     }
 }

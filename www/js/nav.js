@@ -13,7 +13,11 @@ function switchRootTab(tab) {
 }
 
 function getDefaultReturnLabel() {
-  if (activeTab === 'home') return 'رجوع للرئيسية';
+  const staticLabels = {
+    home: 'رجوع للرئيسية',
+    marketing: 'رجوع للتسويق'
+  };
+  if (staticLabels[activeTab]) return staticLabels[activeTab];
   if (activeTab === 'clients' && typeof activeClientId !== 'undefined' && activeClientId) {
     if (typeof _clientProjectPageId !== 'undefined' && _clientProjectPageId) return 'رجوع لصفحة المشروع';
     return 'رجوع لملف العميل';
@@ -97,7 +101,7 @@ function popNavReturnContext() {
   }
 
   requestAnimationFrame(() => {
-    try { window.scrollTo(0, snap.scrollY || 0); } catch (e) {}
+    try { window.scrollTo(0, snap.scrollY || 0); } catch (e) { handleAppError('nav.restoreScroll', e, { silent: true }); }
   });
   return true;
 }
@@ -226,12 +230,97 @@ function handleBackNavigation() {
   return true;
 }
 
+function saveActiveNavState() {
+  try {
+    const snap = {
+      tab: typeof activeTab !== 'undefined' ? activeTab : 'home',
+      activeClientId: typeof activeClientId !== 'undefined' ? activeClientId : null,
+      activeClientProjectId: typeof _activeClientProjectId !== 'undefined' ? _activeClientProjectId : 'all',
+      clientProjectPageId: typeof _clientProjectPageId !== 'undefined' ? _clientProjectPageId : null,
+      folderId: typeof currentFolderId !== 'undefined' ? currentFolderId : null,
+      matFolderId: typeof currentMatFolderId !== 'undefined' ? currentMatFolderId : null,
+      priceFolderId: typeof currentPriceFolderId !== 'undefined' ? currentPriceFolderId : null,
+      pricingDetailMode: typeof _activePricingDetailMode !== 'undefined' ? _activePricingDetailMode : null,
+      pricingDetailId: typeof _activePricingDetailId !== 'undefined' ? _activePricingDetailId : null,
+      scrollY: window.scrollY || 0,
+      ts: typeof nowTrustedMs === 'function' ? nowTrustedMs() : Date.now()
+    };
+    localStorage.setItem('elfarouk_nav_snapshot_v1', JSON.stringify(snap));
+  } catch (e) {
+    handleAppError('nav.saveState', e, { silent: true });
+  }
+}
+
+function restoreActiveNavState() {
+  try {
+    const raw = localStorage.getItem('elfarouk_nav_snapshot_v1');
+    if (!raw) return false;
+    const snap = JSON.parse(raw);
+    if (!snap || typeof snap !== 'object') return false;
+    const ageMs = Math.abs((typeof nowTrustedMs === 'function' ? nowTrustedMs() : Date.now()) - (Number(snap.ts) || 0));
+    if (ageMs > 24 * 60 * 60 * 1000) return false;
+
+    const validTabs = new Set(['home', 'products', 'materials', 'marketing', 'clients', 'calculator', 'portfolio', 'calendar', 'backup']);
+    const targetTab = validTabs.has(snap.tab) ? snap.tab : 'home';
+
+    if (typeof currentFolderId !== 'undefined' && snap.folderId) currentFolderId = snap.folderId;
+    if (typeof currentMatFolderId !== 'undefined' && snap.matFolderId) currentMatFolderId = snap.matFolderId;
+    if (typeof currentPriceFolderId !== 'undefined' && snap.priceFolderId) currentPriceFolderId = snap.priceFolderId;
+    if (typeof _activeClientProjectId !== 'undefined' && snap.activeClientProjectId) _activeClientProjectId = snap.activeClientProjectId;
+    if (typeof _clientProjectPageId !== 'undefined') _clientProjectPageId = snap.clientProjectPageId || null;
+
+    if (targetTab === 'clients' && snap.activeClientId && (appData.clients || []).some(c => c.id === snap.activeClientId)) {
+      if (typeof openTab === 'function') openTab('clients');
+      if (typeof openClient === 'function') openClient(snap.activeClientId, snap.clientProjectPageId || null);
+    } else if (typeof openTab === 'function') {
+      openTab(targetTab);
+      if (targetTab === 'calculator' && snap.pricingDetailMode === 'custom' && snap.pricingDetailId && typeof openCustomBuilder === 'function') {
+        openCustomBuilder(snap.pricingDetailId);
+      } else if (targetTab === 'calculator' && snap.pricingDetailMode === 'general' && snap.pricingDetailId && typeof openGeneralCalc === 'function') {
+        openGeneralCalc(snap.pricingDetailId);
+      } else if (targetTab === 'calculator' && snap.pricingDetailMode === 'excel' && snap.pricingDetailId && typeof openExcelViewer === 'function') {
+        openExcelViewer(snap.pricingDetailId);
+      }
+    }
+    if (snap.scrollY > 0) {
+      setTimeout(() => {
+        try { window.scrollTo(0, snap.scrollY); } catch (e) { handleAppError('nav.restoreScrollPos', e, { silent: true }); }
+      }, 30);
+    }
+    return true;
+  } catch (e) {
+    handleAppError('nav.restoreState', e, { silent: true });
+    return false;
+  }
+}
+
 function initBackButtonSupport() {
+  window.addEventListener('pagehide', () => saveActiveNavState());
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+      saveActiveNavState();
+    } else if (document.visibilityState === 'visible') {
+      if (typeof syncTrustedTime === 'function') syncTrustedTime();
+      if (typeof retryPendingStorageWrites === 'function') retryPendingStorageWrites(true);
+    }
+  });
   const capApp = getCapPlugin('App');
   if (capApp && capApp.addListener) {
-    capApp.addListener('backButton', () => {
-      handleBackNavigation();
-    });
+    try {
+      capApp.addListener('appStateChange', ({ isActive }) => {
+        if (!isActive) {
+          saveActiveNavState();
+        } else {
+          if (typeof checkPendingNativeReminderTap === 'function') checkPendingNativeReminderTap();
+          if (typeof retryPendingStorageWrites === 'function') retryPendingStorageWrites(true);
+        }
+      });
+      capApp.addListener('backButton', () => {
+        handleBackNavigation();
+      });
+    } catch (e) {
+      handleAppError('nav.capAppListener', e, { silent: true });
+    }
   }
   try {
     history.pushState({ guard: true }, '');
@@ -240,5 +329,7 @@ function initBackButtonSupport() {
         history.pushState({ guard: true }, '');
       }
     });
-  } catch (e) {}
+  } catch (e) {
+    handleAppError('nav.initPopstate', e, { silent: true });
+  }
 }

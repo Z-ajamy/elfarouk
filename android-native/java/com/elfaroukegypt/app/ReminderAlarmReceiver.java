@@ -11,6 +11,7 @@ import android.media.AudioAttributes;
 import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Build;
+import android.util.Log;
 
 import androidx.core.app.NotificationCompat;
 
@@ -27,6 +28,8 @@ public class ReminderAlarmReceiver extends BroadcastReceiver {
         String clientId = intent.getStringExtra("clientId");
         String logId = intent.getStringExtra("logId");
         String reminderId = intent.getStringExtra("reminderId");
+        boolean strictDailyFollowUp = intent.getBooleanExtra("strictDailyFollowUp", false);
+        boolean launchAlarmScreen = intent.getBooleanExtra("launchAlarmScreen", true);
 
         if (title == null || title.trim().isEmpty()) title = "تذكير عميل — الفاروق إيجيبت";
         if (body == null || body.trim().isEmpty()) body = "لديك موعد متابعة مسجل";
@@ -66,6 +69,8 @@ public class ReminderAlarmReceiver extends BroadcastReceiver {
         tapIntent.putExtra("reminderClientId", clientId != null ? clientId : "");
         tapIntent.putExtra("reminderLogId", logId != null ? logId : "");
         tapIntent.putExtra("reminderId", reminderId != null ? reminderId : "");
+        tapIntent.putExtra("strictDailyFollowUp", strictDailyFollowUp);
+        tapIntent.putExtra("launchAlarmScreen", launchAlarmScreen);
 
         int flags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0);
         PendingIntent tapPi = PendingIntent.getActivity(context, notifId, tapIntent, flags);
@@ -80,6 +85,7 @@ public class ReminderAlarmReceiver extends BroadcastReceiver {
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setDefaults(NotificationCompat.DEFAULT_LIGHTS | NotificationCompat.DEFAULT_VIBRATE)
             .setVibrate(new long[]{0L, 450L, 250L, 450L, 250L, 600L})
+            .setFullScreenIntent(tapPi, true)
             .setAutoCancel(true)
             .setContentIntent(tapPi);
 
@@ -89,8 +95,10 @@ public class ReminderAlarmReceiver extends BroadcastReceiver {
 
         try {
             nm.notify(notifId, builder.build());
-        } catch (SecurityException ignored) {
-        } catch (Exception ignored) {
+        } catch (SecurityException se) {
+            Log.w("ElfaroukAlarm", "Notification permission missing when displaying alarm", se);
+        } catch (Exception ex) {
+            Log.e("ElfaroukAlarm", "Failed to show alarm notification", ex);
         }
     }
 }

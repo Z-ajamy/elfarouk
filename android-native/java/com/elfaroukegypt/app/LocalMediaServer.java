@@ -82,7 +82,7 @@ public class LocalMediaServer {
     public synchronized void stop() {
         running = false;
         if (serverSocket != null) {
-            try { serverSocket.close(); } catch (IOException ignored) {}
+            try { serverSocket.close(); } catch (IOException ex) { android.util.Log.d("ElfaroukServer", "ServerSocket close error", ex); }
             serverSocket = null;
         }
     }
@@ -189,7 +189,7 @@ public class LocalMediaServer {
                             return;
                         }
                         isPartial = true;
-                    } catch (NumberFormatException ignored) {}
+                    } catch (NumberFormatException nfe) { android.util.Log.d("ElfaroukServer", "Invalid byte range header", nfe); }
                 }
             }
 
@@ -228,10 +228,10 @@ public class LocalMediaServer {
         if (target.safUri != null && target.contentResolver != null) {
             try (AssetFileDescriptor afd = target.contentResolver.openAssetFileDescriptor(target.safUri, "r")) {
                 if (afd != null && afd.getLength() >= 0) return afd.getLength();
-            } catch (Exception ignored) {}
+            } catch (Exception ex) { android.util.Log.d("ElfaroukServer", "AFD length query failed", ex); }
             try (ParcelFileDescriptor pfd = target.contentResolver.openFileDescriptor(target.safUri, "r")) {
                 if (pfd != null && pfd.getStatSize() >= 0) return pfd.getStatSize();
-            } catch (Exception ignored) {}
+            } catch (Exception ex) { android.util.Log.d("ElfaroukServer", "PFD statSize query failed", ex); }
         }
         return -1;
     }
@@ -324,7 +324,7 @@ public class LocalMediaServer {
                     String k = URLDecoder.decode(pair.substring(0, eq), "UTF-8");
                     String v = URLDecoder.decode(pair.substring(eq + 1), "UTF-8");
                     map.put(k, v);
-                } catch (Exception ignored) {}
+                } catch (Exception ex) { android.util.Log.d("ElfaroukServer", "Query decode skipped", ex); }
             }
         }
         return map;

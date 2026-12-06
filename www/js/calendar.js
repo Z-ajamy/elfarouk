@@ -198,8 +198,8 @@ function renderDraftRemindersUI() {
           <div class="bg-white dark:bg-zinc-900 border border-amber-200/80 dark:border-zinc-700 rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]">
             <div class="min-w-0 flex-1">
               <div class="font-bold text-zinc-900 dark:text-zinc-100 flex items-center gap-1.5 flex-wrap">
-                <span>📅 ${escHtml(formatDateFriendlyAr(r.date))}</span>
-                <span class="text-red-600 dark:text-red-400 font-extrabold">⏰ ${escHtml(formatTime12hAr(r.time))}</span>
+                <span class="inline-flex items-center gap-1"><i data-lucide="calendar" class="w-3 h-3 text-zinc-500"></i> ${escHtml(formatDateFriendlyAr(r.date))}</span>
+                <span class="text-red-600 dark:text-red-400 font-extrabold inline-flex items-center gap-1"><i data-lucide="alarm-clock" class="w-3 h-3"></i> ${escHtml(formatTime12hAr(r.time))}</span>
               </div>
               ${r.desc ? `<div class="text-[10px] text-zinc-500 dark:text-zinc-400 truncate mt-0.5">${escHtml(r.desc)}</div>` : ''}
             </div>
@@ -306,7 +306,7 @@ function openReminderModal(opts = {}) {
     if (!clients.length) {
       document.getElementById('uiReminderBody').innerHTML = `
         <div class="text-center py-6 space-y-3 text-xs">
-          <div class="text-3xl">👥</div>
+          <div class="w-12 h-12 rounded-2xl bg-red-50 dark:bg-red-950/50 text-red-600 mx-auto flex items-center justify-center"><i data-lucide="users" class="w-6 h-6"></i></div>
           <div class="font-bold text-zinc-600 dark:text-zinc-300">أضف عميلاً أولاً لتتمكن من ربط الموعد بملاحظته</div>
           <button type="button" onclick="closeReminderModal(); openTab('clients'); openAddClientModal();" class="bg-red-600 text-white px-4 py-2.5 rounded-xl font-bold">+ إضافة عميل جديد</button>
         </div>`;
@@ -412,7 +412,7 @@ function renderRemModalQueuedList(list) {
       <div class="text-[10px] font-extrabold text-zinc-500">المنبهات المضافة لهذه الملاحظة (${list.length}):</div>
       ${list.map(r => `
         <div class="text-[11px] font-bold flex items-center gap-1.5 flex-wrap text-zinc-800 dark:text-zinc-200">
-          <span>🔔 ${escHtml(r.date)}</span>
+          <span class="inline-flex items-center gap-1"><i data-lucide="bell" class="w-3 h-3 text-red-600"></i> ${escHtml(r.date)}</span>
           <span class="text-red-600 dark:text-red-400">${escHtml(formatTime12hAr(r.time))}</span>
           ${r.desc ? `<span class="text-zinc-500 font-normal truncate">— ${escHtml(r.desc)}</span>` : ''}
         </div>`).join('')}
@@ -770,7 +770,9 @@ async function openMultiStopDailyRouteMaps(dateStr) {
         chooserTitle: 'فتح خط السير في خرائط جوجل'
       });
       return;
-    } catch (e) {}
+    } catch (e) {
+      handleAppError('calendar.openMultiStopRouteMaps', e, { silent: true });
+    }
   }
   window.open(url, '_blank');
 }
@@ -778,7 +780,7 @@ async function openMultiStopDailyRouteMaps(dateStr) {
 function renderDailyVisitRouteView(sec, permBanner, all) {
   const targetDate = _calSelectedDate || localDateStr();
   const today = localDateStr();
-  const now = Date.now();
+  const now = nowTrustedMs();
   const dayStops = all.filter(x => x.reminder.date === targetDate);
   const activeRaw = dayStops.filter(x => !x.reminder.done);
   const doneRaw = dayStops.filter(x => !!x.reminder.done).sort((a, b) => (a.reminder.atMs || 0) - (b.reminder.atMs || 0));
@@ -805,10 +807,10 @@ function renderDailyVisitRouteView(sec, permBanner, all) {
             </div>
             <div class="min-w-0 flex-1">
               <div class="flex items-center gap-1.5 flex-wrap">
-                <span class="text-xs font-extrabold text-red-600 dark:text-red-400">⏰ ${escHtml(formatTime12hAr(reminder.time))}</span>
+                <span class="text-xs font-extrabold text-red-600 dark:text-red-400 inline-flex items-center gap-1"><i data-lucide="alarm-clock" class="w-3.5 h-3.5"></i> ${escHtml(formatTime12hAr(reminder.time))}</span>
                 ${distBadge}
                 ${hasLink
-                  ? `<span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900">📍 رابط محفوظ</span>`
+                  ? `<span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900 inline-flex items-center gap-1"><i data-lucide="map-pin" class="w-3 h-3"></i> رابط محفوظ</span>`
                   : `<button type="button" onclick="openClientLocationModal('${escAttr(client.id)}')" class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-900 hover:border-amber-500">+ أضف لوكيشن</button>`}
               </div>
               <div class="text-sm font-extrabold font-display text-zinc-900 dark:text-white mt-0.5 truncate">${escHtml(client.name)}</div>
@@ -849,7 +851,7 @@ function renderDailyVisitRouteView(sec, permBanner, all) {
       </div>`;
   }).join('') : `
     <div class="text-center py-9 bg-white dark:bg-zinc-900 rounded-2xl border border-dashed border-zinc-300 dark:border-zinc-700 space-y-2.5">
-      <div class="text-3xl">🗺️</div>
+      <div class="w-12 h-12 rounded-2xl bg-blue-50 dark:bg-blue-950/50 text-blue-600 mx-auto flex items-center justify-center"><i data-lucide="map" class="w-6 h-6"></i></div>
       <div class="text-xs font-bold text-zinc-500">لا توجد زيارات مجدولة ليوم ${escHtml(formatDateFriendlyAr(targetDate))}</div>
       <button type="button" onclick="openReminderModal({ mode: 'calendar', defaultDate: '${escAttr(targetDate)}' })"
         class="bg-red-600 text-white px-4 py-2 rounded-xl text-xs font-bold">+ جدولة زيارة لعميل في هذا اليوم</button>
@@ -858,7 +860,7 @@ function renderDailyVisitRouteView(sec, permBanner, all) {
   const doneHtml = doneRaw.length ? `
     <details class="bg-white dark:bg-zinc-900 rounded-2xl border border-zinc-200 dark:border-zinc-800 shadow-sm overflow-hidden">
       <summary class="px-4 py-3 text-xs font-extrabold cursor-pointer select-none flex items-center justify-between text-emerald-700 dark:text-emerald-400">
-        <span>زيارات مكتملة (${doneRaw.length}) ✓</span>
+        <span class="inline-flex items-center gap-1"><i data-lucide="check-circle-2" class="w-4 h-4"></i> زيارات مكتملة (${doneRaw.length})</span>
         <i data-lucide="chevron-down" class="w-4 h-4"></i>
       </summary>
       <div class="px-3 pb-3 space-y-2 border-t border-zinc-100 dark:border-zinc-800 pt-2">
@@ -893,8 +895,8 @@ function renderDailyVisitRouteView(sec, permBanner, all) {
     </div>
 
     <div class="grid grid-cols-2 gap-1.5 bg-zinc-200/70 dark:bg-zinc-800/80 p-1 rounded-2xl text-xs font-extrabold">
-      <button type="button" onclick="setCalendarViewMode('calendar')" class="py-2 rounded-xl text-zinc-700 dark:text-zinc-300">📅 التقويم والمنبهات</button>
-      <button type="button" onclick="setCalendarViewMode('route')" class="py-2 rounded-xl bg-white dark:bg-zinc-900 text-blue-600 dark:text-blue-400 shadow-sm">🚗 خط سير اليوم</button>
+      <button type="button" onclick="setCalendarViewMode('calendar')" class="py-2 rounded-xl text-zinc-700 dark:text-zinc-300 flex items-center justify-center gap-1"><i data-lucide="calendar-days" class="w-3.5 h-3.5"></i> التقويم والمنبهات</button>
+      <button type="button" onclick="setCalendarViewMode('route')" class="py-2 rounded-xl bg-white dark:bg-zinc-900 text-blue-600 dark:text-blue-400 shadow-sm flex items-center justify-center gap-1"><i data-lucide="car" class="w-3.5 h-3.5"></i> خط سير اليوم</button>
     </div>
 
     ${permBanner}
@@ -910,8 +912,8 @@ function renderDailyVisitRouteView(sec, permBanner, all) {
       </div>
       <div class="flex flex-wrap items-center gap-1.5">
         ${targetDate !== today ? `<button type="button" onclick="jumpRouteToday()" class="px-2.5 py-1.5 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-[11px] font-bold">العودة لليوم</button>` : ''}
-        <button type="button" onclick="toggleRouteSmartOrder()" class="px-2.5 py-1.5 rounded-xl border text-[11px] font-bold ${_routeSmartOrder ? 'bg-blue-600 text-white border-blue-600' : 'bg-zinc-50 dark:bg-zinc-800 border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200'}">
-          ${_routeSmartOrder ? '✓ مرتب حسب الأقرب جغرافياً' : 'ترتيب حسب الأقرب جغرافياً'}
+        <button type="button" onclick="toggleRouteSmartOrder()" class="px-2.5 py-1.5 rounded-xl border text-[11px] font-bold inline-flex items-center gap-1 ${_routeSmartOrder ? 'bg-blue-600 text-white border-blue-600' : 'bg-zinc-50 dark:bg-zinc-800 border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200'}">
+          ${_routeSmartOrder ? '<i data-lucide="check" class="w-3 h-3"></i> مرتب حسب الأقرب جغرافياً' : 'ترتيب حسب الأقرب جغرافياً'}
         </button>
         ${orderedActive.length >= 1 ? `
           <button type="button" onclick="openMultiStopDailyRouteMaps('${escAttr(targetDate)}')" class="flex-1 py-1.5 px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-extrabold flex items-center justify-center gap-1 shadow-sm">
@@ -935,6 +937,7 @@ async function refreshNativeReminderPermStatus() {
     _nativePermCache = await native.getReminderPermissionStatus();
     return _nativePermCache;
   } catch (e) {
+    handleAppError('calendar.refreshPerm', e, { silent: true });
     return null;
   }
 }
@@ -949,7 +952,9 @@ async function ensureNativeReminderPermissionIfNeeded() {
       await native.requestNotificationPermission();
       _nativePermCache = await native.getReminderPermissionStatus();
     }
-  } catch (e) {}
+  } catch (e) {
+    handleAppError('calendar.ensurePerm', e, { silent: true });
+  }
 }
 
 async function requestCalendarPermissionsUI() {
@@ -1139,7 +1144,7 @@ function renderCalendarTabBody(sec, permSt) {
       </div>`;
   }).join('') : `
     <div class="text-center py-10 bg-white dark:bg-zinc-900 rounded-2xl border border-dashed border-zinc-300 dark:border-zinc-700 space-y-2">
-      <div class="text-3xl">🗓️</div>
+      <div class="w-12 h-12 rounded-2xl bg-red-50 dark:bg-red-950/40 text-red-600 mx-auto flex items-center justify-center"><i data-lucide="calendar-days" class="w-6 h-6"></i></div>
       <div class="text-xs font-bold text-zinc-500">لا توجد منبهات في هذه القائمة</div>
       <button type="button" onclick="openReminderModal({ mode: 'calendar', defaultDate: '${escAttr(_calSelectedDate || today)}' })"
         class="bg-red-600 text-white px-4 py-2 rounded-xl text-xs font-bold">+ إضافة موعد وملاحظة لعميل</button>
@@ -1162,8 +1167,8 @@ function renderCalendarTabBody(sec, permSt) {
     </div>
 
     <div class="grid grid-cols-2 gap-1.5 bg-zinc-200/70 dark:bg-zinc-800/80 p-1 rounded-2xl text-xs font-extrabold">
-      <button type="button" onclick="setCalendarViewMode('calendar')" class="py-2 rounded-xl bg-white dark:bg-zinc-900 text-red-600 dark:text-red-400 shadow-sm">📅 التقويم والمنبهات</button>
-      <button type="button" onclick="setCalendarViewMode('route')" class="py-2 rounded-xl text-zinc-700 dark:text-zinc-300 flex items-center justify-center gap-1">🚗 خط سير اليوم (${todayCount})</button>
+      <button type="button" onclick="setCalendarViewMode('calendar')" class="py-2 rounded-xl bg-white dark:bg-zinc-900 text-red-600 dark:text-red-400 shadow-sm flex items-center justify-center gap-1"><i data-lucide="calendar-days" class="w-3.5 h-3.5"></i> التقويم والمنبهات</button>
+      <button type="button" onclick="setCalendarViewMode('route')" class="py-2 rounded-xl text-zinc-700 dark:text-zinc-300 flex items-center justify-center gap-1"><i data-lucide="car" class="w-3.5 h-3.5"></i> خط سير اليوم (${todayCount})</button>
     </div>
 
     ${permBanner}
@@ -1199,7 +1204,7 @@ function renderCalendarTabBody(sec, permSt) {
     ${selectedCount > 0 ? `
       <div class="bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900 rounded-2xl px-3 py-2 flex items-center justify-between gap-2 text-xs">
         <span class="font-bold text-blue-800 dark:text-blue-200">زيارات يوم ${escHtml(formatDateFriendlyAr(_calSelectedDate))}: ${selectedCount}</span>
-        <button type="button" onclick="openDailyRouteTab('${escAttr(_calSelectedDate)}')" class="px-2.5 py-1 rounded-xl bg-blue-600 text-white text-[11px] font-extrabold shrink-0">عرض خط السير 🚗</button>
+        <button type="button" onclick="openDailyRouteTab('${escAttr(_calSelectedDate)}')" class="px-2.5 py-1 rounded-xl bg-blue-600 text-white text-[11px] font-extrabold shrink-0 inline-flex items-center gap-1"><i data-lucide="car" class="w-3.5 h-3.5"></i> عرض خط السير</button>
       </div>` : ''}
 
     <div class="space-y-2.5">
@@ -1267,8 +1272,12 @@ function updateHeaderCalendarBadge(allCached) {
   }
 }
 
+function getAllScheduledReminders() {
+  return getAllReminders();
+}
+
 function syncAllScheduledReminders() {
-  const now = Date.now();
+  const now = nowTrustedMs();
   const all = getAllReminders();
   updateHeaderCalendarBadge(all);
 
@@ -1301,7 +1310,7 @@ function syncAllScheduledReminders() {
     clearTimeout(_syncAlarmsTimer);
     _syncAlarmsTimer = setTimeout(() => {
       try {
-        const payload = activeFuture.slice(0, 120).map(({ client, log, reminder }) => ({
+        const payload = activeFuture.slice(0, 118).map(({ client, log, reminder }) => ({
           id: reminder.id,
           notifId: deterministicNotifId(reminder.id),
           atMs: reminder.atMs,
@@ -1310,8 +1319,28 @@ function syncAllScheduledReminders() {
           clientId: client.id,
           logId: log.id
         }));
+        if (typeof isStrictFollowUpEnabled === 'function' && isStrictFollowUpEnabled()) {
+          const followPending = getPendingStrictFollowUpClients();
+          if (followPending.length > 0) {
+            const nextNoon = getNextStrictFollowUpNoonMs();
+            if (nextNoon > now - 60000) {
+              payload.push({
+                id: 'strict_daily_followup',
+                notifId: 771200,
+                atMs: Math.max(now + 5000, nextNoon),
+                strictDailyFollowUp: true,
+                title: 'المتابعة الصارمة اليومية (12:00 ظهراً)',
+                body: `لديك ${followPending.length} عملاء قيد المتابعة بانتظار تسجيل الموقف اليومي`,
+                clientId: followPending[0].id,
+                logId: ''
+              });
+            }
+          }
+        }
         native.syncAlarms({ alarmsJson: JSON.stringify(payload) });
-      } catch (e) {}
+      } catch (e) {
+        handleAppError('calendar.syncAlarms', e, { silent: true });
+      }
     }, 60);
   }
 }
@@ -1337,20 +1366,22 @@ function playSingleChimeNotes() {
       osc.start(ctx.currentTime + idx * 0.14);
       osc.stop(ctx.currentTime + idx * 0.14 + 0.38);
     });
-  } catch (e) {}
+  } catch (e) {
+    handleAppError('calendar.playChime', e, { silent: true });
+  }
 }
 
 function playAlarmRingSound() {
   stopAlarmRingSound();
   const native = getNativePlugin();
   if (native && native.startAlarmRingtone) {
-    try { native.startAlarmRingtone(); } catch (e) {}
+    try { native.startAlarmRingtone(); } catch (e) { handleAppError('calendar.startNativeRing', e, { silent: true }); }
   }
   playSingleChimeNotes();
-  try { if (navigator.vibrate) navigator.vibrate([300, 150, 300, 150, 400]); } catch (e) {}
+  try { if (navigator.vibrate) navigator.vibrate([300, 150, 300, 150, 400]); } catch (e) { handleAppError('calendar.vibrate1', e, { silent: true }); }
   _alarmChimeInterval = setInterval(() => {
     playSingleChimeNotes();
-    try { if (navigator.vibrate) navigator.vibrate([250, 150, 250]); } catch (e) {}
+    try { if (navigator.vibrate) navigator.vibrate([250, 150, 250]); } catch (e) { handleAppError('calendar.vibrate2', e, { silent: true }); }
   }, 2400);
   _alarmAutoStopTimer = setTimeout(() => stopAlarmRingSound(), 20000);
 }
@@ -1362,15 +1393,26 @@ function stopAlarmRingSound() {
   _alarmAutoStopTimer = null;
   const native = getNativePlugin();
   if (native && native.stopAlarmRingtone) {
-    try { native.stopAlarmRingtone(); } catch (e) {}
+    try { native.stopAlarmRingtone(); } catch (e) { handleAppError('calendar.stopNativeRing', e, { silent: true }); }
   }
 }
 
+let _alarmClockTicker = null;
+
 function closeAlarmRingOverlay() {
   stopAlarmRingSound();
+  clearInterval(_alarmClockTicker);
+  _alarmClockTicker = null;
   const overlay = document.getElementById('alarmRingOverlay');
   if (overlay) overlay.classList.add('hidden');
   _activeRingItems = [];
+}
+
+function updateAlarmClockFace() {
+  const clkEl = document.getElementById('alarmClockNow');
+  if (!clkEl) return;
+  const info = typeof formatUtcOrMsToLocalHm === 'function' ? formatUtcOrMsToLocalHm(nowTrustedMs()) : null;
+  clkEl.textContent = info && info.hhmm24 ? info.hhmm24 : localTimeStr();
 }
 
 function showInAppAlarmModal(dueItems) {
@@ -1380,13 +1422,17 @@ function showInAppAlarmModal(dueItems) {
   const body = document.getElementById('alarmRingBody');
   if (!overlay || !body) return;
 
+  updateAlarmClockFace();
+  clearInterval(_alarmClockTicker);
+  _alarmClockTicker = setInterval(updateAlarmClockFace, 1000);
+
   body.innerHTML = dueItems.map(({ client, log, reminder }) => `
-    <div class="bg-zinc-50 dark:bg-zinc-800/80 border border-red-200 dark:border-red-900/70 rounded-2xl p-3 space-y-2 text-xs">
+    <div class="bg-white/10 backdrop-blur-md border border-white/20 rounded-2xl p-3.5 space-y-2.5 text-xs text-white">
       <div class="flex items-start justify-between gap-2">
         <div class="min-w-0">
-          <div class="text-sm font-extrabold font-display text-zinc-900 dark:text-white">${escHtml(client.name)}</div>
-          <div class="text-[11px] font-bold text-red-600 dark:text-red-400 mt-0.5">
-            ⏰ ${escHtml(formatTime12hAr(reminder.time))} • ${escHtml(formatDateFriendlyAr(reminder.date))}
+          <div class="text-sm font-extrabold font-display text-white">${escHtml(client.name)}</div>
+          <div class="text-[11px] font-bold text-red-300 mt-0.5 inline-flex items-center gap-1">
+            <i data-lucide="alarm-clock" class="w-3.5 h-3.5"></i> ${escHtml(formatTime12hAr(reminder.time))} • ${escHtml(formatDateFriendlyAr(reminder.date))}
           </div>
         </div>
         <div class="flex items-center gap-1 shrink-0">
@@ -1395,15 +1441,17 @@ function showInAppAlarmModal(dueItems) {
           ${(client.mapsUrl || client.area) ? `<button type="button" onclick="stopAlarmRingSound(); openLocationTargetByClientId('${escAttr(client.id)}', 'chooser')" class="px-2 py-1 rounded-xl bg-blue-600 text-white text-[11px] font-bold">الموقع</button>` : ''}
         </div>
       </div>
-      ${reminder.desc ? `<div class="bg-amber-50 dark:bg-amber-950/50 text-amber-900 dark:text-amber-200 font-bold px-2.5 py-1.5 rounded-xl">${escHtml(reminder.desc)}</div>` : ''}
-      ${log.text ? `<div class="text-zinc-600 dark:text-zinc-300 text-[11px] leading-relaxed whitespace-pre-wrap">${escHtml(log.text)}</div>` : ''}
-      <div class="grid grid-cols-3 gap-1.5 pt-1">
+      ${reminder.desc ? `<div class="bg-amber-500/20 border border-amber-400/30 text-amber-100 font-bold px-2.5 py-1.5 rounded-xl">${escHtml(reminder.desc)}</div>` : ''}
+      ${log.text ? `<div class="text-zinc-200 text-[11px] leading-relaxed whitespace-pre-wrap">${escHtml(log.text)}</div>` : ''}
+      <div class="grid grid-cols-4 gap-1.5 pt-1">
         <button type="button" onclick="acknowledgeRingItem('${escAttr(client.id)}', '${escAttr(log.id)}', '${escAttr(reminder.id)}')"
-          class="py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-[11px]">✓ تم</button>
+          class="py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-[11px] flex items-center justify-center gap-1"><i data-lucide="check" class="w-3.5 h-3.5"></i> تم</button>
         <button type="button" onclick="snoozeRingItem('${escAttr(client.id)}', '${escAttr(log.id)}', '${escAttr(reminder.id)}', 10)"
-          class="py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-extrabold text-[11px]">تأجيل 10د</button>
+          class="py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-extrabold text-[11px]">10د</button>
+        <button type="button" onclick="snoozeRingItem('${escAttr(client.id)}', '${escAttr(log.id)}', '${escAttr(reminder.id)}', 60)"
+          class="py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-extrabold text-[11px]">1س</button>
         <button type="button" onclick="openClientNoteFromReminder('${escAttr(client.id)}', '${escAttr(log.id)}')"
-          class="py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white font-extrabold text-[11px]">فتح الملاحظة</button>
+          class="py-2.5 rounded-xl bg-white/15 hover:bg-white/25 text-white font-extrabold text-[11px]">الملف</button>
       </div>
     </div>`).join('');
 
@@ -1483,15 +1531,33 @@ function checkDueReminders() {
   }
 }
 
+function handleNativeAlarmTapPayload(res) {
+  if (!res || !res.hasTap) return;
+  if (res.strictDailyFollowUp || res.reminderId === 'strict_daily_followup') {
+    openStrictFollowUpModal(true);
+    return;
+  }
+  if (res.launchAlarmScreen && res.clientId && res.reminderId) {
+    const ctx = findReminderContext(res.clientId, res.logId || '', res.reminderId);
+    if (ctx) {
+      showInAppAlarmModal([ctx]);
+      return;
+    }
+  }
+  if (res.clientId) {
+    openClientNoteFromReminder(res.clientId, res.logId || '');
+  }
+}
+
 async function checkPendingNativeReminderTap() {
   const native = getNativePlugin();
   if (!native || !native.getPendingReminderTap) return;
   try {
     const res = await native.getPendingReminderTap();
-    if (res && res.hasTap && res.clientId) {
-      openClientNoteFromReminder(res.clientId, res.logId || '');
-    }
-  } catch (e) {}
+    handleNativeAlarmTapPayload(res);
+  } catch (e) {
+    handleAppError('calendar.getPendingReminderTap', e, { silent: true });
+  }
 }
 
 function startReminderMonitor() {
@@ -1503,7 +1569,9 @@ function startReminderMonitor() {
         _alarmAudioCtx = new AC();
         if (_alarmAudioCtx.state === 'suspended') _alarmAudioCtx.resume();
       }
-    } catch (e) {}
+    } catch (e) {
+      handleAppError('calendar.unlockAudio', e, { silent: true });
+    }
     window.removeEventListener('pointerdown', unlock);
     window.removeEventListener('keydown', unlock);
   };
@@ -1514,19 +1582,210 @@ function startReminderMonitor() {
   if (native && native.addListener) {
     try {
       native.addListener('reminderTapped', (info) => {
-        if (info && info.clientId) {
-          openClientNoteFromReminder(info.clientId, info.logId || '');
-        }
+        handleNativeAlarmTapPayload({ ...info, hasTap: true });
       });
-    } catch (e) {}
+    } catch (e) {
+      handleAppError('calendar.addListener', e, { silent: true });
+    }
   }
 
+  syncStrictFollowUpToggleUi();
   syncAllScheduledReminders();
   checkDueReminders();
   checkPendingNativeReminderTap();
+  checkStrictDailyFollowUp(false);
 
   clearInterval(_remCheckInterval);
   _remCheckInterval = setInterval(() => {
     checkDueReminders();
-  }, 10000);
+    checkStrictDailyFollowUp(false);
+  }, 15000);
+}
+
+/* ==================== STRICT DAILY 12:00 PM FOLLOW-UP SYSTEM ==================== */
+const STRICT_FOLLOWUP_ENABLED_KEY = 'elfarouk_strict_followup';
+const STRICT_FOLLOWUP_SNOOZE_KEY = 'elfarouk_strict_snooze_until';
+const STRICT_FOLLOWUP_DONE_KEY = 'elfarouk_strict_done_date';
+
+function isStrictFollowUpEnabled() {
+  try { return localStorage.getItem(STRICT_FOLLOWUP_ENABLED_KEY) !== 'false'; } catch (e) { return true; }
+}
+
+function setStrictFollowUpEnabled(val) {
+  const flag = !!val;
+  try { localStorage.setItem(STRICT_FOLLOWUP_ENABLED_KEY, flag ? 'true' : 'false'); } catch (e) { handleAppError('calendar.setStrictFlag', e, { silent: true }); }
+  syncStrictFollowUpToggleUi();
+  syncAllScheduledReminders();
+}
+
+function toggleStrictFollowUpSetting() {
+  const next = !isStrictFollowUpEnabled();
+  setStrictFollowUpEnabled(next);
+  showToast(next ? 'تم تفعيل المتابعة الصارمة الساعة 12:00 ظ' : 'تم إيقاف التنبيه التلقائي للمتابعة الصارمة');
+}
+
+function syncStrictFollowUpToggleUi() {
+  const btn = document.getElementById('strictFollowUpToggleBtn');
+  if (!btn) return;
+  const on = isStrictFollowUpEnabled();
+  btn.textContent = on ? 'مفعل' : 'معطل';
+  btn.className = on
+    ? 'px-2.5 py-1.5 rounded-lg bg-red-600 text-white text-[11px] font-bold'
+    : 'px-2.5 py-1.5 rounded-lg bg-zinc-300 dark:bg-zinc-700 text-zinc-700 dark:text-zinc-200 text-[11px] font-bold';
+}
+
+function getNextStrictFollowUpNoonMs() {
+  const now = new Date();
+  const noon = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12, 0, 0, 0);
+  if (now.getTime() >= noon.getTime()) {
+    noon.setDate(noon.getDate() + 1);
+  }
+  return noon.getTime();
+}
+
+function getStrictCheckedTodaySet() {
+  const day = localDateStr();
+  try {
+    const raw = JSON.parse(localStorage.getItem(`elfarouk_strict_checked_${day}`) || '[]');
+    return new Set(Array.isArray(raw) ? raw : []);
+  } catch (e) {
+    return new Set();
+  }
+}
+
+function markStrictClientCheckedToday(cid) {
+  const day = localDateStr();
+  const s = getStrictCheckedTodaySet();
+  s.add(String(cid));
+  try {
+    localStorage.setItem(`elfarouk_strict_checked_${day}`, JSON.stringify(Array.from(s)));
+  } catch (e) {
+    handleAppError('calendar.markStrictChecked', e, { silent: true });
+  }
+}
+
+function getPendingStrictFollowUpClients() {
+  const checked = getStrictCheckedTodaySet();
+  return (appData.clients || [])
+    .filter(c => c && c.statusId === 'st_follow' && !checked.has(String(c.id)))
+    .sort((a, b) => (Number(a.updatedAt) || 0) - (Number(b.updatedAt) || 0));
+}
+
+function checkStrictDailyFollowUp(force = false) {
+  if (!appData || !Array.isArray(appData.clients)) return;
+  if (!force && !isStrictFollowUpEnabled()) return;
+  const now = new Date();
+  const today = localDateStr(now);
+  if (!force) {
+    if (now.getHours() < 12) return;
+    try {
+      if (localStorage.getItem(STRICT_FOLLOWUP_DONE_KEY) === today) return;
+      const snoozeUntil = Number(localStorage.getItem(STRICT_FOLLOWUP_SNOOZE_KEY) || 0);
+      if (snoozeUntil > nowTrustedMs()) return;
+    } catch (e) {
+      handleAppError('calendar.checkStrictState', e, { silent: true });
+    }
+  }
+  const pending = getPendingStrictFollowUpClients();
+  if (pending.length > 0) {
+    openStrictFollowUpModal(force);
+  }
+}
+
+function openStrictFollowUpModal(force = false) {
+  const overlay = document.getElementById('strictFollowUpOverlay');
+  const body = document.getElementById('strictFollowUpBody');
+  if (!overlay || !body) return;
+  const pending = getPendingStrictFollowUpClients();
+
+  if (!pending.length) {
+    if (force) {
+      body.innerHTML = `
+        <div class="text-center py-6 space-y-2 text-xs">
+          <div class="w-12 h-12 rounded-2xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 mx-auto flex items-center justify-center">
+            <i data-lucide="check-circle-2" class="w-6 h-6"></i>
+          </div>
+          <div class="font-extrabold text-sm">أحسنت! تمت متابعة جميع عملاء «متابعة» لليوم.</div>
+          <button type="button" onclick="closeStrictFollowUpModal()" class="px-4 py-2 rounded-xl bg-zinc-900 dark:bg-red-600 text-white font-bold">إغلاق</button>
+        </div>`;
+      overlay.classList.remove('hidden');
+      renderLucide(overlay);
+    } else {
+      try { localStorage.setItem(STRICT_FOLLOWUP_DONE_KEY, localDateStr()); } catch (e) { handleAppError('calendar.setStrictDone', e, { silent: true }); }
+      closeStrictFollowUpModal();
+    }
+    return;
+  }
+
+  body.innerHTML = pending.map(c => {
+    const phoneNorm = typeof normalizeEgyptPhone === 'function' ? normalizeEgyptPhone(c.phone || '') : { tel: c.phone || '', wa: c.phone || '' };
+    const lastLog = (c.logs && c.logs.length) ? c.logs[c.logs.length - 1] : null;
+    const lastHm = lastLog && typeof formatUtcOrMsToLocalHm === 'function'
+      ? formatUtcOrMsToLocalHm(lastLog.createdAtUtc || lastLog.createdAt || lastLog.date)
+      : { displayHm: '' };
+    return `
+      <div class="bg-zinc-50 dark:bg-zinc-800/70 border border-zinc-200 dark:border-zinc-700 rounded-2xl p-3 space-y-2 text-xs">
+        <div class="flex items-start justify-between gap-2">
+          <div class="min-w-0">
+            <button type="button" onclick="closeStrictFollowUpModal(); openClientById('${escAttr(c.id)}')" class="text-sm font-extrabold text-right hover:text-red-600 truncate block max-w-full">${escHtml(c.name)}</button>
+            <div class="text-[11px] text-zinc-500">${escHtml(c.phone || 'بدون رقم')} • ${escHtml(c.area || 'غير محدد')}</div>
+            ${lastHm.displayHm ? `<div class="text-[10px] text-zinc-400 mt-0.5" dir="ltr">آخر تحديث: ${escHtml(lastHm.displayHm)}</div>` : ''}
+          </div>
+          <div class="flex items-center gap-1 shrink-0">
+            ${phoneNorm.tel ? `<a href="tel:${escAttr(phoneNorm.tel)}" class="p-1.5 rounded-lg bg-zinc-900 text-white"><i data-lucide="phone" class="w-3.5 h-3.5"></i></a>` : ''}
+            ${phoneNorm.wa ? `<button type="button" onclick="openWhatsAppBusiness('${escAttr(c.phone || '')}', '')" class="p-1.5 rounded-lg bg-emerald-600 text-white"><i data-lucide="message-circle" class="w-3.5 h-3.5"></i></button>` : ''}
+          </div>
+        </div>
+        ${lastLog && lastLog.text ? `<div class="text-[11px] bg-white dark:bg-zinc-900 p-2 rounded-xl border border-zinc-200 dark:border-zinc-800 line-clamp-2 text-zinc-600 dark:text-zinc-300">${escHtml(lastLog.text)}</div>` : ''}
+        <textarea id="strictNote_${escAttr(c.id)}" rows="2" placeholder="اكتب ما تم اليوم مع العميل (تواصل، عرض جديد، موعد)..." class="w-full p-2 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-xl"></textarea>
+        <div class="flex items-center gap-1.5">
+          <button type="button" onclick="saveStrictFollowUpNoteForClient('${escAttr(c.id)}')" class="flex-1 py-2 px-3 rounded-xl bg-red-600 hover:bg-red-700 text-white font-extrabold flex items-center justify-center gap-1">
+            <i data-lucide="check" class="w-3.5 h-3.5"></i> تسجيل المتابعة الآن
+          </button>
+          <button type="button" onclick="closeStrictFollowUpModal(); openFailureReasonModal('${escAttr(c.id)}', 'st_fail', '')" class="py-2 px-2.5 rounded-xl bg-zinc-200 dark:bg-zinc-700 text-zinc-800 dark:text-zinc-100 font-bold text-[11px]">
+            فشل تعاقد
+          </button>
+        </div>
+      </div>`;
+  }).join('');
+
+  overlay.classList.remove('hidden');
+  renderLucide(overlay);
+}
+
+function closeStrictFollowUpModal() {
+  const overlay = document.getElementById('strictFollowUpOverlay');
+  if (overlay) overlay.classList.add('hidden');
+}
+
+function saveStrictFollowUpNoteForClient(cid) {
+  const note = trimOf(`strictNote_${cid}`);
+  if (!note) {
+    showToast('اكتب ملاحظة توضح موقف العميل اليوم أولاً');
+    return;
+  }
+  if (typeof appendClientLogEntry === 'function') {
+    appendClientLogEntry(cid, { type: 'follow', text: `متابعة يومية:\n${note}` }, '', true);
+  }
+  markStrictClientCheckedToday(cid);
+  const remaining = getPendingStrictFollowUpClients();
+  if (!remaining.length) {
+    try { localStorage.setItem(STRICT_FOLLOWUP_DONE_KEY, localDateStr()); } catch (e) { handleAppError('calendar.setStrictDoneSave', e, { silent: true }); }
+    closeStrictFollowUpModal();
+    if (typeof activeTab !== 'undefined' && activeTab === 'home' && typeof renderHomeTab === 'function') renderHomeTab();
+    showToast('تم استكمال جميع متابعات اليوم بنجاح');
+  } else {
+    openStrictFollowUpModal(true);
+    showToast('تم حفظ المتابعة — باقي ' + remaining.length);
+  }
+}
+
+function snoozeStrictFollowUpOneHour() {
+  try {
+    localStorage.setItem(STRICT_FOLLOWUP_SNOOZE_KEY, String(nowTrustedMs() + 60 * 60 * 1000));
+  } catch (e) {
+    handleAppError('calendar.snoozeStrict', e, { silent: true });
+  }
+  closeStrictFollowUpModal();
+  showToast('تم تأجيل المتابعة الصارمة لمدة ساعة واحدة');
 }

@@ -1,14 +1,14 @@
 // Elfarouk Egypt — App Bootstrap & Shared UI Helpers
 function initTheme() {
   let dark = false;
-  try { dark = localStorage.getItem(THEME_KEY) === 'dark'; } catch (e) {}
+  try { dark = localStorage.getItem(THEME_KEY) === 'dark'; } catch (e) { handleAppError('app.initTheme', e, { silent: true }); }
   document.documentElement.classList.toggle('dark', dark);
   updateThemeIcon(dark);
 }
 
 function toggleTheme() {
   const isDark = document.documentElement.classList.toggle('dark');
-  try { localStorage.setItem(THEME_KEY, isDark ? 'dark' : 'light'); } catch (e) {}
+  try { localStorage.setItem(THEME_KEY, isDark ? 'dark' : 'light'); } catch (e) { handleAppError('app.toggleTheme', e, { silent: true }); }
   updateThemeIcon(isDark);
 }
 
@@ -69,7 +69,9 @@ async function openExternalBrowserUrl(rawUrl, chooserTitle = 'فتح الراب�
     try {
       await native.openLocationUrl({ url: safe, chooserTitle });
       return;
-    } catch (e) {}
+    } catch (e) {
+      handleAppError('app.openExternalUrlNative', e, { silent: true });
+    }
   }
   window.open(safe, '_blank', 'noopener,noreferrer');
 }
@@ -85,6 +87,7 @@ function getSavedMusicLinks() {
     const arr = JSON.parse(raw);
     return Array.isArray(arr) ? arr.filter(x => x && x.url) : [];
   } catch (e) {
+    handleAppError('app.getMusicLinks', e, { silent: true });
     return [];
   }
 }
@@ -92,9 +95,11 @@ function getSavedMusicLinks() {
 function setSavedMusicLinks(list) {
   try {
     localStorage.setItem(MUSIC_LINKS_KEY, JSON.stringify(list || []));
-  } catch (e) {}
+  } catch (e) {
+    handleAppError('app.setMusicLinks', e, { silent: true });
+  }
   if (typeof writeExternalMetaMarker === 'function') {
-    writeExternalMetaMarker().catch(() => {});
+    writeExternalMetaMarker().catch(err => handleAppError('app.metaMarkerMusic', err, { silent: true }));
   }
 }
 
@@ -130,18 +135,19 @@ function renderMusicFabMenu() {
   const links = getSavedMusicLinks();
   const itemsHtml = links.map((item, idx) => `
     <button type="button" onclick="event.stopPropagation(); openMusicLinkByIdx(${idx})" title="${escAttr(item.url)}"
-      class="w-11 h-11 rounded-full bg-white dark:bg-zinc-900 border-2 border-red-500/80 shadow-lg flex items-center justify-center text-xl hover:scale-110 active:scale-95 transition animate-fade-up">
-      ${escHtml(item.emoji || '🎧')}
+      class="w-11 h-11 rounded-full bg-white dark:bg-zinc-900 border-2 border-red-500/80 shadow-lg flex items-center justify-center text-red-600 dark:text-red-400 hover:scale-110 active:scale-95 transition animate-fade-up">
+      ${renderIconHtml(item.icon || item.emoji, 'w-5 h-5', 'headphones')}
     </button>
   `).join('');
 
   const addBtnHtml = `
     <button type="button" onclick="event.stopPropagation(); closeMusicFabMenu(); openAddMusicLinkModal()" title="إضافة رابط موسيقى جديد"
-      class="w-11 h-11 rounded-full bg-zinc-900 dark:bg-zinc-800 hover:bg-zinc-800 text-white border border-white/25 shadow-lg flex items-center justify-center text-lg font-black hover:scale-110 active:scale-95 transition animate-fade-up">
-      +
+      class="w-11 h-11 rounded-full bg-zinc-900 dark:bg-zinc-800 hover:bg-zinc-800 text-white border border-white/25 shadow-lg flex items-center justify-center font-black hover:scale-110 active:scale-95 transition animate-fade-up">
+      <i data-lucide="plus" class="w-5 h-5"></i>
     </button>`;
 
   menu.innerHTML = itemsHtml + addBtnHtml;
+  renderLucide(menu);
 }
 
 function toggleMusicFabMenu() {
@@ -167,14 +173,24 @@ function openMusicLinkByIdx(idx) {
   openExternalBrowserUrl(item.url, 'تشغيل الرابط عبر');
 }
 
-function setMusicEmojiPreset(emoji) {
+function setMusicEmojiPreset(iconName) {
   const inp = document.getElementById('musicEmojiInput');
-  if (inp) inp.value = emoji;
+  if (inp) inp.value = iconName;
+  const prev = document.getElementById('musicIconPreview');
+  if (prev) {
+    prev.innerHTML = renderIconHtml(iconName, 'w-5 h-5');
+    renderLucide(prev);
+  }
+  document.querySelectorAll('.music-preset-btn').forEach(btn => {
+    const active = btn.dataset.icon === iconName;
+    btn.classList.toggle('border-red-600', active);
+    btn.classList.toggle('bg-red-50', active);
+  });
 }
 
 function openAddMusicLinkModal() {
   const links = getSavedMusicLinks();
-  const presets = ['🎧', '🎵', '🎶', '📻', '🎷', '🚗', '🔥', '☪️'];
+  const presets = ['headphones', 'music', 'disc-3', 'radio', 'mic-2', 'car', 'flame', 'moon'];
   const savedRows = links.length ? `
     <div class="border-t border-zinc-200 dark:border-zinc-700 pt-2.5 space-y-1.5">
       <div class="text-[11px] font-bold text-zinc-500">الروابط المحفوظة (${links.length}):</div>
@@ -182,7 +198,7 @@ function openAddMusicLinkModal() {
         ${links.map((x, idx) => `
           <div class="flex items-center justify-between gap-2 p-2 rounded-xl bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700">
             <button type="button" onclick="openMusicLinkByIdx(${idx})" class="flex items-center gap-2 min-w-0 flex-1 text-right">
-              <span class="text-lg shrink-0">${escHtml(x.emoji || '🎧')}</span>
+              <span class="w-8 h-8 rounded-xl bg-red-50 dark:bg-red-950/50 text-red-600 dark:text-red-400 flex items-center justify-center shrink-0">${renderIconHtml(x.icon || x.emoji, 'w-4 h-4', 'headphones')}</span>
               <span class="text-[11px] font-bold truncate text-zinc-700 dark:text-zinc-200" dir="ltr">${escHtml(x.url)}</span>
             </button>
             <button type="button" onclick="deleteMusicLinkByIdx(${idx})" class="p-1 text-zinc-400 hover:text-red-600 shrink-0"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
@@ -193,11 +209,14 @@ function openAddMusicLinkModal() {
 
   openModal('إضافة رابط موسيقى / استماع سريع', `
     <div class="space-y-3 text-xs">
-      <p class="text-[11px] text-zinc-500 leading-relaxed">أضف رابط Spotify أو YouTube Music أو SoundCloud مع إيموجي مميز ليفتح مباشرة بضغطة واحدة من زر الموسيقى العائم.</p>
+      <p class="text-[11px] text-zinc-500 leading-relaxed">أضف رابط Spotify أو YouTube Music أو SoundCloud مع أيقونة مميزة ليفتح مباشرة بضغطة واحدة من زر الموسيقى العائم.</p>
       <div class="grid grid-cols-4 gap-2">
         <div>
-          <label class="block text-[10px] font-bold text-zinc-500 mb-1">الإيموجي</label>
-          <input id="musicEmojiInput" value="🎧" class="w-full p-2.5 text-center text-lg bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
+          <label class="block text-[10px] font-bold text-zinc-500 mb-1">الأيقونة</label>
+          <input id="musicEmojiInput" type="hidden" value="headphones" />
+          <div id="musicIconPreview" class="w-10 h-10 rounded-xl bg-red-50 dark:bg-red-950/50 text-red-600 flex items-center justify-center border border-red-200 dark:border-red-900">
+            <i data-lucide="headphones" class="w-5 h-5"></i>
+          </div>
         </div>
         <div class="col-span-3">
           <div class="flex items-center justify-between mb-1">
@@ -208,7 +227,7 @@ function openAddMusicLinkModal() {
         </div>
       </div>
       <div class="flex items-center gap-1.5 flex-wrap">
-        ${presets.map(em => `<button type="button" onclick="setMusicEmojiPreset('${em}')" class="w-8 h-8 rounded-xl bg-zinc-100 dark:bg-zinc-800 hover:bg-red-50 border border-zinc-200 dark:border-zinc-700 text-base flex items-center justify-center">${em}</button>`).join('')}
+        ${presets.map(ic => `<button type="button" data-icon="${ic}" onclick="setMusicEmojiPreset('${ic}')" class="music-preset-btn w-9 h-9 rounded-xl bg-zinc-100 dark:bg-zinc-800 hover:bg-red-50 border border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200 flex items-center justify-center">${renderIconHtml(ic, 'w-4 h-4')}</button>`).join('')}
       </div>
       <button type="button" onclick="saveNewMusicLink()" class="w-full bg-red-600 hover:bg-red-700 text-white py-2.5 rounded-xl font-bold">حفظ الرابط</button>
       ${savedRows}
@@ -216,12 +235,12 @@ function openAddMusicLinkModal() {
 }
 
 function saveNewMusicLink() {
-  const emoji = (document.getElementById('musicEmojiInput')?.value || '').trim() || '🎧';
+  const icon = resolveIconName(document.getElementById('musicEmojiInput')?.value || '', 'headphones');
   const rawUrl = document.getElementById('musicUrlInput')?.value || '';
   const url = normalizeMusicUrl(rawUrl);
   if (!url) return showToast('أدخل رابطاً صحيحاً يبدأ بـ https://');
   const links = getSavedMusicLinks();
-  links.push({ id: uid('mus'), emoji, url });
+  links.push({ id: uid('mus'), icon, url });
   setSavedMusicLinks(links);
   closeModal();
   renderMusicFabMenu();
@@ -260,7 +279,7 @@ function openTab(tab, resetToRoot = false) {
     stopActiveVoiceRecorderIfAny(true);
   }
   activeTab = tab;
-  ['home', 'products', 'materials', 'calculator', 'clients', 'portfolio', 'calendar', 'backup'].forEach(id => {
+  ['home', 'products', 'materials', 'marketing', 'clients', 'calculator', 'portfolio', 'calendar', 'backup'].forEach(id => {
     const sec = document.getElementById('tab-' + id);
     if (sec) sec.classList.toggle('hidden', id !== tab);
     const nav = document.getElementById('nav-' + id);
@@ -288,6 +307,7 @@ function openTab(tab, resetToRoot = false) {
   if (tab === 'home' && typeof renderHomeTab === 'function') { renderHomeTab(); }
   if (tab === 'products') { closeProductPage(); renderProductsGrid(); }
   if (tab === 'materials') { closeMaterialPage(); renderMaterials(); }
+  if (tab === 'marketing' && typeof renderMarketingTab === 'function') { renderMarketingTab(); }
   if (tab === 'calculator') { closePricingPage(); renderPricingGrid(); }
   if (tab === 'clients') {
     if (resetToRoot) activeClientId = null;
@@ -297,10 +317,22 @@ function openTab(tab, resetToRoot = false) {
   if (tab === 'calendar' && typeof renderCalendarTab === 'function') { renderCalendarTab(); }
   if (tab === 'backup') {
     updateStorageStatusUI();
+    if (typeof syncStrictFollowUpToggleUi === 'function') syncStrictFollowUpToggleUi();
+    const clkWarn = document.getElementById('clockTamperNotice');
+    const cInfo = typeof getTrustedClockBadgeInfo === 'function' ? getTrustedClockBadgeInfo() : null;
+    if (clkWarn) {
+      if (cInfo && cInfo.suspectedRollback) {
+        clkWarn.textContent = 'تنبيه أمان الساعة: تم اكتشاف إرجاع أو تعديل في ساعة الجهاز؛ السجلات محمية بالساعة الدولية الموثوقة (HLC).';
+        clkWarn.classList.remove('hidden');
+      } else {
+        clkWarn.classList.add('hidden');
+      }
+    }
     renderLucide(byId('tab-backup'));
   }
   if (typeof updateHeaderCalendarBadge === 'function') updateHeaderCalendarBadge();
   syncAllSearchClearButtons();
+  if (typeof saveActiveNavState === 'function') saveActiveNavState();
 }
 
 function syncSearchClearBtnForInput(inputEl) {
@@ -354,25 +386,35 @@ window.onload = async () => {
       capApp.addListener('appStateChange', ({ isActive }) => {
         if (isActive) {
           recheckStorageOnResume();
+          if (typeof syncTrustedTime === 'function') syncTrustedTime();
           if (typeof checkDueReminders === 'function') checkDueReminders();
           if (typeof checkPendingNativeReminderTap === 'function') checkPendingNativeReminderTap();
+          if (typeof checkStrictDailyFollowUp === 'function') checkStrictDailyFollowUp(false);
+        } else {
+          if (typeof saveActiveNavState === 'function') saveActiveNavState();
         }
       });
-    } catch (e) {}
+    } catch (e) {
+      handleAppError('app.capAppStateChange', e, { silent: true });
+    }
   }
   window.addEventListener('focus', () => {
     recheckStorageOnResume();
     if (typeof checkDueReminders === 'function') checkDueReminders();
+    if (typeof checkStrictDailyFollowUp === 'function') checkStrictDailyFollowUp(false);
   });
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) {
       recheckStorageOnResume();
       if (typeof checkDueReminders === 'function') checkDueReminders();
+      if (typeof checkStrictDailyFollowUp === 'function') checkStrictDailyFollowUp(false);
     }
   });
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       if (_musicFabOpen) { closeMusicFabMenu(); return; }
+      const strictMod = document.getElementById('strictFollowUpOverlay');
+      if (strictMod && !strictMod.classList.contains('hidden')) { closeStrictFollowUpModal(); return; }
       const alarm = document.getElementById('alarmRingOverlay');
       if (alarm && !alarm.classList.contains('hidden')) { closeAlarmRingOverlay(); return; }
       const lb = document.getElementById('lightbox');
@@ -394,9 +436,12 @@ window.onload = async () => {
     }
   });
 
-  openTab('home');
+  if (typeof syncTrustedTime === 'function') syncTrustedTime();
+  const restored = typeof restoreActiveNavState === 'function' ? restoreActiveNavState() : false;
+  if (!restored) openTab('home');
   const elapsed = Date.now() - splashStartedAt;
-  const minHold = Math.max(0, 750 - elapsed);
+  const minHold = (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('elfarouk_booted')) ? 0 : Math.max(0, 120 - elapsed);
+  try { if (typeof sessionStorage !== 'undefined') sessionStorage.setItem('elfarouk_booted', '1'); } catch (e) { handleAppError('app.sessionBootFlag', e, { silent: true }); }
   clearTimeout(splashFailsafe);
   setTimeout(hideAppSplashOverlay, minHold);
 };

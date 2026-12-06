@@ -53,7 +53,7 @@ function getMaterialGroupPath(gid) {
 
 function getMaterialGroupPathText(gid) {
   const path = getMaterialGroupPath(gid);
-  return path.map(g => `${g.emoji ? g.emoji + ' ' : ''}${g.name}`).join(' › ');
+  return path.map(g => g.name).join(' › ');
 }
 
 function closeMaterialPage() {
@@ -104,7 +104,7 @@ function renderMaterials() {
       </button>
       ${path.map((g, idx) => `
         <span class="text-zinc-400">/</span>
-        <button onclick="navigateMatGroup('${escAttr(g.id)}')" class="font-bold ${idx === path.length - 1 ? 'text-red-600 dark:text-red-400' : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'}">${escHtml(g.emoji || '')} ${escHtml(g.name)}</button>
+        <button onclick="navigateMatGroup('${escAttr(g.id)}')" class="font-bold ${idx === path.length - 1 ? 'text-red-600 dark:text-red-400' : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'} inline-flex items-center gap-1">${renderIconHtml(g.icon || g.emoji, 'w-3.5 h-3.5', 'folder')} ${escHtml(g.name)}</button>
       `).join('')}
     </div>
     ${activeGroup ? `
@@ -134,7 +134,7 @@ function renderMaterials() {
           <span class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300">${badgeParts.join(' • ')}</span>
         </div>
         <div onclick="navigateMatGroup('${escAttr(g.id)}')" class="flex-1 flex flex-col items-center justify-center py-2 cursor-pointer w-full">
-          <div class="w-14 h-14 rounded-2xl bg-zinc-100 dark:bg-zinc-800/90 flex items-center justify-center text-3xl mb-2 shadow-inner">${escHtml(g.emoji || '📁')}</div>
+          <div class="w-14 h-14 rounded-2xl bg-zinc-100 dark:bg-zinc-800/90 flex items-center justify-center mb-2 shadow-inner">${renderIconHtml(g.icon || g.emoji, 'w-7 h-7 text-red-600 dark:text-red-400', 'folder')}</div>
           <div class="text-xs font-extrabold leading-snug line-clamp-2">${escHtml(g.name)}</div>
         </div>
         <div class="w-full flex items-center justify-between pt-1.5 border-t border-zinc-100 dark:border-zinc-800 text-[10px]">
@@ -175,7 +175,7 @@ function renderMaterials() {
   if (!activeGroup) {
     grid.innerHTML = subGroups.length ? subGroups.map(renderGroupTile).join('') : `
       <div class="col-span-2 sm:col-span-3 text-center py-12 bg-white dark:bg-zinc-900 rounded-2xl border border-dashed border-zinc-300 dark:border-zinc-700 space-y-2">
-        <div class="text-3xl">🧱</div>
+        <div class="w-12 h-12 rounded-2xl bg-red-50 dark:bg-red-950/40 text-red-600 mx-auto flex items-center justify-center"><i data-lucide="boxes" class="w-6 h-6"></i></div>
         <div class="text-xs font-bold text-zinc-500">لا توجد مجلدات خامات بعد</div>
         <button onclick="openAddMaterialGroupModal(null)" class="bg-red-600 text-white px-4 py-2 rounded-xl text-xs font-bold">+ إضافة مجلد</button>
       </div>`;
@@ -195,7 +195,7 @@ function renderMaterials() {
       ? visible.map(x => x.kind === 'group' ? renderGroupTile(x.group) : renderMatItemTile(x.gid, x.item)).join('') + (rem > 0 ? `<div class="col-span-2 sm:col-span-3 pt-1"><button onclick="loadMoreMaterials()" class="w-full py-2.5 rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-xs font-extrabold text-red-600">عرض المزيد (متبقي ${rem})</button></div>` : '')
       : `
       <div class="col-span-2 sm:col-span-3 text-center py-12 bg-white dark:bg-zinc-900 rounded-2xl border border-dashed border-zinc-300 dark:border-zinc-700 space-y-2.5">
-        <div class="text-3xl">🧵</div>
+        <div class="w-12 h-12 rounded-2xl bg-red-50 dark:bg-red-950/40 text-red-600 mx-auto flex items-center justify-center"><i data-lucide="layers" class="w-6 h-6"></i></div>
         <div class="text-xs font-bold text-zinc-500">هذا المجلد فارغ حالياً</div>
         <div class="flex items-center justify-center gap-2 flex-wrap">
           <button onclick="openAddMaterialItemModal('${escAttr(activeGroup.id)}')" class="bg-red-600 text-white px-3.5 py-2 rounded-xl text-xs font-bold">+ إضافة خامة</button>
@@ -226,7 +226,7 @@ function renderMatItemTile(gid, i) {
             ${buildMediaThumbImgTag(hero, 'w-full h-full object-cover transition-opacity')}
             ${hero && hero.kind === 'video' ? `<span class="absolute bottom-1.5 right-1.5 w-6 h-6 rounded-full bg-black/70 text-white flex items-center justify-center shadow-sm"><i data-lucide="play" class="w-3 h-3 fill-white"></i></span>` : ''}
           </div>
-        ` : `<div class="w-14 h-14 rounded-2xl bg-zinc-100 dark:bg-zinc-800/90 flex items-center justify-center text-3xl mb-2 shadow-inner">${escHtml(i.emoji || '🧵')}</div>`}
+        ` : `<div class="w-14 h-14 rounded-2xl bg-zinc-100 dark:bg-zinc-800/90 flex items-center justify-center mb-2 shadow-inner">${renderIconHtml(i.icon || i.emoji, 'w-7 h-7 text-red-600 dark:text-red-400', 'layers')}</div>`}
         <div class="text-xs font-extrabold leading-snug line-clamp-2">${escHtml(i.name)}</div>
       </div>
       <div class="w-full flex items-center justify-between pt-1.5 border-t border-zinc-100 dark:border-zinc-800 text-[10px]">
@@ -295,11 +295,11 @@ function openMaterialDetail(mid) {
 
     <div class="bg-white dark:bg-zinc-900 rounded-2xl p-3.5 border border-zinc-200 dark:border-zinc-800 shadow-sm flex items-start gap-3">
       <div onclick="${heroItem ? `openLightbox('${escAttr(item.id)}', ${heroIdx}, 'material')` : ''}" class="w-24 h-24 rounded-2xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 flex items-center justify-center overflow-hidden shrink-0 ${heroItem ? 'cursor-pointer' : ''} relative">
-        ${renderHeroThumbContent(heroItem, `<span class="text-4xl">${escHtml(item.emoji || '🧵')}</span>`)}
+        ${renderHeroThumbContent(heroItem, renderIconHtml(item.icon || item.emoji, 'w-9 h-9 text-red-600 dark:text-red-400', 'layers'))}
       </div>
       <div class="flex-1 min-w-0 pt-0.5">
         <div class="flex items-center gap-1.5">
-          <span class="text-lg leading-none">${escHtml(item.emoji || '')}</span>
+          ${renderIconHtml(item.icon || item.emoji, 'w-4 h-4 text-red-600 dark:text-red-400 shrink-0', 'layers')}
           <h2 class="text-base font-extrabold font-display text-zinc-900 dark:text-white truncate">${escHtml(item.name)}</h2>
         </div>
         <p class="text-xs text-zinc-600 dark:text-zinc-300 mt-1 leading-relaxed whitespace-pre-wrap">${escHtml(item.note || 'لا توجد ملاحظات')}</p>
@@ -345,11 +345,11 @@ async function shareMaterialToClient(mid, mediaIdx = 0) {
   if (!found) return;
   const { group, item } = found;
   const filledSpecs = getFilledSpecsList(group, item);
-  let text = `*الفاروق إيجيبت (Elfarouk Egypt)*\n📌 *خامة: ${item.name}*\n`;
-  if (item.warranty && item.warranty !== '-') text += `🛡️ الضمان: ${item.warranty}\n`;
+  let text = `*الفاروق إيجيبت (Elfarouk Egypt)*\n• *خامة: ${item.name}*\n`;
+  if (item.warranty && item.warranty !== '-') text += `• الضمان: ${item.warranty}\n`;
   if (item.note) text += `${item.note}\n`;
   if (filledSpecs.length) {
-    text += `\n📋 *المواصفات الفنية:*\n`;
+    text += `\n*المواصفات الفنية:*\n`;
     filledSpecs.forEach(sp => { text += `• ${sp.label}: ${sp.value}\n`; });
   }
   text = text.trim();
@@ -407,13 +407,28 @@ function openMaterialSettingsModal(mid) {
     value: group.id,
     title: 'نقل الخامة إلى مجلد آخر',
     searchable: (appData.materialGroups || []).length > 6,
-    options: (appData.materialGroups || []).map(g => ({ value: g.id, label: getMaterialGroupPathText(g.id) || g.name, emoji: g.emoji || '🧱' }))
+    options: (appData.materialGroups || []).map(g => ({ value: g.id, label: getMaterialGroupPathText(g.id) || g.name, icon: g.icon || g.emoji || 'layers' }))
+  });
+  const matIconOpts = [
+    { value: 'layers', label: 'قماش / طبقات', icon: 'layers' },
+    { value: 'shield-check', label: 'عازل / حماية', icon: 'shield-check' },
+    { value: 'wrench', label: 'معادن / إكسسوار', icon: 'wrench' },
+    { value: 'zap', label: 'موتور / كهرباء', icon: 'zap' },
+    { value: 'lightbulb', label: 'إضاءة', icon: 'lightbulb' },
+    { value: 'grid-2x2', label: 'شاتر / زجاج', icon: 'grid-2x2' },
+    { value: 'ruler', label: 'قطاعات / مقاسات', icon: 'ruler' }
+  ];
+  const emIconSelect = renderCustomSelect({
+    id: 'emIcon',
+    value: resolveIconName(item.icon || item.emoji, 'layers'),
+    title: 'أيقونة الخامة',
+    options: matIconOpts
   });
   openModal(`إعدادات: ${item.name}`, `
     <div class="space-y-2.5 text-xs">
-      <div class="grid grid-cols-4 gap-2">
-        <input id="emEmoji" value="${escAttr(item.emoji || '🧵')}" class="col-span-1 p-2.5 text-center text-lg bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
-        <input id="emName" value="${escAttr(item.name)}" class="col-span-3 p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl font-bold" />
+      <div class="grid grid-cols-3 gap-2">
+        <div>${emIconSelect}</div>
+        <input id="emName" value="${escAttr(item.name)}" class="col-span-2 p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl font-bold" />
       </div>
       <div>
         <label class="block text-[11px] font-bold text-zinc-500 mb-1">مجموعة الخامة (المجلد)</label>
@@ -443,7 +458,7 @@ function saveMaterialEdits(mid) {
   const name = document.getElementById('emName').value.trim();
   if (!name) return showToast('اكتب اسم الخامة أولاً');
   it.name = name;
-  it.emoji = document.getElementById('emEmoji').value.trim() || '🧵';
+  it.icon = valOf('emIcon', 'layers');
   it.priceMethod = document.getElementById('emMethod').value;
   it.cost = Math.max(0, Number(document.getElementById('emCost').value) || 0);
   it.manufacturer = document.getElementById('emMfg').value.trim();
@@ -451,6 +466,7 @@ function saveMaterialEdits(mid) {
   it.warranty = document.getElementById('emWarranty').value.trim() || '-';
   it.note = document.getElementById('emNote').value.trim();
   it.specs = collectSpecInputs();
+  it.updatedAt = nowTrustedMs();
   const targetGroupId = valOf('emGroupId', oldGroup.id);
   if (targetGroupId && targetGroupId !== oldGroup.id) {
     const newGroup = (appData.materialGroups || []).find(g => g.id === targetGroupId);
@@ -492,10 +508,7 @@ function openAddMaterialGroupModal(parentGroupId = null) {
   });
   openModal(parentGrp ? `إنشاء مجلد فرعي داخل: ${parentGrp.name}` : 'إضافة مجلد ماتيريالز رئيسي', `
     <div class="space-y-2.5 text-xs">
-      <div class="grid grid-cols-4 gap-2">
-        <input id="mgEmoji" value="📁" class="col-span-1 p-2.5 text-center text-lg bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
-        <input id="mgName" placeholder="اسم المجلد (مثلاً: أقمشة ألماني / إكسسوارات)" class="col-span-3 p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl font-bold" />
-      </div>
+      <input id="mgName" placeholder="اسم المجلد (مثلاً: أقمشة ألماني / إكسسوارات)" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl font-bold" />
       <div>
         <label class="block text-[11px] font-bold mb-1">قالب المواصفات الفنية لخامات المجلد:</label>
         ${specSelectHtml}
@@ -511,9 +524,10 @@ function saveMaterialGroup(parentGroupId = '') {
     id: uid('mg'),
     parentId: parentGroupId || null,
     name,
-    emoji: document.getElementById('mgEmoji').value.trim() || '📁',
+    icon: 'folder',
     specType: document.getElementById('mgSpecType').value || 'general',
     starred: false,
+    updatedAt: nowTrustedMs(),
     items: []
   });
   saveData('materialGroups'); closeModal(); renderMaterials(); showToast('تمت إضافة المجلد');
@@ -531,10 +545,10 @@ function openEditMaterialGroupModal(gid) {
   });
   const blocked = getDescendantNodeIds(appData.materialGroups || [], gid);
   const parentOpts = [
-    { value: '', label: 'المستوى الرئيسي (الجذر)', emoji: '🏠' },
+    { value: '', label: 'المستوى الرئيسي (الجذر)', icon: 'home' },
     ...(appData.materialGroups || [])
       .filter(x => !blocked.has(x.id))
-      .map(x => ({ value: x.id, label: getMaterialGroupPathText(x.id) || x.name, emoji: x.emoji || '📁' }))
+      .map(x => ({ value: x.id, label: getMaterialGroupPathText(x.id) || x.name, icon: x.icon || x.emoji || 'folder' }))
   ];
   const parentSelectHtml = renderCustomSelect({
     id: 'emgParentId',
@@ -545,10 +559,7 @@ function openEditMaterialGroupModal(gid) {
   });
   openModal(`تعديل مجلد: ${g.name}`, `
     <div class="space-y-2.5 text-xs">
-      <div class="grid grid-cols-4 gap-2">
-        <input id="emgEmoji" value="${escAttr(g.emoji || '📁')}" class="col-span-1 p-2.5 text-center text-lg bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
-        <input id="emgName" value="${escAttr(g.name)}" class="col-span-3 p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl font-bold" />
-      </div>
+      <input id="emgName" value="${escAttr(g.name)}" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl font-bold" />
       <div>
         <label class="block text-[11px] font-bold mb-1">موقع المجلد (المجلد الأب):</label>
         ${parentSelectHtml}
@@ -573,9 +584,10 @@ function saveEditedMaterialGroup(gid) {
     return showToast('لا يمكن نقل المجلد داخل نفسه أو مجلد فرعي منه');
   }
   g.name = name;
-  g.emoji = document.getElementById('emgEmoji').value.trim() || '📁';
+  g.icon = g.icon || 'folder';
   g.parentId = newParent;
   g.specType = document.getElementById('emgSpecType').value || 'general';
+  g.updatedAt = nowTrustedMs();
   saveData('materialGroups'); closeModal(); renderMaterials(); showToast('تم تحديث المجلد');
 }
 
@@ -589,10 +601,7 @@ function openAddMaterialItemModal(gid) {
   });
   openModal(`إضافة خامة في: ${g ? g.name : ''}`, `
     <div class="space-y-2 text-xs">
-      <div class="grid grid-cols-4 gap-2">
-        <input id="miEmoji" value="🧵" class="col-span-1 p-2.5 text-center text-lg bg-zinc-50 dark:bg-zinc-800 border rounded-lg" />
-        <input id="miName" placeholder="اسم الخامة" class="col-span-3 p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-lg" />
-      </div>
+      <input id="miName" placeholder="اسم الخامة" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-lg font-bold" />
       <div class="grid grid-cols-2 gap-2">
         <div>${methodSelectHtml}</div>
         <input id="miCost" type="number" step="0.1" placeholder="سعر الشراء بالسوق" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-lg" />
@@ -613,10 +622,11 @@ function saveMaterialItem(gid) {
   const name = document.getElementById('miName').value.trim();
   if (!g) return;
   if (!name) return showToast('اكتب اسم الخامة أولاً');
+  const stamp = nextHlcStamp();
   g.items.push({
     id: uid('mat'),
     name,
-    emoji: document.getElementById('miEmoji').value.trim() || '🧵',
+    icon: 'layers',
     priceMethod: document.getElementById('miMethod').value,
     cost: Math.max(0, Number(document.getElementById('miCost').value) || 0),
     manufacturer: document.getElementById('miMfg').value.trim(),
@@ -625,7 +635,8 @@ function saveMaterialItem(gid) {
     note: document.getElementById('miNote').value.trim() || '',
     specs: collectSpecInputs(),
     starred: false,
-    createdAt: Date.now(),
+    createdAt: stamp.hlcMs,
+    updatedAt: stamp.hlcMs,
     media: []
   });
   saveData('materialGroups'); closeModal(); renderMaterials(); showToast('تمت إضافة الخامة');
@@ -641,9 +652,13 @@ function deleteMaterialGroup(gid) {
           if (Array.isArray(it.media)) {
             for (const m of it.media) await deleteMediaBinaryFiles(m);
           }
+          if (typeof recordDeletionTombstone === 'function') recordDeletionTombstone('matItem', it.id);
         }
       }
     }
+    toDelete.forEach(delGid => {
+      if (typeof recordDeletionTombstone === 'function') recordDeletionTombstone('matGroup', delGid);
+    });
     if (toDelete.has(currentMatGroupId)) {
       currentMatGroupId = grp ? (grp.parentId || null) : null;
     }
@@ -660,7 +675,9 @@ function deleteMaterialItem(gid, mid) {
     if (it && Array.isArray(it.media)) {
       for (const m of it.media) await deleteMediaBinaryFiles(m);
     }
+    if (typeof recordDeletionTombstone === 'function') recordDeletionTombstone('matItem', mid);
     g.items = g.items.filter(i => i.id !== mid);
+    g.updatedAt = nowTrustedMs();
     saveData('materialGroups'); closeMaterialPage(); renderMaterials(); showToast('تم الحذف');
   });
 }

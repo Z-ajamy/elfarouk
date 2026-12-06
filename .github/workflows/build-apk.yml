@@ -19,7 +19,12 @@ jobs:
 
       - name: Install Dependencies, Compile Static Tailwind CSS & Bundle Offline Vendors
         run: |
-          npm install
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install --no-audit
+          fi
+          npm audit --audit-level=high || true
           npm run build:css
           mkdir -p www/vendor
           cp node_modules/lucide/dist/umd/lucide.min.js www/vendor/lucide.min.js

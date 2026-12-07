@@ -269,6 +269,7 @@ function hideAppSplashOverlay() {
 
 function closeModal() {
   if (typeof stopWebCameraStream === 'function') stopWebCameraStream();
+  if (typeof resetMarketingRecorderState === 'function') resetMarketingRecorderState();
   const m = document.getElementById('modal');
   if (m) m.classList.add('hidden');
 }
@@ -305,12 +306,27 @@ function openTab(tab, resetToRoot = false) {
     calBtn.classList.toggle('dark:text-red-400', tab === 'calendar');
   }
   if (tab === 'home' && typeof renderHomeTab === 'function') { renderHomeTab(); }
-  if (tab === 'products') { closeProductPage(); renderProductsGrid(); }
-  if (tab === 'materials') { closeMaterialPage(); renderMaterials(); }
+  if (tab === 'products') {
+    if (resetToRoot && typeof currentFolderId !== 'undefined') currentFolderId = null;
+    closeProductPage();
+    renderProductsGrid();
+  }
+  if (tab === 'materials') {
+    if (resetToRoot && typeof currentMatGroupId !== 'undefined') currentMatGroupId = null;
+    closeMaterialPage();
+    renderMaterials();
+  }
   if (tab === 'marketing' && typeof renderMarketingTab === 'function') { renderMarketingTab(); }
-  if (tab === 'calculator') { closePricingPage(); renderPricingGrid(); }
+  if (tab === 'calculator') {
+    if (resetToRoot && typeof currentPriceFolderId !== 'undefined') currentPriceFolderId = null;
+    closePricingPage();
+    renderPricingGrid();
+  }
   if (tab === 'clients') {
-    if (resetToRoot) activeClientId = null;
+    if (resetToRoot) {
+      activeClientId = null;
+      if (typeof _clientProjectPageId !== 'undefined') _clientProjectPageId = null;
+    }
     renderClients();
   }
   if (tab === 'portfolio') { closePortfolioPage(); renderPortfolio(); }

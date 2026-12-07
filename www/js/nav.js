@@ -7,9 +7,38 @@ function clearNavReturnStack() {
   _navReturnStack = [];
 }
 
+function isAtTabRoot(tab) {
+  if (activeTab !== tab) return false;
+  if (tab === 'products') {
+    const page = byId('productPageView');
+    const inDetail = !!(page && !page.classList.contains('hidden'));
+    return !inDetail && (typeof currentFolderId === 'undefined' || !currentFolderId);
+  }
+  if (tab === 'materials') {
+    const page = byId('materialPageView');
+    const inDetail = !!(page && !page.classList.contains('hidden'));
+    return !inDetail && (typeof currentMatGroupId === 'undefined' || !currentMatGroupId);
+  }
+  if (tab === 'calculator') {
+    const page = byId('pricingPageView');
+    const inDetail = !!(page && !page.classList.contains('hidden'));
+    return !inDetail && (typeof currentPriceFolderId === 'undefined' || !currentPriceFolderId);
+  }
+  if (tab === 'clients') {
+    return (typeof activeClientId === 'undefined' || !activeClientId) &&
+      (typeof _clientProjectPageId === 'undefined' || !_clientProjectPageId);
+  }
+  if (tab === 'portfolio') {
+    const page = byId('portfolioPageView');
+    return !(page && !page.classList.contains('hidden'));
+  }
+  return true;
+}
+
 function switchRootTab(tab) {
   clearNavReturnStack();
-  if (typeof openTab === 'function') openTab(tab, tab === 'clients');
+  if (isAtTabRoot(tab)) return;
+  if (typeof openTab === 'function') openTab(tab, true);
 }
 
 function getDefaultReturnLabel() {
@@ -238,7 +267,7 @@ function saveActiveNavState() {
       activeClientProjectId: typeof _activeClientProjectId !== 'undefined' ? _activeClientProjectId : 'all',
       clientProjectPageId: typeof _clientProjectPageId !== 'undefined' ? _clientProjectPageId : null,
       folderId: typeof currentFolderId !== 'undefined' ? currentFolderId : null,
-      matFolderId: typeof currentMatFolderId !== 'undefined' ? currentMatFolderId : null,
+      matGroupId: typeof currentMatGroupId !== 'undefined' ? currentMatGroupId : null,
       priceFolderId: typeof currentPriceFolderId !== 'undefined' ? currentPriceFolderId : null,
       pricingDetailMode: typeof _activePricingDetailMode !== 'undefined' ? _activePricingDetailMode : null,
       pricingDetailId: typeof _activePricingDetailId !== 'undefined' ? _activePricingDetailId : null,
@@ -264,7 +293,7 @@ function restoreActiveNavState() {
     const targetTab = validTabs.has(snap.tab) ? snap.tab : 'home';
 
     if (typeof currentFolderId !== 'undefined' && snap.folderId) currentFolderId = snap.folderId;
-    if (typeof currentMatFolderId !== 'undefined' && snap.matFolderId) currentMatFolderId = snap.matFolderId;
+    if (typeof currentMatGroupId !== 'undefined' && (snap.matGroupId || snap.matFolderId)) currentMatGroupId = snap.matGroupId || snap.matFolderId;
     if (typeof currentPriceFolderId !== 'undefined' && snap.priceFolderId) currentPriceFolderId = snap.priceFolderId;
     if (typeof _activeClientProjectId !== 'undefined' && snap.activeClientProjectId) _activeClientProjectId = snap.activeClientProjectId;
     if (typeof _clientProjectPageId !== 'undefined') _clientProjectPageId = snap.clientProjectPageId || null;

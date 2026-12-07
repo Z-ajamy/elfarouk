@@ -165,6 +165,7 @@ function openCustomSelect(key) {
   if (searchWrap && searchInput) {
     searchWrap.classList.toggle('hidden', !showSearch);
     searchInput.value = '';
+    searchInput.placeholder = cfg.searchPlaceholder || 'ابحث في الخيارات...';
   }
 
   const groupWrap = document.getElementById('uiSelectGroups');
@@ -215,7 +216,7 @@ function renderCustomSelectOptions() {
   const filtered = (cfg.options || []).map((opt, idx) => ({ opt, idx })).filter(({ opt }) => {
     if (_activeCustomSelectGroupFilter !== 'all' && opt.group !== _activeCustomSelectGroupFilter) return false;
     if (!q) return true;
-    return normalizeAr(`${opt.label || ''} ${opt.sublabel || ''} ${opt.group || ''}`).includes(q);
+    return normalizeAr(`${opt.label || ''} ${opt.sublabel || ''} ${opt.group || ''} ${opt.keywords || ''}`).includes(q);
   });
 
   if (!filtered.length) {

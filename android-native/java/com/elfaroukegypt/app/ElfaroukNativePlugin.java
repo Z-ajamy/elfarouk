@@ -18,6 +18,7 @@ import android.graphics.Matrix;
 import android.media.AudioAttributes;
 import android.media.ExifInterface;
 import android.media.MediaMetadataRetriever;
+import android.media.MediaRecorder;
 import android.media.Ringtone;
 import android.media.RingtoneManager;
 import android.net.Uri;
@@ -98,7 +99,7 @@ public class ElfaroukNativePlugin extends Plugin {
     private static final long MAX_VIDEO_CAPTURE_BYTES = 95L * 1024L * 1024L;
     private static final int MAX_VIDEO_CAPTURE_SEC = 180;
     private static final String[] TABLES = {
-        "nodes", "materialGroups", "pricingNodes", "clientStatuses", "clients", "portfolio", "marketingLeads", "tombstones"
+        "nodes", "materialGroups", "pricingNodes", "clientStatuses", "clients", "portfolio", "marketingLeads", "failureReasons", "calendarReminders", "tombstones"
     };
 
     private final ExecutorService ioExecutor = Executors.newFixedThreadPool(3);
@@ -116,6 +117,10 @@ public class ElfaroukNativePlugin extends Plugin {
     private String pendingMediaKind;
     private Ringtone activeRingtone;
     private JSObject pendingReminderTap;
+    private final Object audioRecLock = new Object();
+    private MediaRecorder nativeAudioRecorder;
+    private File nativeAudioTempFile;
+    private long nativeAudioStartMs = 0L;
 
     @Override
     public void load() {
@@ -134,7 +139,7 @@ public class ElfaroukNativePlugin extends Plugin {
 
     private void cleanupStaleCacheFiles() {
         long cutoff = System.currentTimeMillis() - (6L * 60L * 60L * 1000L);
-        for (String dirName : new String[]{"cam_tmp", "exports", "stream_tmp"}) {
+        for (String dirName : new String[]{"cam_tmp", "aud_tmp", "exports", "stream_tmp"}) {
             File dir = new File(getContext().getCacheDir(), dirName);
             File[] files = dir.listFiles();
             if (files == null) continue;
@@ -170,6 +175,7 @@ public class ElfaroukNativePlugin extends Plugin {
     @Override
     protected void handleOnDestroy() {
         stopRingtoneInternal();
+        releaseNativeAudioRecorderInternal(true);
         if (mediaServer != null) {
             mediaServer.stop();
         }
@@ -1016,6 +1022,197 @@ public class ElfaroukNativePlugin extends Plugin {
         JSObject ret = new JSObject();
         ret.put("granted", granted);
         call.resolve(ret);
+    }
+
+    private void releaseNativeAudioRecorderInternal(boolean deleteTemp) {
+        synchronized (audioRecLock) {
+            if (nativeAudioRecorder != null) {
+                try {
+                    nativeAudioRecorder.stop();
+                } catch (RuntimeException ex) {
+                    android.util.Log.d("ElfaroukNative", "Audio recorder stop ignored during cleanup", ex);
+                }
+                try {
+                    nativeAudioRecorder.reset();
+                } catch (Exception ex) {
+                    android.util.Log.d("ElfaroukNative", "Audio recorder reset ignored", ex);
+                }
+                try {
+                    nativeAudioRecorder.release();
+                } catch (Exception ex) {
+                    android.util.Log.d("ElfaroukNative", "Audio recorder release ignored", ex);
+                }
+                nativeAudioRecorder = null;
+            }
+            if (deleteTemp && nativeAudioTempFile != null && nativeAudioTempFile.exists()) {
+                nativeAudioTempFile.delete();
+                nativeAudioTempFile = null;
+            }
+            nativeAudioStartMs = 0L;
+        }
+    }
+
+    @PluginMethod
+    public void startNativeAudioRecord(PluginCall call) {
+        if (getPermissionState("audio") != PermissionState.GRANTED) {
+            requestPermissionForAlias("audio", call, "onAudioPermForNativeRec");
+        } else {
+            beginNativeAudioRecording(call);
+        }
+    }
+
+    @PermissionCallback
+    private void onAudioPermForNativeRec(PluginCall call) {
+        if (call == null) return;
+        if (getPermissionState("audio") == PermissionState.GRANTED) {
+            beginNativeAudioRecording(call);
+        } else {
+            call.reject("يرجى السماح بصلاحية الميكروفون للتسجيل الصوتي");
+        }
+    }
+
+    private void beginNativeAudioRecording(PluginCall call) {
+        releaseNativeAudioRecorderInternal(true);
+        synchronized (audioRecLock) {
+            try {
+                File cacheDir = new File(getContext().getCacheDir(), "aud_tmp");
+                if (!cacheDir.exists()) cacheDir.mkdirs();
+                ensureFreeSpaceForFile(cacheDir, 2L * 1024L * 1024L);
+                nativeAudioTempFile = new File(cacheDir, "rec_" + System.currentTimeMillis() + "_" + shortRand() + ".m4a");
+
+                MediaRecorder rec = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
+                    ? new MediaRecorder(getContext())
+                    : new MediaRecorder();
+                rec.setAudioSource(MediaRecorder.AudioSource.MIC);
+                rec.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
+                rec.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
+                rec.setAudioSamplingRate(44100);
+                rec.setAudioEncodingBitRate(96000);
+                rec.setMaxDuration(180000);
+                rec.setOutputFile(nativeAudioTempFile.getAbsolutePath());
+                rec.prepare();
+                rec.start();
+
+                nativeAudioRecorder = rec;
+                nativeAudioStartMs = SystemClock.elapsedRealtime();
+
+                JSObject ret = new JSObject();
+                ret.put("started", true);
+                call.resolve(ret);
+            } catch (Exception e) {
+                releaseNativeAudioRecorderInternal(true);
+                call.reject("تعذر بدء التسجيل الصوتي: " + e.getMessage());
+            }
+        }
+    }
+
+    @PluginMethod
+    public void stopNativeAudioRecord(PluginCall call) {
+        final boolean discard = Boolean.TRUE.equals(call.getBoolean("discard", false));
+        final MediaRecorder rec;
+        final File tmp;
+        final long startMs;
+
+        synchronized (audioRecLock) {
+            rec = nativeAudioRecorder;
+            tmp = nativeAudioTempFile;
+            startMs = nativeAudioStartMs;
+            nativeAudioRecorder = null;
+            nativeAudioTempFile = null;
+            nativeAudioStartMs = 0L;
+        }
+
+        if (rec != null) {
+            try {
+                rec.stop();
+            } catch (RuntimeException ex) {
+                android.util.Log.d("ElfaroukNative", "Audio stop ignored (likely too short)", ex);
+            }
+            try {
+                rec.reset();
+            } catch (Exception ex) {
+                android.util.Log.d("ElfaroukNative", "Audio reset ignored", ex);
+            }
+            try {
+                rec.release();
+            } catch (Exception ex) {
+                android.util.Log.d("ElfaroukNative", "Audio release ignored", ex);
+            }
+        }
+
+        if (discard || tmp == null || !tmp.exists() || tmp.length() == 0) {
+            if (tmp != null && tmp.exists()) tmp.delete();
+            JSObject ret = new JSObject();
+            ret.put("cancelled", discard);
+            ret.put("empty", !discard);
+            call.resolve(ret);
+            return;
+        }
+
+        ioExecutor.execute(() -> {
+            try {
+                long elapsedSec = Math.max(1L, Math.round((SystemClock.elapsedRealtime() - startMs) / 1000.0));
+                long durSec = elapsedSec;
+                MediaMetadataRetriever mmr = new MediaMetadataRetriever();
+                try {
+                    mmr.setDataSource(tmp.getAbsolutePath());
+                    String durStr = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
+                    if (durStr != null) {
+                        long ms = Long.parseLong(durStr);
+                        if (ms > 0) durSec = Math.max(1L, Math.round(ms / 1000.0));
+                    }
+                } catch (Exception ex) {
+                    android.util.Log.d("ElfaroukNative", "Audio duration fallback to elapsed time", ex);
+                } finally {
+                    try { mmr.release(); } catch (Exception ignored) {
+                        android.util.Log.d("ElfaroukNative", "MMR release warning", ignored);
+                    }
+                }
+
+                byte[] bytes;
+                try (FileInputStream fis = new FileInputStream(tmp);
+                     ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
+                    byte[] buf = new byte[8192];
+                    int r;
+                    while ((r = fis.read(buf)) > 0) bos.write(buf, 0, r);
+                    bytes = bos.toByteArray();
+                }
+
+                if (bytes.length == 0) {
+                    JSObject ret = new JSObject();
+                    ret.put("cancelled", false);
+                    ret.put("empty", true);
+                    call.resolve(ret);
+                    return;
+                }
+
+                String key = "aud_" + System.currentTimeMillis() + "_" + shortRand();
+                String rel = "media/" + key + ".m4a";
+                boolean saved = writeBytesToStorage(rel, bytes, "audio/mp4");
+                if (!saved) {
+                    call.reject("تعذر حفظ التسجيل الصوتي في التخزين المستقل");
+                    return;
+                }
+                ensureServerRunning();
+
+                JSObject ret = new JSObject();
+                ret.put("cancelled", false);
+                ret.put("empty", false);
+                ret.put("verified", true);
+                ret.put("id", key);
+                ret.put("name", key + ".m4a");
+                ret.put("filePath", rel);
+                ret.put("mimeType", "audio/mp4");
+                ret.put("size", bytes.length);
+                ret.put("durationSec", durSec);
+                ret.put("streamUrl", mediaServer.buildUrl(rel));
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("فشل حفظ التسجيل الصوتي: " + e.getMessage());
+            } finally {
+                if (tmp.exists()) tmp.delete();
+            }
+        });
     }
 
     @PluginMethod

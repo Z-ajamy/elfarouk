@@ -11,6 +11,7 @@ const _clientExpandedLogIds = new Set();
 const _clientExpandedTextLogIds = new Set();
 
 let mediaRecorder = null;
+let _nativeAudioRecordingClientId = null;
 let audioStream = null;
 let audioChunks = [];
 let recordTimer = null;
@@ -50,6 +51,18 @@ function getLogAudioList(l) {
   if (!l) return [];
   if (Array.isArray(l.audioList) && l.audioList.length) return l.audioList;
   if (l.audioMedia) return [l.audioMedia];
+  if (l.audioFilePath || l.audioBlobKey) {
+    return [{
+      kind: 'audio',
+      id: l.audioId || l.id,
+      name: l.audioName || 'تسجيل صوتي',
+      filePath: l.audioFilePath || null,
+      blobKey: l.audioBlobKey || null,
+      mimeType: l.audioMimeType || 'audio/mp4',
+      durationSec: l.durationSec || 0,
+      size: l.size || 0
+    }];
+  }
   if (l.audio) return [{ kind: 'audio', dataUrl: l.audio, name: 'تسجيل صوتي' }];
   return [];
 }
@@ -248,6 +261,17 @@ function loadMoreClientLogs(cid) {
 function stopActiveVoiceRecorderIfAny(discard = false) {
   clearInterval(recordTimer);
   _recordingCancelMode = discard;
+  if (_nativeAudioRecordingClientId) {
+    _nativeAudioRecordingClientId = null;
+    const lbl = document.getElementById('recLabel');
+    const btn = document.getElementById('recVoiceBtn');
+    if (lbl) lbl.textContent = 'صوت';
+    if (btn) btn.classList.remove('ring-2', 'ring-red-500');
+    const native = getNativePlugin();
+    if (native && native.stopNativeAudioRecord) {
+      native.stopNativeAudioRecord({ discard: !!discard }).catch(e => handleAppError('clients.stopNativeRecorder', e, { silent: true }));
+    }
+  }
   if (mediaRecorder && mediaRecorder.state === 'recording') {
     try { mediaRecorder.stop(); } catch (e) { handleAppError('clients.stopRecorder', e, { silent: true }); }
   }
@@ -1660,33 +1684,139 @@ function changeClientStatus(cid, newStatusId) {
   saveData('clients'); showToast('تم تحديث حالة العميل');
 }
 
+function getFailureReasonOptions() {
+  const defaults = typeof FAILURE_REASON_OPTIONS !== 'undefined' && Array.isArray(FAILURE_REASON_OPTIONS)
+    ? FAILURE_REASON_OPTIONS.map(o => (typeof o === 'string'
+      ? { value: o, label: o, icon: 'tag', isDefault: true }
+      : { value: o.value, label: o.label, icon: o.icon || 'tag', isDefault: true }))
+    : [
+      { value: 'price_high', label: 'ارتفاع السعر مقارنة بميزانية العميل', icon: 'banknote', isDefault: true },
+      { value: 'no_reply', label: 'تأخر الرد / العميل لا يرد', icon: 'phone-missed', isDefault: true },
+      { value: 'unconvinced', label: 'فشل الإقناع / غير مقتنع بالعرض', icon: 'message-square-off', isDefault: true },
+      { value: 'delayed_other', label: 'سبب آخر', icon: 'help-circle', isDefault: true }
+    ];
+  const customList = Array.isArray(appData && appData.failureReasons) ? appData.failureReasons : [];
+  const seen = new Set(defaults.map(d => String(d.value)));
+  const seenLabels = new Set(defaults.map(d => normalizeAr(d.label)));
+  const out = [...defaults];
+  customList.forEach(item => {
+    if (!item || !item.label) return;
+    const val = String(item.value || item.id || '').trim();
+    const lbl = String(item.label).trim();
+    if (!val || !lbl || seen.has(val) || seenLabels.has(normalizeAr(lbl))) return;
+    seen.add(val);
+    seenLabels.add(normalizeAr(lbl));
+    out.push({ id: item.id || val, value: val, label: lbl, icon: item.icon || 'tag', isCustom: true });
+  });
+  return out;
+}
+
+function renderFailureReasonChipsHtml(selectedVal) {
+  const opts = getFailureReasonOptions();
+  return opts.map(opt => {
+    const isSel = String(selectedVal) === String(opt.value);
+    const chipCls = isSel
+      ? 'bg-red-600 text-white border-red-600 shadow-sm'
+      : 'bg-zinc-50 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 border-zinc-200 dark:border-zinc-700 hover:border-red-400';
+    return `
+      <div class="inline-flex items-center rounded-xl border transition ${chipCls}">
+        <button type="button" onclick="selectFailureReasonChip('${escAttr(opt.value)}')" class="px-2.5 py-1.5 text-[11px] font-bold flex items-center gap-1.5">
+          <i data-lucide="${escAttr(opt.icon || 'tag')}" class="w-3.5 h-3.5 shrink-0"></i>
+          <span>${escHtml(opt.label)}</span>
+        </button>
+        ${opt.isCustom ? `
+          <button type="button" onclick="event.stopPropagation(); deleteCustomFailureReason('${escAttr(opt.id || opt.value)}')" title="حذف التصنيف المخصص" class="pl-2 pr-1 py-1.5 text-[10px] opacity-80 hover:opacity-100">
+            <i data-lucide="x" class="w-3 h-3"></i>
+          </button>` : ''}
+      </div>`;
+  }).join('');
+}
+
+function selectFailureReasonChip(val) {
+  const hidden = document.getElementById('failReasonCat');
+  const wrap = document.getElementById('failReasonChipsWrap');
+  if (hidden) hidden.value = val;
+  if (wrap) {
+    wrap.innerHTML = renderFailureReasonChipsHtml(val);
+    renderLucide(wrap);
+  }
+}
+
+function addCustomFailureReasonLabel() {
+  const inp = document.getElementById('newFailReasonInput');
+  const label = inp ? String(inp.value || '').trim() : '';
+  if (!label) {
+    showToast('اكتب اسم السبب الجديد أولاً');
+    if (inp) inp.focus();
+    return;
+  }
+  const existing = getFailureReasonOptions().find(o => normalizeAr(o.label) === normalizeAr(label));
+  if (existing) {
+    selectFailureReasonChip(existing.value);
+    if (inp) inp.value = '';
+    showToast('هذا التصنيف موجود بالفعل وتم تحديده');
+    return;
+  }
+  if (!Array.isArray(appData.failureReasons)) appData.failureReasons = [];
+  const stamp = nextHlcStamp();
+  const id = 'fr_' + stamp.hlcMs + '_' + Math.floor(Math.random() * 1000);
+  appData.failureReasons.push({
+    id,
+    value: id,
+    label,
+    icon: 'tag',
+    createdAt: stamp.hlcMs,
+    updatedAt: stamp.hlcMs
+  });
+  saveData('failureReasons');
+  if (inp) inp.value = '';
+  selectFailureReasonChip(id);
+  showToast('تمت إضافة ليبل السبب الجديد');
+}
+
+function deleteCustomFailureReason(reasonId) {
+  if (!Array.isArray(appData.failureReasons)) return;
+  const target = appData.failureReasons.find(r => r && (r.id === reasonId || r.value === reasonId));
+  if (!target) return;
+  appData.failureReasons = appData.failureReasons.filter(r => r && r.id !== target.id && r.value !== target.value);
+  recordDeletionTombstone('failureReason', target.id);
+  saveData(['failureReasons', 'tombstones']);
+  const hidden = document.getElementById('failReasonCat');
+  const nextVal = hidden && hidden.value === target.value ? getFailureReasonOptions()[0].value : (hidden ? hidden.value : '');
+  selectFailureReasonChip(nextVal);
+  showToast('تم حذف التصنيف المخصص');
+}
+
 function openFailureReasonModal(cid, targetStatusId = 'st_fail', projId = '') {
   const c = appData.clients.find(x => x.id === cid);
   if (!c) return;
   const proj = projId ? findClientProject(c, projId) : null;
-  const prevStatusId = (proj ? proj.statusId : c.statusId) || 'st_follow';
-  const reasonOpts = (typeof FAILURE_REASON_OPTIONS !== 'undefined' && Array.isArray(FAILURE_REASON_OPTIONS) ? FAILURE_REASON_OPTIONS : [
-    { value: 'price_high', label: 'السعر أعلى من ميزانية العميل', icon: 'banknote' },
-    { value: 'delayed_other', label: 'تأجيل / سبب آخر', icon: 'help-circle' }
-  ]);
-  const catSelHtml = renderCustomSelect({
-    id: 'failReasonCat',
-    value: (proj && proj.failureCategory) || c.failureCategory || reasonOpts[0].value,
-    title: 'تصنيف سبب فشل التعاقد',
-    options: reasonOpts
-  });
+  const reasonOpts = getFailureReasonOptions();
+  const initialVal = (proj && proj.failureCategory) || c.failureCategory || reasonOpts[0].value;
   const modalBody = `
     <div class="space-y-3 text-xs">
       <div class="bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 rounded-xl p-2.5 text-[11px] font-bold text-red-700 dark:text-red-300">
-        تسجيل سبب واضح لفشل التعاقد يساعد على تحليل السوق والرجوع للعميل مستقبلاً عند تحديث العروض.
+        اختر ليبل سبب فشل التعاقد أو أضف تصنيفاً خاصاً بك لتتبّع أسباب خسارة الصفقات بدقة.
+      </div>
+      <input type="hidden" id="failReasonCat" value="${escAttr(initialVal)}" />
+      <div>
+        <label class="block text-[11px] font-bold text-zinc-500 mb-1.5">اختر ليبل السبب *</label>
+        <div id="failReasonChipsWrap" class="flex flex-wrap gap-1.5">
+          ${renderFailureReasonChipsHtml(initialVal)}
+        </div>
+      </div>
+      <div class="bg-zinc-50 dark:bg-zinc-800/60 p-2 rounded-2xl border border-zinc-200/80 dark:border-zinc-700/80 space-y-1.5">
+        <label class="block text-[10px] font-extrabold text-zinc-500">إضافة ليبل سبب جديد (من البائع)</label>
+        <div class="flex gap-1.5">
+          <input id="newFailReasonInput" type="text" onkeydown="if(event.key==='Enter'){event.preventDefault();addCustomFailureReasonLabel();}" placeholder="مثال: رفض الضمان، عميل مستعجل..." class="flex-1 px-2.5 py-2 text-xs bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-xl" />
+          <button type="button" onclick="addCustomFailureReasonLabel()" class="px-3 py-2 rounded-xl bg-zinc-900 dark:bg-red-600 text-white text-[11px] font-extrabold shrink-0 flex items-center gap-1">
+            <i data-lucide="plus" class="w-3.5 h-3.5"></i> إضافة
+          </button>
+        </div>
       </div>
       <div>
-        <label class="block text-[11px] font-bold text-zinc-500 mb-1">تصنيف السبب *</label>
-        ${catSelHtml}
-      </div>
-      <div>
-        <label class="block text-[11px] font-bold text-zinc-500 mb-1">تفاصيل سبب الفشل (مطلوب) *</label>
-        <textarea id="failReasonText" rows="3" placeholder="اكتب السبب الفعلي (مثلاً: سعر المتر أعلى من عرض المنافس بـ 200ج، أو تأجيل لشهر كذا)..." class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl">${escHtml((proj && proj.failureReason) || c.failureReason || '')}</textarea>
+        <label class="block text-[11px] font-bold text-zinc-500 mb-1">تفاصيل إضافية (اختياري عند اختيار ليبل محدد)</label>
+        <textarea id="failReasonText" rows="3" placeholder="اكتب تفاصيل الموقف (مثلاً: سعر المتر أعلى من عرض المنافس بـ 200ج، أو متابعة بعد شهرين)..." class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl">${escHtml((proj && proj.failureReason) || c.failureReason || '')}</textarea>
       </div>
       <div class="flex gap-2">
         <button onclick="cancelFailureReasonModal('${escAttr(cid)}')" class="flex-1 py-2.5 rounded-xl bg-zinc-100 dark:bg-zinc-800 font-bold">تراجع</button>
@@ -1704,15 +1834,17 @@ function cancelFailureReasonModal(cid) {
 function confirmFailureReason(cid, targetStatusId, projId = '') {
   const c = appData.clients.find(x => x.id === cid);
   if (!c) return;
-  const cat = trimOf('failReasonCat') || 'delayed_other';
-  const note = trimOf('failReasonText');
+  const reasonOpts = getFailureReasonOptions();
+  const cat = trimOf('failReasonCat') || (reasonOpts[0] ? reasonOpts[0].value : 'delayed_other');
+  const reasonObj = reasonOpts.find(o => o.value === cat);
+  const catLabel = reasonObj ? reasonObj.label : cat;
+  const rawNote = trimOf('failReasonText');
+  const note = rawNote || ((cat && cat !== 'delayed_other') ? catLabel : '');
   if (!note) {
     showToast('يجب كتابة ملاحظة توضح سبب فشل التعاقد قبل التأكيد');
     return;
   }
   const stamp = nextHlcStamp();
-  const reasonObj = (typeof FAILURE_REASON_OPTIONS !== 'undefined' ? FAILURE_REASON_OPTIONS : []).find(o => o.value === cat);
-  const catLabel = reasonObj ? reasonObj.label : cat;
   const proj = projId ? findClientProject(c, projId) : null;
   if (proj) {
     proj.statusId = targetStatusId;
@@ -1730,7 +1862,7 @@ function confirmFailureReason(cid, targetStatusId, projId = '') {
   appendClientLogEntry(cid, {
     type: 'failure',
     projectId: proj ? proj.id : null,
-    text: `فشل التعاقد (${catLabel}):\n${note}`,
+    text: note === catLabel ? `فشل التعاقد (${catLabel})` : `فشل التعاقد (${catLabel}):\n${note}`,
     failureCategory: cat,
     deferSave: true
   }, '', true);
@@ -2194,7 +2326,7 @@ function appendClientLogEntry(cid, logFields, toastMsg = 'تم حفظ الملا
 }
 
 function addClientTextLog(cid) {
-  if (mediaRecorder && mediaRecorder.state === 'recording') {
+  if (_nativeAudioRecordingClientId || (mediaRecorder && mediaRecorder.state === 'recording')) {
     return showToast('أوقف التسجيل الصوتي أولاً قبل حفظ الملاحظة');
   }
   const inp = document.getElementById('logText');
@@ -2256,15 +2388,98 @@ function addClientTextLog(cid) {
   );
 }
 
+function resetVoiceRecordButtonUi() {
+  const lbl = document.getElementById('recLabel');
+  const btn = document.getElementById('recVoiceBtn');
+  if (lbl) lbl.textContent = 'صوت';
+  if (btn) btn.classList.remove('ring-2', 'ring-red-500');
+}
+
+async function stopNativeClientVoiceRecord(targetCid) {
+  clearInterval(recordTimer);
+  _nativeAudioRecordingClientId = null;
+  resetVoiceRecordButtonUi();
+  const native = getNativePlugin();
+  if (!native || !native.stopNativeAudioRecord) return;
+  try {
+    const res = await native.stopNativeAudioRecord({ discard: false });
+    if (!res || res.cancelled || res.empty || !res.filePath) {
+      showToast('التسجيل قصير جداً أو لم يلتقط صوتاً — حاول التحدث بوضوح ثم الإيقاف');
+      return;
+    }
+    stageClientDraftAudio(targetCid, {
+      kind: 'audio',
+      id: res.id || uid('aud'),
+      name: res.name || 'voice.m4a',
+      filePath: res.filePath,
+      blobKey: '',
+      mimeType: res.mimeType || 'audio/mp4',
+      size: Number(res.size) || 0,
+      durationSec: Number(res.durationSec) || recordSeconds || 1,
+      _draftUrl: res.streamUrl || ''
+    });
+    showToast('تمت إضافة التسجيل الصوتي للمسودة — اكتب ملاحظتك ثم اضغط حفظ');
+  } catch (err) {
+    handleAppError('clients.stopNativeVoiceRecord', err, { userMessage: 'تعذر حفظ التسجيل الصوتي' });
+  }
+}
+
 async function toggleVoiceRecord(cid) {
+  const native = getNativePlugin();
+
+  if (_nativeAudioRecordingClientId) {
+    await stopNativeClientVoiceRecord(_nativeAudioRecordingClientId || cid);
+    return;
+  }
+
   if (mediaRecorder && mediaRecorder.state === 'recording') {
     _recordingCancelMode = false;
+    try { if (typeof mediaRecorder.requestData === 'function') mediaRecorder.requestData(); } catch (e) { handleAppError('clients.requestAudioData', e, { silent: true }); }
     mediaRecorder.stop();
     clearInterval(recordTimer);
     return;
   }
+
   const op = beginAsyncOp(`voiceRec:${cid}`, { clientId: cid });
-  const native = getNativePlugin();
+
+  // Prefer Android native MediaRecorder on Capacitor APK so mic permissions & codecs never fail inside WebView
+  if (native && native.startNativeAudioRecord) {
+    try {
+      const startRes = await native.startNativeAudioRecord();
+      if (!isAsyncOpValid(op)) {
+        if (native.stopNativeAudioRecord) {
+          native.stopNativeAudioRecord({ discard: true }).catch(e => handleAppError('clients.discardStaleNativeRec', e, { silent: true }));
+        }
+        return;
+      }
+      if (startRes && startRes.started) {
+        _nativeAudioRecordingClientId = op.context.clientId;
+        recordSeconds = 0;
+        const lbl = document.getElementById('recLabel');
+        const btn = document.getElementById('recVoiceBtn');
+        if (lbl) lbl.textContent = 'إيقاف (0ث)';
+        if (btn) btn.classList.add('ring-2', 'ring-red-500');
+        clearInterval(recordTimer);
+        recordTimer = setInterval(() => {
+          recordSeconds++;
+          const l = document.getElementById('recLabel');
+          if (l) l.textContent = `إيقاف (${recordSeconds}ث)`;
+          if (recordSeconds >= 180) {
+            stopNativeClientVoiceRecord(_nativeAudioRecordingClientId || op.context.clientId);
+          }
+        }, 1000);
+        return;
+      }
+    } catch (nativeErr) {
+      const msg = String((nativeErr && nativeErr.message) || nativeErr || '');
+      if (msg.includes('صلاحية')) {
+        showToast(msg);
+        return;
+      }
+      handleAppError('clients.startNativeAudioRecord', nativeErr, { silent: true });
+    }
+  }
+
   if (native && native.ensureAudioPermission) {
     try {
       const p = await native.ensureAudioPermission();
@@ -2278,6 +2493,11 @@ async function toggleVoiceRecord(cid) {
   }
   if (!isAsyncOpValid(op)) return;
 
+  if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function' || typeof MediaRecorder === 'undefined') {
+    showToast('التسجيل الصوتي غير مدعوم في هذا المتصفح');
+    return;
+  }
+
   try {
     audioStream = await navigator.mediaDevices.getUserMedia({ audio: true });
     if (!isAsyncOpValid(op)) {
@@ -2288,7 +2508,7 @@ async function toggleVoiceRecord(cid) {
     audioChunks = [];
     _recordingCancelMode = false;
 
-    const preferredMime = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm', 'audio/ogg']
+    const preferredMime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/ogg', 'audio/mp4']
       .find(m => window.MediaRecorder && MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(m)) || '';
 
     mediaRecorder = preferredMime ? new MediaRecorder(audioStream, { mimeType: preferredMime }) : new MediaRecorder(audioStream);
@@ -2298,15 +2518,15 @@ async function toggleVoiceRecord(cid) {
         try { audioStream.getTracks().forEach(t => t.stop()); } catch (e) { handleAppError('clients.stopAudioTracks', e, { silent: true }); }
         audioStream = null;
       }
-      const lbl = document.getElementById('recLabel');
-      const btn = document.getElementById('recVoiceBtn');
-      if (lbl) lbl.textContent = 'صوت';
-      if (btn) btn.classList.remove('ring-2', 'ring-red-500');
+      resetVoiceRecordButtonUi();
       if (_recordingCancelMode) return;
       const mimeType = (mediaRecorder && mediaRecorder.mimeType) || preferredMime || 'audio/webm';
       const ext = mimeType.includes('mp4') ? 'm4a' : (mimeType.includes('ogg') ? 'ogg' : 'webm');
       const blob = new Blob(audioChunks, { type: mimeType });
-      if (!blob.size) return;
+      if (!blob.size) {
+        showToast('التسجيل قصير جداً أو لم يلتقط صوتاً');
+        return;
+      }
 
       const key = uid('aud');
       try {
@@ -2324,27 +2544,29 @@ async function toggleVoiceRecord(cid) {
           blobKey: saved.blobKey,
           mimeType,
           size: saved.size || blob.size,
-          durationSec: recordSeconds,
+          durationSec: recordSeconds || 1,
           _draftUrl: draftUrl
         });
-        showToast('تم إضافة التسجيل الصوتي للمسودة — اكتب ملاحظتك ثم اضغط حفظ');
+        showToast('تمت إضافة التسجيل الصوتي للمسودة — اكتب ملاحظتك ثم اضغط حفظ');
       } catch (err) {
         handleAppError('clients.saveVoiceClip', err, { userMessage: (err && err.userMessage) || 'تعذر حفظ التسجيل الصوتي' });
       }
     };
 
-    mediaRecorder.start(400);
+    mediaRecorder.start(500);
     recordSeconds = 0;
     const lbl = document.getElementById('recLabel');
     const btn = document.getElementById('recVoiceBtn');
     if (lbl) lbl.textContent = 'إيقاف (0ث)';
     if (btn) btn.classList.add('ring-2', 'ring-red-500');
+    clearInterval(recordTimer);
     recordTimer = setInterval(() => {
       recordSeconds++;
       const l = document.getElementById('recLabel');
       if (l) l.textContent = `إيقاف (${recordSeconds}ث)`;
     }, 1000);
   } catch (e) {
+    resetVoiceRecordButtonUi();
     handleAppError('clients.toggleVoiceRecord', e, { userMessage: 'تعذر تشغيل الميكروفون — تأكد من الصلاحية' });
   }
 }

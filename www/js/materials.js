@@ -125,6 +125,8 @@ function renderMaterials() {
     const badgeParts = [];
     if (subGrpCnt) badgeParts.push(`${subGrpCnt} مجلد`);
     if (itemCnt || !subGrpCnt) badgeParts.push(`${itemCnt} خامة`);
+    const hero = typeof getHeroMediaInfo === 'function' ? getHeroMediaInfo(g).item : null;
+    const heroSpec = typeof getMediaThumbSpec === 'function' ? getMediaThumbSpec(hero) : { hasVisual: false };
     return `
       <div class="relative bg-white dark:bg-zinc-900 border ${g.starred ? 'border-red-500 ring-1 ring-red-500/30' : 'border-zinc-200 dark:border-zinc-800'} tile-card rounded-2xl p-2.5 sm:p-3 shadow-[0_2px_8px_rgba(0,0,0,0.03)] hover:shadow-md flex flex-col items-center text-center justify-between min-h-[168px]">
         <div class="w-full flex items-center justify-between">
@@ -133,8 +135,13 @@ function renderMaterials() {
           </button>
           <span class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300">${badgeParts.join(' • ')}</span>
         </div>
-        <div onclick="navigateMatGroup('${escAttr(g.id)}')" class="flex-1 flex flex-col items-center justify-center py-2 cursor-pointer w-full">
-          <div class="w-14 h-14 rounded-2xl bg-zinc-100 dark:bg-zinc-800/90 flex items-center justify-center mb-2 shadow-inner">${renderIconHtml(g.icon || g.emoji, 'w-7 h-7 text-red-600 dark:text-red-400', 'folder')}</div>
+        <div onclick="navigateMatGroup('${escAttr(g.id)}')" class="flex-1 flex flex-col items-center justify-center py-1.5 cursor-pointer w-full">
+          ${heroSpec.hasVisual ? `
+            <div class="w-full h-24 sm:h-28 rounded-xl bg-zinc-100 dark:bg-zinc-800 overflow-hidden mb-2 border border-zinc-200/80 dark:border-zinc-700/80 shrink-0 relative">
+              ${buildMediaThumbImgTag(hero, 'w-full h-full object-cover transition-opacity')}
+              ${hero && hero.kind === 'video' ? `<span class="absolute bottom-1.5 right-1.5 w-6 h-6 rounded-full bg-black/70 text-white flex items-center justify-center shadow-sm"><i data-lucide="play" class="w-3 h-3 fill-white"></i></span>` : ''}
+            </div>
+          ` : `<div class="w-14 h-14 rounded-2xl bg-zinc-100 dark:bg-zinc-800/90 flex items-center justify-center mb-2 shadow-inner">${renderIconHtml(g.icon || g.emoji, 'w-7 h-7 text-red-600 dark:text-red-400', 'folder')}</div>`}
           <div class="text-xs font-extrabold leading-snug line-clamp-2">${escHtml(g.name)}</div>
         </div>
         <div class="w-full flex items-center justify-between pt-1.5 border-t border-zinc-100 dark:border-zinc-800 text-[10px]">
@@ -359,12 +366,12 @@ async function shareMaterialToClient(mid, mediaIdx = 0) {
   await shareTextAndMedia(item.name, text, mediaItem);
 }
 
-function buildSpecInputsHtml(specType, existingSpecs) {
+function buildSpecInputsHtml(specType, existingSpecs, heading = '') {
   const tpl = SPEC_TEMPLATES[specType || 'general'] || SPEC_TEMPLATES.general;
   const cur = existingSpecs || {};
   return `
     <div class="border-t border-zinc-200 dark:border-zinc-700 pt-2.5 space-y-2">
-      <div class="font-bold text-red-600 dark:text-red-400">مواصفات (${escHtml(tpl.label)}) — اختياري:</div>
+      <div class="font-bold text-red-600 dark:text-red-400">${escHtml(heading || `مواصفات (${tpl.label}) — اختياري:`)}</div>
       ${tpl.fields.map(f => `
         <div>
           <label class="block text-[11px] text-zinc-500 mb-0.5">${escHtml(f.label)}</label>
@@ -374,13 +381,54 @@ function buildSpecInputsHtml(specType, existingSpecs) {
     </div>`;
 }
 
-function collectSpecInputs() {
+function collectSpecInputs(rootEl = null) {
   const out = {};
-  document.querySelectorAll('[data-spec-key]').forEach(el => {
+  const scope = rootEl || document;
+  scope.querySelectorAll('[data-spec-key]').forEach(el => {
     const val = el.value.trim();
     if (val) out[el.getAttribute('data-spec-key')] = val;
   });
   return out;
+}
+
+function getMaterialGroupTemplate(groupId) {
+  const empty = {
+    specType: 'general',
+    priceMethod: 'm2',
+    cost: '',
+    manufacturer: '',
+    origin: '',
+    warranty: '',
+    note: '',
+    specs: {}
+  };
+  if (!groupId) return empty;
+  const path = getMaterialGroupPath(groupId);
+  if (!path.length) return empty;
+  const out = { ...empty, specs: {} };
+  for (let i = 0; i < path.length; i++) {
+    const g = path[i];
+    if (!g) continue;
+    if (g.specType) out.specType = g.specType;
+    if (g.defaultPriceMethod) out.priceMethod = g.defaultPriceMethod;
+    if (g.defaultCost !== undefined && g.defaultCost !== null && g.defaultCost !== '') out.cost = g.defaultCost;
+    if (String(g.defaultManufacturer || '').trim()) out.manufacturer = String(g.defaultManufacturer).trim();
+    if (String(g.defaultOrigin || '').trim()) out.origin = String(g.defaultOrigin).trim();
+    if (String(g.defaultWarranty || '').trim()) out.warranty = String(g.defaultWarranty).trim();
+    if (String(g.defaultNote || '').trim()) out.note = String(g.defaultNote).trim();
+    if (g.defaultSpecs && typeof g.defaultSpecs === 'object') {
+      out.specs = { ...out.specs, ...g.defaultSpecs };
+    }
+  }
+  return out;
+}
+
+function onMatGroupSpecTypeChange(containerId, specType) {
+  const box = document.getElementById(containerId);
+  if (!box) return;
+  const currentVals = collectSpecInputs(box);
+  box.innerHTML = buildSpecInputsHtml(specType || 'general', currentVals, `مواصفات افتراضية (${(SPEC_TEMPLATES[specType || 'general'] || SPEC_TEMPLATES.general).label}) للخامات الجديدة:`);
+  renderLucide(box);
 }
 
 function matMethodOptions() {
@@ -465,7 +513,10 @@ function saveMaterialEdits(mid) {
   it.origin = document.getElementById('emOrigin').value.trim();
   it.warranty = document.getElementById('emWarranty').value.trim() || '-';
   it.note = document.getElementById('emNote').value.trim();
-  it.specs = collectSpecInputs();
+  const oldSpecs = (it.specs && typeof it.specs === 'object') ? { ...it.specs } : {};
+  const oldTpl = SPEC_TEMPLATES[(oldGroup && oldGroup.specType) || 'general'] || SPEC_TEMPLATES.general;
+  oldTpl.fields.forEach(f => { delete oldSpecs[f.key]; });
+  it.specs = { ...oldSpecs, ...collectSpecInputs() };
   it.updatedAt = nowTrustedMs();
   const targetGroupId = valOf('emGroupId', oldGroup.id);
   if (targetGroupId && targetGroupId !== oldGroup.id) {
@@ -499,20 +550,42 @@ function openAddMaterialHere() {
 
 function openAddMaterialGroupModal(parentGroupId = null) {
   const parentGrp = parentGroupId ? (appData.materialGroups || []).find(g => g.id === parentGroupId) : null;
+  const tpl = parentGrp ? getMaterialGroupTemplate(parentGrp.id) : getMaterialGroupTemplate(null);
   const specOpts = Object.entries(SPEC_TEMPLATES).map(([k, v]) => ({ value: k, label: v.label }));
   const specSelectHtml = renderCustomSelect({
     id: 'mgSpecType',
-    value: parentGrp ? (parentGrp.specType || 'general') : (specOpts[0] ? specOpts[0].value : 'general'),
+    value: tpl.specType || 'general',
     title: 'قالب المواصفات الفنية للمجلد',
-    options: specOpts
+    options: specOpts,
+    onChange: (val) => onMatGroupSpecTypeChange('mgSpecsContainer', val)
+  });
+  const methodSelectHtml = renderCustomSelect({
+    id: 'mgMethod',
+    value: tpl.priceMethod || 'm2',
+    title: 'طريقة التسعير الافتراضية',
+    options: matMethodOptions()
   });
   openModal(parentGrp ? `إنشاء مجلد فرعي داخل: ${parentGrp.name}` : 'إضافة مجلد ماتيريالز رئيسي', `
     <div class="space-y-2.5 text-xs">
-      <input id="mgName" placeholder="اسم المجلد (مثلاً: أقمشة ألماني / إكسسوارات)" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl font-bold" />
+      <input id="mgName" placeholder="اسم المجلد (مثلاً: أقمشة ألماني / حديد علب)" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl font-bold" />
+      <div class="bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 rounded-xl p-2 text-[11px] font-bold text-emerald-800 dark:text-emerald-200">
+        ${parentGrp ? `تم تعبئة القالب الافتراضي من «${escHtml(parentGrp.name)}» — أي خامة أو مجلد يُنشأ بالداخل سيحمل هذه البيانات تلقائياً.` : 'حدد المواصفات والبيانات الافتراضية لهذا المجلد لتُعبأ تلقائياً عند إضافة خامات أو مجلدات جديدة بداخله.'}
+      </div>
       <div>
         <label class="block text-[11px] font-bold mb-1">قالب المواصفات الفنية لخامات المجلد:</label>
         ${specSelectHtml}
       </div>
+      <div class="grid grid-cols-2 gap-2">
+        <div>${methodSelectHtml}</div>
+        <input id="mgCost" type="number" step="0.1" value="${escAttr(tpl.cost)}" placeholder="سعر افتراضي (اختياري)" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-lg" />
+      </div>
+      <div class="grid grid-cols-2 gap-2">
+        <input id="mgMfg" value="${escAttr(tpl.manufacturer)}" placeholder="الشركة المصنعة الافتراضية" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-lg" />
+        <input id="mgOrigin" value="${escAttr(tpl.origin)}" placeholder="بلد المنشأ الافتراضي" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-lg" />
+      </div>
+      <input id="mgWarranty" value="${escAttr(tpl.warranty)}" placeholder="الضمان الافتراضي (مثلاً: 5 سنوات)" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-lg" />
+      <input id="mgNote" value="${escAttr(tpl.note)}" placeholder="ملاحظات فنية افتراضية للخامات الجديدة" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-lg" />
+      <div id="mgSpecsContainer">${buildSpecInputsHtml(tpl.specType || 'general', tpl.specs, 'مواصفات افتراضية للخامات الجديدة:')}</div>
       <button onclick="saveMaterialGroup('${escAttr(parentGroupId || '')}')" class="w-full bg-red-600 hover:bg-red-700 text-white py-2.5 rounded-xl font-bold">حفظ المجلد</button>
     </div>`);
 }
@@ -520,14 +593,24 @@ function openAddMaterialGroupModal(parentGroupId = null) {
 function saveMaterialGroup(parentGroupId = '') {
   const name = document.getElementById('mgName').value.trim();
   if (!name) return showToast('اكتب اسم المجلد أولاً');
+  const stamp = nextHlcStamp();
+  const rawCost = trimOf('mgCost');
   appData.materialGroups.push({
     id: uid('mg'),
     parentId: parentGroupId || null,
     name,
     icon: 'folder',
-    specType: document.getElementById('mgSpecType').value || 'general',
+    specType: valOf('mgSpecType', 'general'),
+    defaultPriceMethod: valOf('mgMethod', 'm2'),
+    defaultCost: rawCost !== '' ? Math.max(0, Number(rawCost) || 0) : '',
+    defaultManufacturer: trimOf('mgMfg'),
+    defaultOrigin: trimOf('mgOrigin'),
+    defaultWarranty: trimOf('mgWarranty'),
+    defaultNote: trimOf('mgNote'),
+    defaultSpecs: collectSpecInputs(document.getElementById('mgSpecsContainer')),
     starred: false,
-    updatedAt: nowTrustedMs(),
+    createdAt: stamp.hlcMs,
+    updatedAt: stamp.hlcMs,
     items: []
   });
   saveData('materialGroups'); closeModal(); renderMaterials(); showToast('تمت إضافة المجلد');
@@ -541,7 +624,14 @@ function openEditMaterialGroupModal(gid) {
     id: 'emgSpecType',
     value: g.specType || 'general',
     title: 'قالب المواصفات الفنية للمجلد',
-    options: specOpts
+    options: specOpts,
+    onChange: (val) => onMatGroupSpecTypeChange('emgSpecsContainer', val)
+  });
+  const methodSelectHtml = renderCustomSelect({
+    id: 'emgMethod',
+    value: g.defaultPriceMethod || 'm2',
+    title: 'طريقة التسعير الافتراضية',
+    options: matMethodOptions()
   });
   const blocked = getDescendantNodeIds(appData.materialGroups || [], gid);
   const parentOpts = [
@@ -553,21 +643,34 @@ function openEditMaterialGroupModal(gid) {
   const parentSelectHtml = renderCustomSelect({
     id: 'emgParentId',
     value: g.parentId || '',
-    title: 'نقل المجلد إلى مجلد آخر',
+    title: 'نقل المجلد إلى مجلد آخر (يحتفظ ببياناته)',
     searchable: parentOpts.length > 6,
     options: parentOpts
   });
   openModal(`تعديل مجلد: ${g.name}`, `
     <div class="space-y-2.5 text-xs">
       <input id="emgName" value="${escAttr(g.name)}" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl font-bold" />
-      <div>
-        <label class="block text-[11px] font-bold mb-1">موقع المجلد (المجلد الأب):</label>
-        ${parentSelectHtml}
+      <div class="grid grid-cols-2 gap-2">
+        <div>
+          <label class="block text-[10px] font-bold text-zinc-500 mb-1">موقع المجلد (المجلد الأب):</label>
+          ${parentSelectHtml}
+        </div>
+        <div>
+          <label class="block text-[10px] font-bold text-zinc-500 mb-1">قالب المواصفات الفنية:</label>
+          ${specSelectHtml}
+        </div>
       </div>
-      <div>
-        <label class="block text-[11px] font-bold mb-1">قالب المواصفات الفنية:</label>
-        ${specSelectHtml}
+      <div class="grid grid-cols-2 gap-2">
+        <div>${methodSelectHtml}</div>
+        <input id="emgCost" type="number" step="0.1" value="${escAttr(g.defaultCost !== undefined && g.defaultCost !== null ? g.defaultCost : '')}" placeholder="سعر افتراضي للخامات الجديدة" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-lg" />
       </div>
+      <div class="grid grid-cols-2 gap-2">
+        <input id="emgMfg" value="${escAttr(g.defaultManufacturer || '')}" placeholder="الشركة المصنعة الافتراضية" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-lg" />
+        <input id="emgOrigin" value="${escAttr(g.defaultOrigin || '')}" placeholder="بلد المنشأ الافتراضي" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-lg" />
+      </div>
+      <input id="emgWarranty" value="${escAttr(g.defaultWarranty || '')}" placeholder="الضمان الافتراضي (مثلاً: 5 سنوات)" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-lg" />
+      <input id="emgNote" value="${escAttr(g.defaultNote || '')}" placeholder="ملاحظات فنية افتراضية للخامات الجديدة" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-lg" />
+      <div id="emgSpecsContainer">${buildSpecInputsHtml(g.specType || 'general', g.defaultSpecs || {}, 'مواصفات افتراضية للخامات الجديدة:')}</div>
       <button onclick="saveEditedMaterialGroup('${escAttr(gid)}')" class="w-full bg-red-600 hover:bg-red-700 text-white py-2.5 rounded-xl font-bold">حفظ التعديلات</button>
       <button onclick="deleteMaterialGroup('${escAttr(gid)}')" class="w-full border border-red-300 dark:border-red-900 text-red-600 dark:text-red-400 py-2 rounded-xl font-bold">حذف المجلد بالكامل</button>
     </div>`);
@@ -583,36 +686,50 @@ function saveEditedMaterialGroup(gid) {
   if (newParent && blocked.has(newParent)) {
     return showToast('لا يمكن نقل المجلد داخل نفسه أو مجلد فرعي منه');
   }
+  const rawCost = trimOf('emgCost');
   g.name = name;
   g.icon = g.icon || 'folder';
   g.parentId = newParent;
-  g.specType = document.getElementById('emgSpecType').value || 'general';
+  g.specType = valOf('emgSpecType', 'general');
+  g.defaultPriceMethod = valOf('emgMethod', 'm2');
+  g.defaultCost = rawCost !== '' ? Math.max(0, Number(rawCost) || 0) : '';
+  g.defaultManufacturer = trimOf('emgMfg');
+  g.defaultOrigin = trimOf('emgOrigin');
+  g.defaultWarranty = trimOf('emgWarranty');
+  g.defaultNote = trimOf('emgNote');
+  g.defaultSpecs = collectSpecInputs(document.getElementById('emgSpecsContainer'));
   g.updatedAt = nowTrustedMs();
   saveData('materialGroups'); closeModal(); renderMaterials(); showToast('تم تحديث المجلد');
 }
 
 function openAddMaterialItemModal(gid) {
   const g = appData.materialGroups.find(x => x.id === gid);
+  const tpl = getMaterialGroupTemplate(gid);
+  const hasTplDefaults = !!(tpl.cost !== '' || tpl.manufacturer || tpl.origin || tpl.warranty || tpl.note || Object.keys(tpl.specs || {}).length);
   const methodSelectHtml = renderCustomSelect({
     id: 'miMethod',
-    value: 'm2',
+    value: tpl.priceMethod || 'm2',
     title: 'طريقة تسعير الخامة',
     options: matMethodOptions()
   });
   openModal(`إضافة خامة في: ${g ? g.name : ''}`, `
     <div class="space-y-2 text-xs">
       <input id="miName" placeholder="اسم الخامة" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-lg font-bold" />
+      ${hasTplDefaults ? `
+        <div class="bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 rounded-xl p-2 text-[11px] font-bold text-emerald-800 dark:text-emerald-200">
+          تمت تعبئة المواصفات والأسعار تلقائياً من قالب مجلد «${escHtml(g ? g.name : '')}» — عدّل ما يناسب هذه الخامة بحرية.
+        </div>` : ''}
       <div class="grid grid-cols-2 gap-2">
         <div>${methodSelectHtml}</div>
-        <input id="miCost" type="number" step="0.1" placeholder="سعر الشراء بالسوق" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-lg" />
+        <input id="miCost" type="number" step="0.1" value="${escAttr(tpl.cost)}" placeholder="سعر الشراء بالسوق" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-lg" />
       </div>
       <div class="grid grid-cols-2 gap-2">
-        <input id="miMfg" placeholder="الشركة المصنعة (اختياري)" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-lg" />
-        <input id="miOrigin" placeholder="بلد المنشأ (اختياري)" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-lg" />
+        <input id="miMfg" value="${escAttr(tpl.manufacturer)}" placeholder="الشركة المصنعة (اختياري)" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-lg" />
+        <input id="miOrigin" value="${escAttr(tpl.origin)}" placeholder="بلد المنشأ (اختياري)" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-lg" />
       </div>
-      <input id="miWarranty" placeholder="الضمان (مثلاً: 5 سنوات)" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-lg" />
-      <input id="miNote" placeholder="ملاحظات فنية (تظهر للعميل)" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-lg" />
-      ${buildSpecInputsHtml(g ? g.specType : 'general', {})}
+      <input id="miWarranty" value="${escAttr(tpl.warranty)}" placeholder="الضمان (مثلاً: 5 سنوات)" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-lg" />
+      <input id="miNote" value="${escAttr(tpl.note)}" placeholder="ملاحظات فنية (تظهر للعميل)" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-lg" />
+      ${buildSpecInputsHtml(tpl.specType || (g ? g.specType : 'general'), tpl.specs || {})}
       <button onclick="saveMaterialItem('${escAttr(gid)}')" class="w-full bg-red-600 text-white py-2.5 rounded-xl font-bold">حفظ الخامة</button>
     </div>`);
 }

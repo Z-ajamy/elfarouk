@@ -1,11 +1,11 @@
 // Elfarouk Egypt v4 — Hardened Independent Storage Engine (Verified IO, Retry Queue, Tombstones & HMAC-SHA256 Backups)
 
-const CURRENT_SCHEMA_VERSION = 5;
+const CURRENT_SCHEMA_VERSION = 6;
 const THEME_KEY = 'elfarouk_theme';
 const EXT_ROOT = 'ElfaroukEgypt';
 const APP_DB_NAME = 'elfarouk_prod_db_v4';
 const LEGACY_DB_NAME = 'elfarouk_prod_db_v3';
-const TABLES = ['nodes', 'materialGroups', 'pricingNodes', 'clientStatuses', 'clients', 'portfolio', 'marketingLeads', 'tombstones'];
+const TABLES = ['nodes', 'materialGroups', 'pricingNodes', 'clientStatuses', 'clients', 'portfolio', 'marketingLeads', 'failureReasons', 'calendarReminders', 'tombstones'];
 const _MAX_TOMBSTONES = 5000;
 const _RETRY_DELAYS_MS = [1500, 4000, 10000, 25000];
 const _BACKUP_HMAC_DOMAIN = 'ElfaroukEgypt::ProdIntegrity::v4::9f2a8c';
@@ -742,11 +742,14 @@ function collectAppSettingsForBackup() {
   let theme = 'light';
   let musicLinks = [];
   let strictFollowUpEnabled = true;
+  let strictFollowUpTime = '12:00';
   try { officeWaPhone = localStorage.getItem('elfarouk_office_wa') || ''; } catch (e) { handleAppError('settings:wa', e); }
   try { theme = localStorage.getItem(THEME_KEY) || 'light'; } catch (e) { handleAppError('settings:theme', e); }
   try {
     const sf = localStorage.getItem('elfarouk_strict_followup');
     if (sf === '0' || sf === 'false') strictFollowUpEnabled = false;
+    const sft = localStorage.getItem('elfarouk_strict_followup_time');
+    if (sft && /^\d{1,2}:\d{2}$/.test(sft)) strictFollowUpTime = sft;
   } catch (e) { handleAppError('settings:strictFollowUp', e); }
   try {
     const rawMusic = localStorage.getItem('elfarouk_music_links');
@@ -762,7 +765,7 @@ function collectAppSettingsForBackup() {
       }
     }
   } catch (e) { handleAppError('settings:musicLinks', e); }
-  return { officeWaPhone, theme, musicLinks, strictFollowUpEnabled };
+  return { officeWaPhone, theme, musicLinks, strictFollowUpEnabled, strictFollowUpTime };
 }
 
 function applyImportedSettings(settingsObj, overwriteExisting = false) {
@@ -792,9 +795,17 @@ function applyImportedSettings(settingsObj, overwriteExisting = false) {
     try {
       const curSf = localStorage.getItem('elfarouk_strict_followup');
       if (overwriteExisting || curSf === null) {
-        localStorage.setItem('elfarouk_strict_followup', settingsObj.strictFollowUpEnabled ? '1' : '0');
+        localStorage.setItem('elfarouk_strict_followup', settingsObj.strictFollowUpEnabled ? 'true' : 'false');
       }
     } catch (e) { handleAppError('applySettings:strictFollowUp', e); }
+  }
+  if (typeof settingsObj.strictFollowUpTime === 'string' && /^\d{1,2}:\d{2}$/.test(settingsObj.strictFollowUpTime)) {
+    try {
+      const curTime = localStorage.getItem('elfarouk_strict_followup_time');
+      if (overwriteExisting || !curTime) {
+        localStorage.setItem('elfarouk_strict_followup_time', settingsObj.strictFollowUpTime);
+      }
+    } catch (e) { handleAppError('applySettings:strictFollowUpTime', e); }
   }
   if (Array.isArray(settingsObj.musicLinks) && settingsObj.musicLinks.length) {
     try {
@@ -1382,22 +1393,94 @@ function migrateClientStatuses(rawStatuses, freshStatuses) {
   return list;
 }
 
+function materializeLegacyProductInheritance(nodesList) {
+  if (!Array.isArray(nodesList) || !nodesList.length) return [];
+  const byId = new Map(nodesList.filter(Boolean).map(n => [n.id, n]));
+  const getPath = (id) => {
+    const path = [];
+    const seen = new Set();
+    let cur = id;
+    while (cur && !seen.has(cur) && byId.has(cur)) {
+      seen.add(cur);
+      const node = byId.get(cur);
+      path.unshift(node);
+      cur = node.parentId;
+    }
+    return path;
+  };
+  return nodesList.map(orig => {
+    if (!orig || !orig.id) return orig;
+    const path = getPath(orig.id);
+    let appBio = '';
+    let shareCaption = '';
+    let salesNotes = '';
+    const specsMap = new Map();
+    let matSet = new Set();
+    for (let i = 0; i < path.length; i++) {
+      const cur = path[i];
+      const ownBio = String(cur.appBio || cur.desc || '').trim();
+      const ownShare = String(cur.shareCaption || '').trim();
+      const ownSales = String(cur.salesNotes || '').trim();
+      if (cur.overrideBio || ownBio) appBio = ownBio;
+      if (cur.overrideShare || ownShare) shareCaption = ownShare;
+      if (cur.overrideSales || ownSales) salesNotes = ownSales;
+      if (cur.overrideSpecs) specsMap.clear();
+      if (Array.isArray(cur.specsList)) {
+        cur.specsList.forEach((sp, idx) => {
+          if (!sp || !sp.label) return;
+          const k = String(sp.key || sp.label || `spec_${idx}`).trim();
+          specsMap.set(k, {
+            key: k,
+            label: String(sp.label || '').trim(),
+            value: String(sp.value || '').trim(),
+            shareable: sp.shareable !== false
+          });
+        });
+      }
+      const ownMats = Array.isArray(cur.materialIds) ? cur.materialIds.filter(Boolean) : [];
+      if (cur.overrideMaterials) matSet = new Set(ownMats);
+      else ownMats.forEach(mid => matSet.add(mid));
+    }
+    const copy = { ...orig };
+    if (!String(copy.appBio || '').trim() && appBio) {
+      copy.appBio = appBio;
+      copy.desc = appBio;
+    }
+    if (!String(copy.shareCaption || '').trim() && shareCaption) copy.shareCaption = shareCaption;
+    if (!String(copy.salesNotes || '').trim() && salesNotes) copy.salesNotes = salesNotes;
+    copy.specsList = Array.from(specsMap.values());
+    copy.materialIds = Array.from(matSet);
+    delete copy.overrideBio;
+    delete copy.overrideShare;
+    delete copy.overrideSales;
+    delete copy.overrideMaterials;
+    delete copy.overrideSpecs;
+    return copy;
+  });
+}
+
 function migrateData(parsed, isBrandNew = false) {
   const fresh = JSON.parse(JSON.stringify(DEFAULT_DATA));
+  fresh.nodes = materializeLegacyProductInheritance(fresh.nodes);
   if (isBrandNew || !parsed || typeof parsed !== 'object') {
     fresh.schemaVersion = CURRENT_SCHEMA_VERSION;
     return fresh;
   }
   const clean = sanitizeJsonDeep(parsed);
+  const rawNodes = Array.isArray(clean.nodes) ? clean.nodes : fresh.nodes;
+  const legacyVer = Number(clean.schemaVersion || 0);
+  const nodes = (legacyVer > 0 && legacyVer < 6) ? materializeLegacyProductInheritance(rawNodes) : rawNodes;
   return {
     schemaVersion: CURRENT_SCHEMA_VERSION,
-    nodes: Array.isArray(clean.nodes) ? clean.nodes : fresh.nodes,
+    nodes,
     materialGroups: Array.isArray(clean.materialGroups) ? clean.materialGroups : fresh.materialGroups,
     pricingNodes: Array.isArray(clean.pricingNodes) ? clean.pricingNodes : fresh.pricingNodes,
     clientStatuses: migrateClientStatuses(clean.clientStatuses, fresh.clientStatuses),
     clients: Array.isArray(clean.clients) ? clean.clients : fresh.clients,
     portfolio: Array.isArray(clean.portfolio) ? clean.portfolio : fresh.portfolio,
     marketingLeads: Array.isArray(clean.marketingLeads) ? clean.marketingLeads : [],
+    failureReasons: Array.isArray(clean.failureReasons) ? clean.failureReasons : [],
+    calendarReminders: Array.isArray(clean.calendarReminders) ? clean.calendarReminders : [],
     tombstones: Array.isArray(clean.tombstones) ? clean.tombstones : []
   };
 }
@@ -1989,6 +2072,8 @@ async function exportBackup(saveLocalOnly = false) {
       clients: appData.clients || [],
       portfolio: appData.portfolio || [],
       marketingLeads: appData.marketingLeads || [],
+      failureReasons: appData.failureReasons || [],
+      calendarReminders: appData.calendarReminders || [],
       tombstones: appData.tombstones || []
     };
 
@@ -2379,6 +2464,8 @@ function mergeAppDatasets(baseData, incomingData) {
     clients: mergeClientsSmart(b.clients, inc.clients, tbMap),
     portfolio: mergeById(b.portfolio, inc.portfolio, tbMap, 'portfolio'),
     marketingLeads: mergeById(b.marketingLeads, inc.marketingLeads, tbMap, 'marketingLead'),
+    failureReasons: mergeById(b.failureReasons, inc.failureReasons, tbMap, 'failureReason'),
+    calendarReminders: mergeById(b.calendarReminders, inc.calendarReminders, tbMap, 'calendarReminder'),
     tombstones: mergedTombstones
   };
   return migrateData(merged, false);
@@ -2487,6 +2574,8 @@ async function confirmAndProcessBackupText(rawText, mode = 'replace') {
           baseMigrated.pricingNodes = mergeById([], baseMigrated.pricingNodes, recentTbMap, 'pricingNode');
           baseMigrated.portfolio = mergeById([], baseMigrated.portfolio, recentTbMap, 'portfolio');
           baseMigrated.marketingLeads = mergeById([], baseMigrated.marketingLeads, recentTbMap, 'marketingLead');
+          baseMigrated.failureReasons = mergeById([], baseMigrated.failureReasons, recentTbMap, 'failureReason');
+          baseMigrated.calendarReminders = mergeById([], baseMigrated.calendarReminders, recentTbMap, 'calendarReminder');
           baseMigrated.materialGroups = mergeMaterialGroupsSmart([], baseMigrated.materialGroups, recentTbMap);
           appData = baseMigrated;
           if (parsed.settings) applyImportedSettings(parsed.settings, true);

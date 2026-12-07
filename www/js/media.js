@@ -74,12 +74,62 @@ function getSortedMedia(entity) {
     .sort((a, b) => (Number(!!b.starred) - Number(!!a.starred)));
 }
 
-function getHeroMediaInfo(entity) {
+function getDirectHeroMediaInfo(entity) {
   const sorted = getSortedMedia(entity);
   if (!sorted.length) return { item: null, sortedIndex: -1 };
   const imgIdx = sorted.findIndex(m => m.kind === 'image');
   if (imgIdx >= 0) return { item: sorted[imgIdx], sortedIndex: imgIdx };
   return { item: sorted[0], sortedIndex: 0 };
+}
+
+function _sortCatalogChildrenForHero(list) {
+  return [...(list || [])].sort((a, b) => {
+    if (!!a.starred !== !!b.starred) return a.starred ? -1 : 1;
+    if ((b.createdAt || 0) !== (a.createdAt || 0)) return (b.createdAt || 0) - (a.createdAt || 0);
+    return (a.name || '').localeCompare(b.name || '', 'ar');
+  });
+}
+
+function getHeroMediaInfo(entity, visited = null) {
+  const direct = getDirectHeroMediaInfo(entity);
+  if (direct.item) return direct;
+  if (!entity || !entity.id || typeof appData === 'undefined' || !appData) {
+    return { item: null, sortedIndex: -1 };
+  }
+  const seen = visited || new Set();
+  if (seen.has(entity.id)) return { item: null, sortedIndex: -1 };
+  seen.add(entity.id);
+
+  // Product folder: recursively resolve hero thumbnail bottom-up following display sort order
+  if (entity.type === 'folder' && Array.isArray(appData.nodes)) {
+    const children = _sortCatalogChildrenForHero(appData.nodes.filter(n => n && n.parentId === entity.id));
+    for (const child of children) {
+      const chHero = getHeroMediaInfo(child, seen);
+      if (chHero && chHero.item) {
+        return { item: chHero.item, sortedIndex: -1, fromChildId: child.id };
+      }
+    }
+  }
+
+  // Material folder: check sorted direct items first, then child subgroups recursively
+  if (Array.isArray(entity.items)) {
+    const items = _sortCatalogChildrenForHero(entity.items);
+    for (const it of items) {
+      const itHero = getDirectHeroMediaInfo(it);
+      if (itHero && itHero.item) {
+        return { item: itHero.item, sortedIndex: -1, fromChildId: it.id };
+      }
+    }
+    const subGroups = _sortCatalogChildrenForHero((appData.materialGroups || []).filter(g => g && (g.parentId || null) === entity.id));
+    for (const sub of subGroups) {
+      const subHero = getHeroMediaInfo(sub, seen);
+      if (subHero && subHero.item) {
+        return { item: subHero.item, sortedIndex: -1, fromChildId: sub.id };
+      }
+    }
+  }
+
+  return { item: null, sortedIndex: -1 };
 }
 
 /* ==================== ASYNC THUMBNAIL HYDRATION (VIEWPORT LAZY + BOUNDED CONCURRENCY) ==================== */

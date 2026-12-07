@@ -74,7 +74,9 @@ function computeDashboardSnapshot() {
   const failCount = statusCounts.get('st_fail') || 0;
   const newMarketingLeads = leads.filter(l => (l.status || 'new') === 'new');
 
-  const reasonOpts = typeof FAILURE_REASON_OPTIONS !== 'undefined' ? FAILURE_REASON_OPTIONS : [];
+  const reasonOpts = typeof getFailureReasonOptions === 'function'
+    ? getFailureReasonOptions()
+    : (typeof FAILURE_REASON_OPTIONS !== 'undefined' ? FAILURE_REASON_OPTIONS : []);
   const reasonLabelMap = new Map(reasonOpts.map(o => [o.value, o]));
   const failedItems = getDashboardFailureClients();
   const failureByCat = new Map();
@@ -237,21 +239,33 @@ function renderHomeTab() {
       </div>
     </div>
 
-    ${snap.followCount > 0 ? `
-      <div class="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-2xl p-3 flex items-center justify-between gap-2">
-        <div class="flex items-center gap-2 min-w-0 text-xs">
-          <span class="w-9 h-9 rounded-xl bg-amber-600 text-white flex items-center justify-center shrink-0">
-            <i data-lucide="clipboard-check" class="w-4 h-4"></i>
-          </span>
-          <div class="min-w-0">
-            <div class="font-extrabold text-amber-900 dark:text-amber-200">المتابعة الصارمة (${snap.followCount} عميل قيد المتابعة)</div>
-            <div class="text-[11px] text-amber-700 dark:text-amber-300 truncate">تحديث حالة العملاء وتسجيل الملاحظات الدورية</div>
+    <div class="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-2xl p-3 flex items-center justify-between gap-2 flex-wrap">
+      <div class="flex items-center gap-2 min-w-0 text-xs">
+        <span class="w-9 h-9 rounded-xl bg-amber-600 text-white flex items-center justify-center shrink-0">
+          <i data-lucide="clipboard-check" class="w-4 h-4"></i>
+        </span>
+        <div class="min-w-0">
+          <div class="font-extrabold text-amber-900 dark:text-amber-200 flex items-center gap-1.5 flex-wrap">
+            <span>المتابعة الصارمة (${snap.followCount} عميل قيد المتابعة)</span>
+            <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-white/80 dark:bg-zinc-900 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+              ${typeof isStrictFollowUpEnabled === 'function' && isStrictFollowUpEnabled()
+                ? (typeof formatTime12hAr === 'function' && typeof getStrictFollowUpTimeStr === 'function' ? formatTime12hAr(getStrictFollowUpTimeStr()) : '12:00 م')
+                : 'التنبيه متوقف'}
+            </span>
           </div>
+          <div class="text-[11px] text-amber-700 dark:text-amber-300 truncate">تحديث حالة العملاء وضبط ساعة التذكير اليومي</div>
         </div>
-        <button type="button" onclick="if(typeof openStrictFollowUpModal==='function') openStrictFollowUpModal(true)" class="px-3 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-extrabold shrink-0">
-          بدء المتابعة
+      </div>
+      <div class="flex items-center gap-1.5 shrink-0">
+        <button type="button" onclick="if(typeof openStrictFollowUpModal==='function') openStrictFollowUpModal(true, 'settings')" class="px-2.5 py-2 rounded-xl bg-white dark:bg-zinc-900 border border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-200 text-xs font-bold">
+          إعدادات الوقت
         </button>
-      </div>` : ''}
+        ${snap.followCount > 0 ? `
+          <button type="button" onclick="if(typeof openStrictFollowUpModal==='function') openStrictFollowUpModal(true, 'list')" class="px-3 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-extrabold">
+            بدء المتابعة
+          </button>` : ''}
+      </div>
+    </div>
 
     <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
       <div class="bg-white dark:bg-zinc-900 rounded-2xl p-4 border border-zinc-200 dark:border-zinc-800 shadow-sm space-y-3">

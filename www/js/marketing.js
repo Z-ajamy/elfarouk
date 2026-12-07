@@ -2,6 +2,9 @@
 
 let _mktFilter = 'new';
 let _mktRec = {
+  isNative: false,
+  nativeActive: false,
+  nativeAudio: null,
   recorder: null,
   stream: null,
   chunks: [],
@@ -17,16 +20,25 @@ function resetMarketingRecorderState() {
     clearInterval(_mktRec.timer);
     _mktRec.timer = null;
   }
+  if (_mktRec.nativeActive) {
+    const native = typeof getNativePlugin === 'function' ? getNativePlugin() : null;
+    if (native && native.stopNativeAudioRecord) {
+      native.stopNativeAudioRecord({ discard: true }).catch(e => handleAppError('marketing.discardNativeRec', e, { silent: true }));
+    }
+  }
   if (_mktRec.recorder && _mktRec.recorder.state !== 'inactive') {
     try { _mktRec.recorder.stop(); } catch (e) { handleAppError('marketing.stopRecorder', e, { silent: true }); }
   }
   if (_mktRec.stream) {
     try { _mktRec.stream.getTracks().forEach(t => t.stop()); } catch (e) { handleAppError('marketing.stopTracks', e, { silent: true }); }
   }
-  if (_mktRec.previewUrl) {
+  if (_mktRec.previewUrl && _mktRec.previewUrl.startsWith('blob:')) {
     try { URL.revokeObjectURL(_mktRec.previewUrl); } catch (e) { handleAppError('marketing.revokePreview', e, { silent: true }); }
   }
   _mktRec = {
+    isNative: false,
+    nativeActive: false,
+    nativeAudio: null,
     recorder: null,
     stream: null,
     chunks: [],
@@ -150,16 +162,29 @@ function renderMarketingLeadCardHtml(lead) {
     <div class="space-y-1.5 pt-1">
       ${audioLogs.map((a, idx) => {
         const aTime = typeof formatUtcOrMsToLocalHm === 'function' ? formatUtcOrMsToLocalHm(a.createdAtUtc || a.createdAt) : { displayHm: '' };
+        const audioCardObj = {
+          kind: 'audio',
+          id: a.id || `ma_${idx}`,
+          name: a.name || `تسجيل ${idx + 1}`,
+          filePath: a.audioFilePath || null,
+          blobKey: a.audioBlobKey || null,
+          mimeType: a.audioMimeType || 'audio/mp4',
+          durationSec: a.durationSec || 0,
+          size: a.size || 0
+        };
+        const modernCard = typeof renderModernAudioCardHtml === 'function'
+          ? renderModernAudioCardHtml(audioCardObj, `mktAud_${escAttr(lead.id)}_${idx}`)
+          : `<div class="text-xs text-zinc-500 p-2 rounded-xl bg-zinc-100 dark:bg-zinc-800">تسجيل صوتي ${idx + 1}</div>`;
         return `
-          <div class="bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700 rounded-xl p-2 space-y-1">
-            <div class="flex items-center justify-between text-[10px] text-zinc-500">
+          <div class="space-y-1">
+            <div class="flex items-center justify-between text-[10px] text-zinc-500 px-1">
               <span class="font-bold flex items-center gap-1 text-red-600 dark:text-red-400">
-                <i data-lucide="mic" class="w-3 h-3"></i> تسجيل صوتي ${idx + 1}${a.durationSec ? ` (${a.durationSec} ث)` : ''}
+                <i data-lucide="mic" class="w-3 h-3"></i> تسجيل صوتي ${idx + 1}
               </span>
               <span dir="ltr">${escHtml(aTime.displayHm || '')}</span>
             </div>
-            <audio controls preload="none" data-mkt-lead="${escAttr(lead.id)}" data-mkt-audio="${escAttr(a.id)}" class="w-full h-8"></audio>
-            ${a.note ? `<div class="text-[11px] text-zinc-700 dark:text-zinc-200">${escHtml(a.note)}</div>` : ''}
+            ${modernCard}
+            ${a.note ? `<div class="text-[11px] text-zinc-700 dark:text-zinc-200 px-1">${escHtml(a.note)}</div>` : ''}
           </div>`;
       }).join('')}
     </div>` : '';
@@ -207,28 +232,9 @@ function renderMarketingLeadCardHtml(lead) {
 }
 
 async function hydrateMarketingAudioPlayers() {
-  const players = document.querySelectorAll('audio[data-mkt-lead][data-mkt-audio]');
-  for (const el of players) {
-    if (el.dataset.hydrated === '1') continue;
-    const leadId = el.getAttribute('data-mkt-lead');
-    const audioId = el.getAttribute('data-mkt-audio');
-    const lead = (appData.marketingLeads || []).find(l => l.id === leadId);
-    const audio = lead && Array.isArray(lead.audioLogs) ? lead.audioLogs.find(a => a.id === audioId) : null;
-    if (!audio) continue;
-    el.dataset.hydrated = '1';
-    try {
-      let url = '';
-      if (audio.audioFilePath && typeof resolveExternalPathUrl === 'function') {
-        url = await resolveExternalPathUrl(audio.audioFilePath);
-      }
-      if (!url && audio.audioBlobKey && typeof getBlobFromIDB === 'function') {
-        const blob = await getBlobFromIDB(audio.audioBlobKey);
-        if (blob) url = URL.createObjectURL(blob);
-      }
-      if (url) el.src = url;
-    } catch (e) {
-      handleAppError('marketing.hydrateAudio', e, { silent: true });
-    }
+  const wrap = document.getElementById('mktLeadsList');
+  if (wrap && typeof hydrateClientAudioElements === 'function') {
+    await hydrateClientAudioElements(wrap);
   }
 }
 
@@ -272,9 +278,8 @@ function openQuickMarketingModal(editLeadId = null) {
             <input type="file" accept="audio/*" class="hidden" onchange="onMarketingAudioFileChosen(event)" />
           </label>
         </div>
-        <div id="mktRecPreviewWrap" class="hidden space-y-1">
-          <audio id="mktRecPreviewAudio" controls class="w-full h-8"></audio>
-          <button type="button" onclick="clearMarketingRecordedAudio()" class="text-[11px] text-red-600 font-bold">إزالة التسجيل الملتقط</button>
+        <div id="mktRecPreviewWrap" class="hidden space-y-1.5">
+          <div id="mktRecPreviewCardBox"></div>
         </div>
       </div>
 
@@ -312,11 +317,112 @@ function updateMarketingRecTimerUi() {
   el.textContent = `${mm}:${ss}`;
 }
 
+function renderMarketingRecPreviewCard(audioObj) {
+  const wrap = document.getElementById('mktRecPreviewWrap');
+  const box = document.getElementById('mktRecPreviewCardBox');
+  if (!wrap || !box) return;
+  if (!audioObj) {
+    box.innerHTML = '';
+    wrap.classList.add('hidden');
+    return;
+  }
+  box.innerHTML = typeof renderModernAudioCardHtml === 'function'
+    ? renderModernAudioCardHtml(audioObj, 'mktRecPreviewAud', { removeExpr: 'clearMarketingRecordedAudio()' })
+    : `<div class="text-xs font-bold text-zinc-600 p-2">تم تجهيز التسجيل الصوتي</div>`;
+  wrap.classList.remove('hidden');
+  renderLucide(wrap);
+  if (typeof hydrateClientAudioElements === 'function') {
+    hydrateClientAudioElements(wrap);
+  }
+}
+
+function resetMarketingRecButtonUi(label = 'إعادة التسجيل الصوتي') {
+  const btn = document.getElementById('mktRecBtn');
+  if (!btn) return;
+  btn.innerHTML = `<i data-lucide="mic" class="w-4 h-4"></i> ${label}`;
+  btn.classList.remove('bg-zinc-900', 'animate-pulse');
+  btn.classList.add('bg-red-600');
+  renderLucide(btn);
+}
+
+async function stopNativeMarketingRecording() {
+  if (_mktRec.timer) { clearInterval(_mktRec.timer); _mktRec.timer = null; }
+  _mktRec.nativeActive = false;
+  resetMarketingRecButtonUi('إعادة التسجيل الصوتي');
+  const native = typeof getNativePlugin === 'function' ? getNativePlugin() : null;
+  if (!native || !native.stopNativeAudioRecord) return;
+  try {
+    const res = await native.stopNativeAudioRecord({ discard: false });
+    if (!res || res.cancelled || res.empty || !res.filePath) {
+      showToast('التسجيل قصير جداً أو لم يلتقط صوتاً');
+      return;
+    }
+    _mktRec.isNative = true;
+    _mktRec.nativeAudio = {
+      id: res.id || uid('maud'),
+      audioFilePath: res.filePath,
+      audioBlobKey: '',
+      audioMimeType: res.mimeType || 'audio/mp4',
+      durationSec: Number(res.durationSec) || _mktRec.seconds || 1,
+      size: Number(res.size) || 0,
+      note: ''
+    };
+    renderMarketingRecPreviewCard({
+      kind: 'audio',
+      id: _mktRec.nativeAudio.id,
+      filePath: res.filePath,
+      mimeType: _mktRec.nativeAudio.audioMimeType,
+      durationSec: _mktRec.nativeAudio.durationSec,
+      size: _mktRec.nativeAudio.size,
+      _draftUrl: res.streamUrl || ''
+    });
+  } catch (err) {
+    handleAppError('marketing.stopNativeRec', err, { userMessage: 'تعذر حفظ التسجيل الصوتي' });
+  }
+}
+
 async function toggleMarketingVoiceRecording() {
   const btn = document.getElementById('mktRecBtn');
-  if (_mktRec.recorder && _mktRec.recorder.state === 'recording') {
-    try { _mktRec.recorder.stop(); } catch (e) { handleAppError('marketing.stopRecBtn', e, { silent: true }); }
+  if (_mktRec.nativeActive) {
+    await stopNativeMarketingRecording();
     return;
+  }
+  if (_mktRec.recorder && _mktRec.recorder.state === 'recording') {
+    try {
+      if (typeof _mktRec.recorder.requestData === 'function') _mktRec.recorder.requestData();
+      _mktRec.recorder.stop();
+    } catch (e) { handleAppError('marketing.stopRecBtn', e, { silent: true }); }
+    return;
+  }
+
+  const native = typeof getNativePlugin === 'function' ? getNativePlugin() : null;
+  if (native && native.startNativeAudioRecord) {
+    try {
+      resetMarketingRecorderState();
+      const started = await native.startNativeAudioRecord();
+      if (started && started.started) {
+        _mktRec.isNative = true;
+        _mktRec.nativeActive = true;
+        _mktRec.seconds = 0;
+        updateMarketingRecTimerUi();
+        _mktRec.timer = setInterval(() => {
+          _mktRec.seconds += 1;
+          updateMarketingRecTimerUi();
+          if (_mktRec.seconds >= 180) stopNativeMarketingRecording();
+        }, 1000);
+        if (btn) {
+          btn.innerHTML = '<i data-lucide="square" class="w-4 h-4"></i> إيقاف التسجيل الآن';
+          btn.classList.remove('bg-red-600');
+          btn.classList.add('bg-zinc-900', 'animate-pulse');
+          renderLucide(btn);
+        }
+        return;
+      }
+    } catch (nativeErr) {
+      const msg = String((nativeErr && nativeErr.message) || nativeErr || '');
+      if (msg.includes('صلاحية')) return showToast(msg);
+      handleAppError('marketing.startNativeRec', nativeErr, { silent: true });
+    }
   }
 
   if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function' || typeof MediaRecorder === 'undefined') {
@@ -327,7 +433,8 @@ async function toggleMarketingVoiceRecording() {
   try {
     resetMarketingRecorderState();
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : (MediaRecorder.isTypeSupported('audio/mp4') ? 'audio/mp4' : '');
+    const mime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4']
+      .find(m => MediaRecorder.isTypeSupported(m)) || '';
     const recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
     _mktRec.stream = stream;
     _mktRec.recorder = recorder;
@@ -344,21 +451,24 @@ async function toggleMarketingVoiceRecording() {
         try { _mktRec.stream.getTracks().forEach(t => t.stop()); } catch (e) { handleAppError('marketing.streamStop', e, { silent: true }); }
         _mktRec.stream = null;
       }
+      resetMarketingRecButtonUi('إعادة التسجيل الصوتي');
       if (_mktRec.chunks.length) {
         _mktRec.blob = new Blob(_mktRec.chunks, { type: _mktRec.mimeType });
-        _mktRec.previewUrl = URL.createObjectURL(_mktRec.blob);
-        const wrap = document.getElementById('mktRecPreviewWrap');
-        const audio = document.getElementById('mktRecPreviewAudio');
-        if (wrap && audio) {
-          audio.src = _mktRec.previewUrl;
-          wrap.classList.remove('hidden');
+        if (_mktRec.blob.size > 0) {
+          _mktRec.previewUrl = URL.createObjectURL(_mktRec.blob);
+          renderMarketingRecPreviewCard({
+            kind: 'audio',
+            id: 'mkt_rec_tmp',
+            mimeType: _mktRec.mimeType,
+            durationSec: _mktRec.seconds || 1,
+            size: _mktRec.blob.size,
+            _draftUrl: _mktRec.previewUrl
+          });
+        } else {
+          showToast('التسجيل قصير جداً أو لم يلتقط صوتاً');
         }
-      }
-      if (btn) {
-        btn.innerHTML = '<i data-lucide="mic" class="w-4 h-4"></i> إعادة التسجيل الصوتي';
-        btn.classList.remove('bg-zinc-900', 'animate-pulse');
-        btn.classList.add('bg-red-600');
-        renderLucide(btn);
+      } else {
+        showToast('التسجيل قصير جداً أو لم يلتقط صوتاً');
       }
     };
 
@@ -378,6 +488,7 @@ async function toggleMarketingVoiceRecording() {
       renderLucide(btn);
     }
   } catch (err) {
+    resetMarketingRecButtonUi('ابدأ التسجيل الصوتي');
     handleAppError('marketing.toggleVoiceRec', err, { userMessage: 'تعذر الوصول للميكروفون — تأكد من منح الصلاحية' });
   }
 }
@@ -389,25 +500,29 @@ function onMarketingAudioFileChosen(ev) {
   _mktRec.blob = f;
   _mktRec.mimeType = f.type || 'audio/mpeg';
   _mktRec.previewUrl = URL.createObjectURL(f);
-  const wrap = document.getElementById('mktRecPreviewWrap');
-  const audio = document.getElementById('mktRecPreviewAudio');
-  if (wrap && audio) {
-    audio.src = _mktRec.previewUrl;
-    wrap.classList.remove('hidden');
-  }
+  renderMarketingRecPreviewCard({
+    kind: 'audio',
+    id: 'mkt_file_tmp',
+    mimeType: _mktRec.mimeType,
+    durationSec: 0,
+    size: f.size || 0,
+    _draftUrl: _mktRec.previewUrl
+  });
 }
 
 function clearMarketingRecordedAudio() {
+  if (_mktRec.nativeAudio && _mktRec.nativeAudio.audioFilePath && typeof deleteMediaBinaryFiles === 'function') {
+    deleteMediaBinaryFiles({ filePath: _mktRec.nativeAudio.audioFilePath }).catch(e => handleAppError('marketing.deleteNativePreview', e, { silent: true }));
+  }
   resetMarketingRecorderState();
-  const wrap = document.getElementById('mktRecPreviewWrap');
+  renderMarketingRecPreviewCard(null);
   const timer = document.getElementById('mktRecTimer');
-  if (wrap) wrap.classList.add('hidden');
   if (timer) timer.textContent = '00:00';
 }
 
 async function saveMarketingLead(editLeadId = '') {
   return runSingleFlight('mkt:saveLead', async () => {
-    if (_mktRec.recorder && _mktRec.recorder.state === 'recording') {
+    if (_mktRec.nativeActive || (_mktRec.recorder && _mktRec.recorder.state === 'recording')) {
       showToast('أوقف التسجيل الصوتي أولاً قبل الحفظ');
       return;
     }
@@ -426,7 +541,16 @@ async function saveMarketingLead(editLeadId = '') {
     const stamp = nextHlcStamp();
 
     let newAudioEntry = null;
-    if (_mktRec.blob) {
+    if (_mktRec.nativeAudio && _mktRec.nativeAudio.audioFilePath) {
+      newAudioEntry = {
+        ..._mktRec.nativeAudio,
+        createdAt: stamp.hlcMs,
+        createdAtUtc: stamp.utcIso,
+        hlcMs: stamp.hlcMs,
+        hlcCounter: stamp.hlcCounter,
+        deviceId: stamp.deviceId
+      };
+    } else if (_mktRec.blob) {
       const ext = (_mktRec.mimeType || '').includes('mp4') ? 'm4a' : ((_mktRec.mimeType || '').includes('mpeg') ? 'mp3' : 'webm');
       const aId = uid('maud');
       const blobKey = `mkt_${aId}.${ext}`;
@@ -589,14 +713,26 @@ function confirmConvertMarketingLead(leadId) {
 
   (lead.audioLogs || []).forEach((a, i) => {
     const sa = nextHlcStamp();
+    const audObj = {
+      kind: 'audio',
+      id: a.id || uid('aud'),
+      name: a.name || `تسجيل تسويق ${i + 1}`,
+      filePath: a.audioFilePath || null,
+      blobKey: a.audioBlobKey || null,
+      mimeType: a.audioMimeType || 'audio/mp4',
+      durationSec: a.durationSec || 0,
+      size: a.size || 0
+    };
     initialLogs.push({
       id: uid('lg'),
       type: 'audio',
       title: `تسجيل صوتي من التسويق (${i + 1})`,
       text: a.note || 'تسجيل مكالمة التسويق الميداني',
+      audioMedia: audObj,
+      audioList: [audObj],
       audioFilePath: a.audioFilePath || null,
       audioBlobKey: a.audioBlobKey || null,
-      audioMimeType: a.audioMimeType || 'audio/webm',
+      audioMimeType: a.audioMimeType || 'audio/mp4',
       durationSec: a.durationSec || 0,
       createdAt: a.createdAt || sa.hlcMs,
       createdAtUtc: a.createdAtUtc || sa.utcIso,

@@ -71,13 +71,13 @@ const SPEC_TEMPLATES = {
 };
 
 const FAILURE_REASON_OPTIONS = [
-  'السعر مرتفع مقارنة بميزانية العميل',
-  'مواصفات أو مقاسات غير مناسبة',
-  'اختيار منافس آخر',
-  'تأجيل المشروع لوقت لاحق',
-  'عدم الرد أو صعوبة الوصول للعميل',
-  'توقف المشروع أو تغيير النشاط',
-  'سبب آخر'
+  { value: 'price_high', label: 'ارتفاع السعر مقارنة بميزانية العميل', icon: 'banknote', isDefault: true },
+  { value: 'no_reply', label: 'تأخر الرد / العميل لا يرد', icon: 'phone-missed', isDefault: true },
+  { value: 'unconvinced', label: 'فشل الإقناع / غير مقتنع بالعرض', icon: 'message-square-off', isDefault: true },
+  { value: 'specs_mismatch', label: 'مقاسات أو موقع غير مناسب', icon: 'ruler', isDefault: true },
+  { value: 'postponed', label: 'تأجيل المشروع لوقت لاحق', icon: 'calendar-clock', isDefault: true },
+  { value: 'competitor', label: 'تعاقد مع منافس آخر', icon: 'users', isDefault: true },
+  { value: 'delayed_other', label: 'سبب آخر', icon: 'help-circle', isDefault: true }
 ];
 
 const DEFAULT_DATA = {
@@ -398,6 +398,8 @@ const DEFAULT_DATA = {
     }
   ],
   marketingLeads: [],
+  failureReasons: [],
+  calendarReminders: [],
   portfolio: [
     { id: 'w_1', title: 'برجولة لافيدا متحرك 8×5م', client: 'كافيه روف 9', area: 'الشيخ زايد', address: 'أركان بلازا - الشيخ زايد', model: 'لافيدا متحرك', projectArea: '40 م²', date: '2026-11-14', price: '186,000 ج.م (شامل موتور وبلتات)', notes: 'جلد بلاك أوت ألماني + حديد 10×10 3مم + إضاءة ليد', mapsUrl: '', productId: 'p_lavida', clientId: 'c_1', pricingId: 'pc_lavida_gable', media: [] },
     { id: 'w_2', title: 'تندة لافيدا + زجاج فولدنج', client: 'مطعم الشامي', area: 'التجمع الأول', address: 'محور مصطفى كامل - التجمع الأول', model: 'لافيدا + زجاج فولدنج', projectArea: '55 م²', date: '2026-10-22', price: '265,000 ج.م', notes: 'تغطية كاملة للتراس الخارجي على بلتات', mapsUrl: '', productId: 'p_lavida', clientId: null, pricingId: null, media: [] },

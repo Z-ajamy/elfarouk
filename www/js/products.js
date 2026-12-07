@@ -38,91 +38,144 @@ function loadMoreProducts() {
   renderProductsGrid();
 }
 
-/* ==================== CATALOG INHERITANCE & OVERRIDE RESOLVER ==================== */
+/* ==================== PRODUCT TEMPLATE PREFILL & SPEC RESOLVER ==================== */
 function _normNodeField(val) {
   return String(val || '').trim();
 }
 
-function resolveEffectiveProductData(nodeId) {
-  const path = typeof getCatalogNodePath === 'function' ? getCatalogNodePath(nodeId) : [];
-  if (!path.length) return null;
-  const target = path[path.length - 1];
+function _cloneSpecsList(list) {
+  if (!Array.isArray(list)) return [];
+  return list
+    .filter(sp => sp && sp.label)
+    .map((sp, idx) => ({
+      key: String(sp.key || sp.label || `spec_${idx}`).trim(),
+      label: String(sp.label || '').trim(),
+      value: String(sp.value || '').trim(),
+      shareable: sp.shareable !== false
+    }));
+}
 
+function resolveEffectiveProductData(nodeId) {
+  const target = typeof getCatalogNodeById === 'function'
+    ? getCatalogNodeById(nodeId)
+    : (appData && Array.isArray(appData.nodes) ? appData.nodes.find(n => n.id === nodeId) : null);
+  if (!target) return null;
+  const path = typeof getCatalogNodePath === 'function' ? getCatalogNodePath(nodeId) : [target];
+  return {
+    node: target,
+    path,
+    appBio: _normNodeField(target.appBio) || _normNodeField(target.desc),
+    shareCaption: _normNodeField(target.shareCaption),
+    salesNotes: _normNodeField(target.salesNotes),
+    specsList: _cloneSpecsList(target.specsList),
+    materialIds: Array.isArray(target.materialIds) ? Array.from(new Set(target.materialIds.filter(Boolean))) : []
+  };
+}
+
+function getProductCreationTemplate(parentId) {
+  if (!parentId) {
+    return { icon: 'umbrella', appBio: '', shareCaption: '', salesNotes: '', specsList: [], materialIds: [] };
+  }
+  const path = typeof getCatalogNodePath === 'function' ? getCatalogNodePath(parentId) : [];
+  if (!path.length) {
+    return { icon: 'umbrella', appBio: '', shareCaption: '', salesNotes: '', specsList: [], materialIds: [] };
+  }
+  const parent = path[path.length - 1];
   let appBio = '';
-  let bioInheritedFrom = '';
   let shareCaption = '';
-  let shareInheritedFrom = '';
   let salesNotes = '';
-  let salesInheritedFrom = '';
   const specsMap = new Map();
   let matSet = new Set();
-  let materialsInheritedFrom = '';
 
   for (let i = 0; i < path.length; i++) {
     const cur = path[i];
-    const isSelf = i === path.length - 1;
-    const ownBio = _normNodeField(cur.appBio) || _normNodeField(cur.desc);
-    const ownShare = _normNodeField(cur.shareCaption);
-    const ownSales = _normNodeField(cur.salesNotes);
-
-    if (cur.overrideBio || ownBio) {
-      appBio = ownBio;
-      bioInheritedFrom = isSelf ? '' : cur.name;
-    }
-    if (cur.overrideShare || ownShare) {
-      shareCaption = ownShare;
-      shareInheritedFrom = isSelf ? '' : cur.name;
-    }
-    if (cur.overrideSales || ownSales) {
-      salesNotes = ownSales;
-      salesInheritedFrom = isSelf ? '' : cur.name;
-    }
-
-    if (cur.overrideSpecs) {
-      specsMap.clear();
-    }
-    if (Array.isArray(cur.specsList)) {
-      cur.specsList.forEach((sp, idx) => {
-        if (!sp || !sp.label) return;
-        const k = String(sp.key || sp.label || `spec_${idx}`).trim();
-        specsMap.set(k, {
-          key: k,
-          label: String(sp.label || '').trim(),
-          value: String(sp.value || '').trim(),
-          shareable: sp.shareable !== false,
-          inheritedFrom: isSelf ? '' : cur.name,
-          isOverridden: isSelf
-        });
-      });
-    }
-
-    const ownMats = Array.isArray(cur.materialIds) ? cur.materialIds.filter(Boolean) : [];
-    if (cur.overrideMaterials) {
-      matSet = new Set(ownMats);
-      materialsInheritedFrom = isSelf ? '' : cur.name;
-    } else if (ownMats.length) {
-      ownMats.forEach(mid => matSet.add(mid));
-      if (!isSelf) materialsInheritedFrom = cur.name;
+    const b = _normNodeField(cur.appBio) || _normNodeField(cur.desc);
+    const s = _normNodeField(cur.shareCaption);
+    const n = _normNodeField(cur.salesNotes);
+    if (b) appBio = b;
+    if (s) shareCaption = s;
+    if (n) salesNotes = n;
+    _cloneSpecsList(cur.specsList).forEach(sp => specsMap.set(sp.key, { ...sp }));
+    if (Array.isArray(cur.materialIds) && cur.materialIds.length) {
+      matSet = new Set(cur.materialIds.filter(Boolean));
     }
   }
 
   return {
-    node: target,
-    path,
+    icon: parent.icon || 'package',
     appBio,
-    bioInheritedFrom,
-    bioIsInherited: !target.overrideBio && !_normNodeField(target.appBio) && !_normNodeField(target.desc) && !!bioInheritedFrom,
     shareCaption,
-    shareInheritedFrom,
-    shareIsInherited: !target.overrideShare && !_normNodeField(target.shareCaption) && !!shareInheritedFrom,
     salesNotes,
-    salesInheritedFrom,
-    salesIsInherited: !target.overrideSales && !_normNodeField(target.salesNotes) && !!salesInheritedFrom,
     specsList: Array.from(specsMap.values()),
-    materialIds: Array.from(matSet),
-    materialsInheritedFrom,
-    materialsIsInherited: !target.overrideMaterials && !!materialsInheritedFrom
+    materialIds: Array.from(matSet)
   };
+}
+
+let _modalDraftSpecs = [];
+
+function renderModalSpecsEditor(containerId = 'nSpecsEditorWrap') {
+  const wrap = document.getElementById(containerId);
+  if (!wrap) return;
+  const rows = _modalDraftSpecs.map((sp, idx) => `
+    <div class="p-2 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 space-y-1.5">
+      <div class="flex items-center gap-1.5">
+        <input type="text" value="${escAttr(sp.label)}" oninput="updateModalDraftSpecField(${idx}, 'label', this.value)"
+          placeholder="اسم المواصفة (مثلاً: العزل)" class="flex-1 px-2 py-1.5 text-[11px] font-bold bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-lg" />
+        <button type="button" onclick="toggleModalDraftSpecShareable(${idx}, '${escAttr(containerId)}')" title="مشاركة في جدول المواصفات"
+          class="px-2 py-1.5 rounded-lg text-[10px] font-bold border ${sp.shareable !== false ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800' : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-500 border-zinc-200 dark:border-zinc-700'}">
+          ${sp.shareable !== false ? 'يشارك' : 'مخفي'}
+        </button>
+        <button type="button" onclick="removeModalDraftSpecRow(${idx}, '${escAttr(containerId)}')" class="p-1 text-zinc-400 hover:text-red-600">
+          <i data-lucide="x" class="w-3.5 h-3.5"></i>
+        </button>
+      </div>
+      <input type="text" value="${escAttr(sp.value)}" oninput="updateModalDraftSpecField(${idx}, 'value', this.value)"
+        placeholder="القيمة / التفاصيل..." class="w-full px-2 py-1.5 text-[11px] bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-lg" />
+    </div>`).join('');
+
+  wrap.innerHTML = `
+    <div class="bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200/80 dark:border-zinc-700/80 rounded-2xl p-2.5 space-y-2">
+      <div class="flex items-center justify-between gap-2">
+        <span class="text-[11px] font-extrabold text-zinc-700 dark:text-zinc-200 flex items-center gap-1">
+          <i data-lucide="table-properties" class="w-3.5 h-3.5 text-red-600"></i> جدول المواصفات الفنية (${_modalDraftSpecs.length})
+        </span>
+        <button type="button" onclick="addModalDraftSpecRow('${escAttr(containerId)}')" class="px-2 py-1 rounded-lg bg-red-600 text-white text-[10px] font-extrabold">+ إضافة مواصفة</button>
+      </div>
+      ${rows ? `<div class="space-y-1.5 max-h-44 overflow-y-auto">${rows}</div>` : '<div class="text-[11px] text-zinc-400 text-center py-1.5">لا توجد مواصفات مسجلة — اضغط + إضافة مواصفة</div>'}
+    </div>`;
+  renderLucide(wrap);
+}
+
+function addModalDraftSpecRow(containerId = 'nSpecsEditorWrap') {
+  _modalDraftSpecs.push({ key: uid('sp'), label: '', value: '', shareable: true });
+  renderModalSpecsEditor(containerId);
+}
+
+function updateModalDraftSpecField(idx, field, val) {
+  if (!_modalDraftSpecs[idx]) return;
+  _modalDraftSpecs[idx][field] = String(val || '');
+}
+
+function toggleModalDraftSpecShareable(idx, containerId = 'nSpecsEditorWrap') {
+  if (!_modalDraftSpecs[idx]) return;
+  _modalDraftSpecs[idx].shareable = _modalDraftSpecs[idx].shareable === false;
+  renderModalSpecsEditor(containerId);
+}
+
+function removeModalDraftSpecRow(idx, containerId = 'nSpecsEditorWrap') {
+  _modalDraftSpecs.splice(idx, 1);
+  renderModalSpecsEditor(containerId);
+}
+
+function collectCleanModalDraftSpecs() {
+  return _modalDraftSpecs
+    .map((sp, idx) => ({
+      key: String(sp.key || `sp_${idx}`).trim() || uid('sp'),
+      label: String(sp.label || '').trim(),
+      value: String(sp.value || '').trim(),
+      shareable: sp.shareable !== false
+    }))
+    .filter(sp => sp.label && sp.value);
 }
 
 function toggleSalesNotesVisibility(pid) {
@@ -162,12 +215,8 @@ function renderProductsGrid() {
     </div>
     ${currentFolderId ? `
       <div class="flex items-center gap-1.5 shrink-0">
-        <button onclick="openProductDetail('${escAttr(currentFolderId)}')" title="مواصفات وإعدادات المجلد"
-          class="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-red-50 dark:bg-red-950/60 text-red-600 dark:text-red-400 text-[11px] font-bold transition">
-          <i data-lucide="sliders-horizontal" class="w-3 h-3"></i> المواصفات والوراثة
-        </button>
-        <button onclick="openProductSettingsModal('${escAttr(currentFolderId)}')" title="تعديل المجلد الحالي"
-          class="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-zinc-100 dark:bg-zinc-800 hover:bg-red-50 hover:text-red-600 dark:hover:text-red-400 text-[11px] font-bold text-zinc-700 dark:text-zinc-200 transition">
+        <button onclick="openProductSettingsModal('${escAttr(currentFolderId)}')" title="تعديل مواصفات وبيانات المجلد الحالي"
+          class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-zinc-100 dark:bg-zinc-800 hover:bg-red-50 hover:text-red-600 dark:hover:text-red-400 text-[11px] font-bold text-zinc-700 dark:text-zinc-200 transition">
           <i data-lucide="pencil" class="w-3 h-3"></i> تعديل المجلد
         </button>
       </div>` : ''}`;
@@ -277,39 +326,41 @@ function toggleStar(id) {
   }
 }
 
-/* ==================== ADD / EDIT PRODUCT OR FOLDER (3 TEXT SECTIONS + INHERITANCE) ==================== */
+/* ==================== ADD / EDIT PRODUCT OR FOLDER (CREATION PREFILL + FULL SPECS) ==================== */
 function openAddNodeModal() {
   const parentNode = currentFolderId ? appData.nodes.find(n => n.id === currentFolderId) : null;
-  const parentEff = parentNode ? resolveEffectiveProductData(parentNode.id) : null;
+  const tpl = getProductCreationTemplate(currentFolderId);
+  const preSelectedMats = new Set(tpl.materialIds || []);
+  _modalDraftSpecs = (tpl.specsList || []).map(sp => ({ ...sp }));
 
   const matCheckboxes = (appData.materialGroups || []).map(g => `
     <div class="border border-zinc-200 dark:border-zinc-700 rounded-lg p-2 space-y-1">
       <div class="font-bold text-[11px] text-red-600 dark:text-red-400 flex items-center gap-1">${renderIconHtml(g.icon || g.emoji, 'w-3.5 h-3.5', 'layers')} ${escHtml(g.name)}</div>
       ${(g.items || []).map(i => `
         <label class="flex items-center gap-2 text-[11px] cursor-pointer">
-          <input type="checkbox" name="nMats" value="${escAttr(i.id)}" class="rounded accent-red-600" />
+          <input type="checkbox" name="nMats" value="${escAttr(i.id)}" ${preSelectedMats.has(i.id) ? 'checked' : ''} class="rounded accent-red-600" />
           <span>${escHtml(i.name)}</span>
         </label>`).join('')}
     </div>`).join('');
 
   const nTypeSelect = renderCustomSelect({
     id: 'nType',
-    value: 'folder',
+    value: parentNode ? 'product' : 'folder',
     title: 'نوع العنصر',
     options: [
-      { value: 'folder', label: 'مجلد', sublabel: 'يرث وتُورث صفاته لعناصره', icon: 'folder' },
-      { value: 'product', label: 'منتج نهائي', sublabel: 'يرث من المجلد الأب ويمكن تخصيصه', icon: 'package' }
+      { value: 'folder', label: 'مجلد', sublabel: 'مجلد يحتوي منتجات أو مجلدات فرعية مع قالب مواصفات جاهز', icon: 'folder' },
+      { value: 'product', label: 'منتج نهائي', sublabel: 'صفحة منتج مستقل جاهز للعرض والتسعير', icon: 'package' }
     ]
   });
 
   const nIconSelect = renderCustomSelect({
     id: 'nIcon',
-    value: parentNode ? (parentNode.icon || 'package') : 'umbrella',
+    value: parentNode ? tpl.icon : 'umbrella',
     title: 'أيقونة العنصر',
     options: PRODUCT_ICON_OPTIONS
   });
 
-  openModal(parentNode ? `إضافة داخل: ${parentNode.name}` : 'إضافة قسم رئيسي جديد', `
+  openModal(parentNode ? `إضافة داخل: ${parentNode.name}` : 'إضافة قسم / مجلد رئيسي جديد', `
     <div class="space-y-2.5 text-xs">
       <input id="nName" placeholder="الاسم (مثلاً: شمسية 6×6 أو لافيدا)" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl font-bold" />
       <div class="grid grid-cols-2 gap-2">
@@ -318,29 +369,35 @@ function openAddNodeModal() {
       </div>
 
       ${parentNode ? `
-        <div class="bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900 rounded-xl p-2.5 text-[11px] text-blue-800 dark:text-blue-200">
-          سيتم وراثة الأوصاف والمواصفات والماتيريالز تلقائياً من «${escHtml(parentNode.name)}» ما لم تكتب تخصيصاً جديداً هنا.
-        </div>` : ''}
+        <div class="bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 rounded-xl p-2.5 text-[11px] text-emerald-800 dark:text-emerald-200 font-bold">
+          تم تعبئة المواصفات والبيانات تلقائياً من «${escHtml(parentNode.name)}» — يمكنك تعديل أي خانة هنا، وتُحفظ بشكل مستقل تماماً مع هذا العنصر.
+        </div>` : `
+        <div class="bg-zinc-50 dark:bg-zinc-800/70 border border-zinc-200 dark:border-zinc-700 rounded-xl p-2.5 text-[11px] text-zinc-600 dark:text-zinc-300">
+          البيانات التي تدخلها للمجلد ستُعبّأ تلقائياً في كل المنتجات والمجلدات الجديدة التي تُنشأ بداخله.
+        </div>`}
 
       <div class="space-y-1">
         <label class="block text-[11px] font-bold text-zinc-600 dark:text-zinc-300">1. بايو المنتج في التطبيق (داخلي)</label>
-        <textarea id="nAppBio" rows="2" placeholder="${parentEff && parentEff.appBio ? 'موروث: ' + escAttr(parentEff.appBio.slice(0, 65)) + '...' : 'شرح المنتج ومواصفاته الفنية داخل التطبيق...'}" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl"></textarea>
+        <textarea id="nAppBio" rows="2" placeholder="شرح المنتج ومواصفاته الفنية داخل التطبيق..." class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl">${escHtml(tpl.appBio || '')}</textarea>
       </div>
       <div class="space-y-1">
         <label class="block text-[11px] font-bold text-emerald-700 dark:text-emerald-400">2. نص المشاركة للعميل عند إرسال الصور</label>
-        <textarea id="nShareCaption" rows="2" placeholder="${parentEff && parentEff.shareCaption ? 'موروث: ' + escAttr(parentEff.shareCaption.slice(0, 65)) + '...' : 'النص التسويقي النظيف الذي سيُرسل للعميل مع الصورة فقط...'}" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl"></textarea>
+        <textarea id="nShareCaption" rows="2" placeholder="النص التسويقي النظيف الذي سيُرسل للعميل مع الصورة فقط..." class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl">${escHtml(tpl.shareCaption || '')}</textarea>
       </div>
       <div class="space-y-1">
         <label class="block text-[11px] font-bold text-amber-700 dark:text-amber-400">3. معلومات للسيلز فقط (تُخفى عن العميل)</label>
-        <textarea id="nSalesNotes" rows="2" placeholder="${parentEff && parentEff.salesNotes ? 'موروث: ' + escAttr(parentEff.salesNotes.slice(0, 65)) + '...' : 'تنبيهات التركيب والعيوب والأسرار البيعية...'}" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl"></textarea>
+        <textarea id="nSalesNotes" rows="2" placeholder="تنبيهات التركيب والعيوب والأسرار البيعية..." class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl">${escHtml(tpl.salesNotes || '')}</textarea>
       </div>
 
+      <div id="nSpecsEditorWrap"></div>
+
       <div>
-        <div class="font-bold mb-1">ربط ماتيريالز مرجعية للتسعير المخصص (تورث من الأب افتراضياً):</div>
+        <div class="font-bold mb-1">4. ربط ماتيريالز مرجعية للتسعير:</div>
         <div class="space-y-1.5 max-h-36 overflow-y-auto">${matCheckboxes}</div>
       </div>
       <button onclick="saveNewNode()" class="w-full bg-red-600 text-white py-2.5 rounded-xl font-bold">حفظ في الكتالوج</button>
     </div>`);
+  renderModalSpecsEditor('nSpecsEditorWrap');
 }
 
 function saveNewNode() {
@@ -350,6 +407,7 @@ function saveNewNode() {
   const appBio = trimOf('nAppBio');
   const shareCaption = trimOf('nShareCaption');
   const salesNotes = trimOf('nSalesNotes');
+  const specsList = collectCleanModalDraftSpecs();
   const typeVal = valOf('nType', 'folder');
   const iconVal = valOf('nIcon', typeVal === 'folder' ? 'folder' : 'package');
   const stamp = nextHlcStamp();
@@ -368,12 +426,7 @@ function saveNewNode() {
     appBio,
     shareCaption,
     salesNotes,
-    overrideBio: !!appBio,
-    overrideShare: !!shareCaption,
-    overrideSales: !!salesNotes,
-    overrideMaterials: false,
-    overrideSpecs: false,
-    specsList: [],
+    specsList,
     materialIds: matIds,
     media: []
   });
@@ -432,13 +485,10 @@ function openProductDetail(id) {
       ${m.warranty && m.warranty !== '-' ? `<span class="shrink-0 text-[10px] font-bold px-2 py-0.5 rounded-full bg-red-50 dark:bg-red-950 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-900">ضمان ${escHtml(m.warranty)}</span>` : ''}
     </div>`).join('') : '<div class="text-zinc-400 text-xs py-1">لا توجد خامات مرتبطة للتسعير المخصص بعد</div>';
 
-  const specsRowsHtml = eff.specsList.length ? eff.specsList.map((sp, idx) => `
+  const specsRowsHtml = eff.specsList.length ? eff.specsList.map((sp) => `
     <div class="p-2.5 rounded-xl bg-zinc-50 dark:bg-zinc-800/70 border border-zinc-200 dark:border-zinc-700 flex items-center justify-between gap-2">
       <div class="min-w-0 flex-1">
-        <div class="flex items-center gap-1.5 flex-wrap">
-          <span class="text-xs font-extrabold text-zinc-900 dark:text-white">${escHtml(sp.label)}</span>
-          ${sp.inheritedFrom ? `<span class="text-[9px] font-bold px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300">موروث: ${escHtml(sp.inheritedFrom)}</span>` : ''}
-        </div>
+        <div class="text-xs font-extrabold text-zinc-900 dark:text-white">${escHtml(sp.label)}</div>
         <div class="text-[11px] text-zinc-600 dark:text-zinc-300 mt-0.5">${escHtml(sp.value)}</div>
       </div>
       <div class="flex items-center gap-1.5 shrink-0">
@@ -448,13 +498,12 @@ function openProductDetail(id) {
           <i data-lucide="${sp.shareable ? 'eye' : 'eye-off'}" class="w-3 h-3"></i>
           <span>${sp.shareable ? 'يشارك' : 'مخفي'}</span>
         </button>
-        <button type="button" onclick="openProductSpecEditModal('${escAttr(p.id)}', '${escAttr(sp.key)}')" title="تعديل / تخصيص" class="p-1.5 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-zinc-500 hover:text-red-600">
+        <button type="button" onclick="openProductSpecEditModal('${escAttr(p.id)}', '${escAttr(sp.key)}')" title="تعديل" class="p-1.5 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-zinc-500 hover:text-red-600">
           <i data-lucide="pencil" class="w-3.5 h-3.5"></i>
         </button>
-        ${!sp.inheritedFrom ? `
-          <button type="button" onclick="deleteProductSpec('${escAttr(p.id)}', '${escAttr(sp.key)}')" title="حذف المواصفة" class="p-1.5 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-zinc-400 hover:text-red-600">
-            <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
-          </button>` : ''}
+        <button type="button" onclick="deleteProductSpec('${escAttr(p.id)}', '${escAttr(sp.key)}')" title="حذف المواصفة" class="p-1.5 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-zinc-400 hover:text-red-600">
+          <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+        </button>
       </div>
     </div>`).join('')
     : '<div class="text-xs text-zinc-400 py-2">لا توجد مواصفات مجدولة بعد — أضف مواصفة لعرضها ومشاركتها كجدول مصوّر.</div>';
@@ -484,7 +533,7 @@ function openProductDetail(id) {
     </div>
 
     <div class="bg-white dark:bg-zinc-900 rounded-2xl p-3.5 border border-zinc-200 dark:border-zinc-800 shadow-sm flex items-start gap-3">
-      <div onclick="${heroItem ? `openLightbox('${escAttr(p.id)}', ${heroIdx}, 'node')` : ''}" class="w-24 h-24 rounded-2xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 flex items-center justify-center overflow-hidden shrink-0 ${heroItem ? 'cursor-pointer' : ''} relative">
+      <div onclick="${heroItem && heroIdx >= 0 ? `openLightbox('${escAttr(p.id)}', ${heroIdx}, 'node')` : ''}" class="w-24 h-24 rounded-2xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 flex items-center justify-center overflow-hidden shrink-0 ${heroItem && heroIdx >= 0 ? 'cursor-pointer' : ''} relative">
         ${renderHeroThumbContent(heroItem, heroFallbackIcon)}
       </div>
 
@@ -500,7 +549,7 @@ function openProductDetail(id) {
       </div>
 
       <div class="flex flex-col gap-1.5 shrink-0">
-        <button onclick="openProductSettingsModal('${escAttr(p.id)}')" title="تعديل والوراثة"
+        <button onclick="openProductSettingsModal('${escAttr(p.id)}')" title="تعديل البيانات والمواصفات"
           class="p-2 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 hover:bg-red-50 hover:text-red-600">
           <i data-lucide="settings" class="w-4 h-4"></i>
         </button>
@@ -514,22 +563,16 @@ function openProductDetail(id) {
     <!-- Section 1: Internal App Bio & Section 2: Public Share Text -->
     <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
       <div class="bg-white dark:bg-zinc-900 rounded-2xl p-3.5 border border-zinc-200 dark:border-zinc-800 space-y-1.5">
-        <div class="flex items-center justify-between gap-2">
-          <span class="text-xs font-extrabold text-zinc-900 dark:text-white flex items-center gap-1.5">
-            <i data-lucide="book-open" class="w-4 h-4 text-red-600"></i> بايو المنتج في التطبيق
-          </span>
-          ${eff.bioIsInherited ? `<span class="text-[9px] font-bold px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300">موروث: ${escHtml(eff.bioInheritedFrom)}</span>` : '<span class="text-[9px] font-bold px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-500">مخصص</span>'}
-        </div>
+        <span class="text-xs font-extrabold text-zinc-900 dark:text-white flex items-center gap-1.5">
+          <i data-lucide="book-open" class="w-4 h-4 text-red-600"></i> بايو المنتج في التطبيق
+        </span>
         <p class="text-xs text-zinc-600 dark:text-zinc-300 leading-relaxed whitespace-pre-wrap">${escHtml(eff.appBio || 'لم يُضف بايو بعد')}</p>
       </div>
 
       <div class="bg-white dark:bg-zinc-900 rounded-2xl p-3.5 border border-emerald-200/80 dark:border-emerald-900/60 space-y-1.5">
-        <div class="flex items-center justify-between gap-2">
-          <span class="text-xs font-extrabold text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
-            <i data-lucide="message-square-share" class="w-4 h-4 text-emerald-600"></i> النص المرافق لمشاركة الصورة
-          </span>
-          ${eff.shareIsInherited ? `<span class="text-[9px] font-bold px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300">موروث: ${escHtml(eff.shareInheritedFrom)}</span>` : ''}
-        </div>
+        <span class="text-xs font-extrabold text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
+          <i data-lucide="message-square-share" class="w-4 h-4 text-emerald-600"></i> النص المرافق لمشاركة الصورة
+        </span>
         <p class="text-xs text-zinc-700 dark:text-zinc-200 leading-relaxed whitespace-pre-wrap">${escHtml(eff.shareCaption || 'سيُستخدم اسم المنتج والمواصفات المحددة للمشاركة فقط')}</p>
       </div>
     </div>
@@ -540,7 +583,6 @@ function openProductDetail(id) {
         <div class="flex items-center gap-1.5">
           <i data-lucide="shield-alert" class="w-4 h-4 text-amber-600"></i>
           <span class="text-xs font-extrabold text-amber-900 dark:text-amber-200">معلومات للسيلز فقط (لا تظهر للعميل)</span>
-          ${eff.salesIsInherited ? `<span class="text-[9px] font-bold px-1.5 py-0.5 rounded bg-white/80 dark:bg-zinc-900 text-blue-700 dark:text-blue-300">موروث: ${escHtml(eff.salesInheritedFrom)}</span>` : ''}
         </div>
         <button type="button" onclick="toggleSalesNotesVisibility('${escAttr(p.id)}')"
           class="px-2.5 py-1 rounded-xl bg-white dark:bg-zinc-900 border border-amber-300 dark:border-amber-800 text-[11px] font-extrabold text-amber-900 dark:text-amber-200 inline-flex items-center gap-1">
@@ -576,7 +618,6 @@ function openProductDetail(id) {
         <span class="flex items-center gap-1.5">
           <i data-lucide="layers" class="w-4 h-4 text-red-600"></i>
           خامات مرجعية للتسعير المخصص (${linkedMats.length})
-          ${eff.materialsIsInherited ? `<span class="text-[9px] px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300">موروثة</span>` : ''}
         </span>
         <i data-lucide="chevron-down" class="w-4 h-4 text-zinc-500 transition-transform group-open:rotate-180"></i>
       </summary>
@@ -998,6 +1039,7 @@ function openProductSettingsModal(pid) {
   const p = appData.nodes.find(n => n.id === pid);
   if (!p) return;
   const eff = resolveEffectiveProductData(pid);
+  _modalDraftSpecs = (eff && Array.isArray(eff.specsList) ? eff.specsList : []).map(sp => ({ ...sp }));
   const blocked = getDescendantNodeIds(appData.nodes || [], pid);
   const folderOpts = [
     { value: '', label: 'القسم الرئيسي (الجذر)', icon: 'home' },
@@ -1013,7 +1055,7 @@ function openProductSettingsModal(pid) {
   const epParentSelect = renderCustomSelect({
     id: 'epParentId',
     value: p.parentId || '',
-    title: 'نقل إلى مجلد آخر',
+    title: 'نقل إلى مجلد آخر (يحتفظ العنصر ببياناته)',
     searchable: folderOpts.length > 6,
     options: folderOpts
   });
@@ -1022,7 +1064,7 @@ function openProductSettingsModal(pid) {
     value: p.type === 'folder' ? 'folder' : 'product',
     title: 'نوع العنصر',
     options: [
-      { value: 'folder', label: 'مجلد', sublabel: 'يحتوي عناصر فرعية', icon: 'folder' },
+      { value: 'folder', label: 'مجلد', sublabel: 'يحتوي عناصر فرعية ويُعبئ بياناتها عند الإنشاء', icon: 'folder' },
       { value: 'product', label: 'منتج نهائي', sublabel: 'صفحة منتج مباشر', icon: 'package' }
     ]
   });
@@ -1033,7 +1075,7 @@ function openProductSettingsModal(pid) {
     options: PRODUCT_ICON_OPTIONS
   });
 
-  openModal(`تعديل ووراثة: ${p.name}`, `
+  openModal(`تعديل ${p.type === 'folder' ? 'المجلد' : 'المنتج'}: ${p.name}`, `
     <div class="space-y-2.5 text-xs">
       <input id="epName" value="${escAttr(p.name)}" placeholder="الاسم" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl font-bold" />
       <div class="grid grid-cols-3 gap-2">
@@ -1043,45 +1085,27 @@ function openProductSettingsModal(pid) {
       </div>
 
       <div class="space-y-1">
-        <div class="flex items-center justify-between">
-          <label class="text-[11px] font-bold text-zinc-600 dark:text-zinc-300">1. بايو المنتج في التطبيق</label>
-          ${eff.bioInheritedFrom ? `<button type="button" onclick="clearProductFieldOverride('${escAttr(p.id)}', 'bio')" class="text-[10px] text-blue-600 font-bold hover:underline">وراثة من الأب</button>` : ''}
-        </div>
-        <textarea id="epAppBio" rows="2" placeholder="${eff.bioInheritedFrom ? 'موروث حالياً من: ' + escAttr(eff.bioInheritedFrom) : ''}" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl">${escHtml(p.appBio || p.desc || '')}</textarea>
+        <label class="block text-[11px] font-bold text-zinc-600 dark:text-zinc-300">1. بايو المنتج في التطبيق</label>
+        <textarea id="epAppBio" rows="2" placeholder="شرح المنتج ومواصفاته الفنية..." class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl">${escHtml(p.appBio || p.desc || '')}</textarea>
       </div>
 
       <div class="space-y-1">
-        <div class="flex items-center justify-between">
-          <label class="text-[11px] font-bold text-emerald-700 dark:text-emerald-400">2. نص المشاركة للعميل عند إرسال الصور</label>
-          ${eff.shareInheritedFrom ? `<button type="button" onclick="clearProductFieldOverride('${escAttr(p.id)}', 'share')" class="text-[10px] text-blue-600 font-bold hover:underline">وراثة من الأب</button>` : ''}
-        </div>
-        <textarea id="epShareCaption" rows="2" placeholder="${eff.shareInheritedFrom ? 'موروث حالياً من: ' + escAttr(eff.shareInheritedFrom) : ''}" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl">${escHtml(p.shareCaption || '')}</textarea>
+        <label class="block text-[11px] font-bold text-emerald-700 dark:text-emerald-400">2. نص المشاركة للعميل عند إرسال الصور</label>
+        <textarea id="epShareCaption" rows="2" placeholder="النص التسويقي النظيف للعميل..." class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl">${escHtml(p.shareCaption || '')}</textarea>
       </div>
 
       <div class="space-y-1">
-        <div class="flex items-center justify-between">
-          <label class="text-[11px] font-bold text-amber-700 dark:text-amber-400">3. معلومات السيلز فقط (سرية)</label>
-          ${eff.salesInheritedFrom ? `<button type="button" onclick="clearProductFieldOverride('${escAttr(p.id)}', 'sales')" class="text-[10px] text-blue-600 font-bold hover:underline">وراثة من الأب</button>` : ''}
-        </div>
-        <textarea id="epSalesNotes" rows="2" placeholder="${eff.salesInheritedFrom ? 'موروث حالياً من: ' + escAttr(eff.salesInheritedFrom) : ''}" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl">${escHtml(p.salesNotes || '')}</textarea>
+        <label class="block text-[11px] font-bold text-amber-700 dark:text-amber-400">3. معلومات السيلز فقط (سرية)</label>
+        <textarea id="epSalesNotes" rows="2" placeholder="ملاحظات السيلز والتركيب..." class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl">${escHtml(p.salesNotes || '')}</textarea>
       </div>
+
+      <div id="epSpecsEditorWrap"></div>
 
       <button onclick="saveProductEdits('${escAttr(p.id)}')" class="w-full bg-red-600 hover:bg-red-700 text-white py-2.5 rounded-xl font-bold">حفظ التعديلات</button>
-      <button onclick="openEditProductMaterials('${escAttr(p.id)}')" class="w-full bg-zinc-900 dark:bg-zinc-800 text-white py-2.5 rounded-xl font-bold">تعديل الماتيريالز المرجعية للتسعير</button>
+      <button onclick="openEditProductMaterials('${escAttr(p.id)}')" class="w-full bg-zinc-900 dark:bg-zinc-800 text-white py-2.5 rounded-xl font-bold">تعديل الماتيريالز المرجعية للتسعير (${(p.materialIds || []).length})</button>
       <button onclick="deleteNode('${escAttr(p.id)}')" class="w-full border border-red-300 dark:border-red-900 text-red-600 dark:text-red-400 py-2 rounded-xl font-bold">حذف من الكتالوج</button>
     </div>`);
-}
-
-function clearProductFieldOverride(pid, field) {
-  const p = appData.nodes.find(n => n.id === pid);
-  if (!p) return;
-  if (field === 'bio') { p.appBio = ''; p.desc = ''; p.overrideBio = false; }
-  if (field === 'share') { p.shareCaption = ''; p.overrideShare = false; }
-  if (field === 'sales') { p.salesNotes = ''; p.overrideSales = false; }
-  p.updatedAt = nowTrustedMs();
-  saveData('nodes');
-  openProductSettingsModal(pid);
-  showToast('تمت استعادة الوراثة من المجلد الأب');
+  renderModalSpecsEditor('epSpecsEditorWrap');
 }
 
 function saveProductEdits(pid) {
@@ -1106,9 +1130,12 @@ function saveProductEdits(pid) {
   p.desc = appBio;
   p.shareCaption = shareCaption;
   p.salesNotes = salesNotes;
-  p.overrideBio = !!appBio;
-  p.overrideShare = !!shareCaption;
-  p.overrideSales = !!salesNotes;
+  p.specsList = collectCleanModalDraftSpecs();
+  delete p.overrideBio;
+  delete p.overrideShare;
+  delete p.overrideSales;
+  delete p.overrideMaterials;
+  delete p.overrideSpecs;
   p.updatedAt = nowTrustedMs();
 
   saveData('nodes');
@@ -1129,10 +1156,6 @@ function openEditProductMaterials(pid) {
   const selected = new Set(eff ? eff.materialIds : (p.materialIds || []));
   openModal(`ربط ماتيريالز التسعير لـ: ${p.name}`, `
     <div class="space-y-2.5 text-xs">
-      <label class="flex items-center gap-2 p-2.5 rounded-xl bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 cursor-pointer font-bold">
-        <input id="epOverrideMatsChk" type="checkbox" ${p.overrideMaterials ? 'checked' : ''} class="rounded accent-red-600" />
-        <span>استبدال ماتيريالز المجلد الأب بالكامل (تخصيص مستقل)</span>
-      </label>
       <div class="space-y-2 max-h-72 overflow-y-auto">
         ${(appData.materialGroups || []).map(g => `
           <div class="border border-zinc-200 dark:border-zinc-700 rounded-lg p-2 space-y-1">
@@ -1151,8 +1174,6 @@ function openEditProductMaterials(pid) {
 function saveProductMaterials(pid) {
   const p = appData.nodes.find(n => n.id === pid);
   if (!p) return;
-  const ovChk = document.getElementById('epOverrideMatsChk');
-  p.overrideMaterials = !!(ovChk && ovChk.checked);
   p.materialIds = [...document.querySelectorAll('input[name="editMats"]:checked')].map(el => el.value);
   p.updatedAt = nowTrustedMs();
   saveData('nodes'); closeModal(); openProductDetail(pid); showToast('تم تحديث الماتيريالز المرجعية');

@@ -280,7 +280,7 @@ function openTab(tab, resetToRoot = false) {
     stopActiveVoiceRecorderIfAny(true);
   }
   activeTab = tab;
-  ['home', 'products', 'materials', 'marketing', 'clients', 'calculator', 'portfolio', 'calendar', 'backup'].forEach(id => {
+  ['home', 'products', 'materials', 'marketing', 'clients', 'calculator', 'portfolio', 'calendar', 'dialer', 'backup'].forEach(id => {
     const sec = document.getElementById('tab-' + id);
     if (sec) sec.classList.toggle('hidden', id !== tab);
     const nav = document.getElementById('nav-' + id);
@@ -331,6 +331,7 @@ function openTab(tab, resetToRoot = false) {
   }
   if (tab === 'portfolio') { closePortfolioPage(); renderPortfolio(); }
   if (tab === 'calendar' && typeof renderCalendarTab === 'function') { renderCalendarTab(); }
+  if (tab === 'dialer' && typeof renderDialerTab === 'function') { renderDialerTab(); }
   if (tab === 'backup') {
     updateStorageStatusUI();
     if (typeof syncStrictFollowUpToggleUi === 'function') syncStrictFollowUpToggleUi();

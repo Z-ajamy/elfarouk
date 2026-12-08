@@ -44,7 +44,8 @@ function switchRootTab(tab) {
 function getDefaultReturnLabel() {
   const staticLabels = {
     home: 'رجوع للرئيسية',
-    marketing: 'رجوع للتسويق'
+    marketing: 'رجوع للتسويق',
+    dialer: 'رجوع للهاتف'
   };
   if (staticLabels[activeTab]) return staticLabels[activeTab];
   if (activeTab === 'clients' && typeof activeClientId !== 'undefined' && activeClientId) {
@@ -289,7 +290,7 @@ function restoreActiveNavState() {
     const ageMs = Math.abs((typeof nowTrustedMs === 'function' ? nowTrustedMs() : Date.now()) - (Number(snap.ts) || 0));
     if (ageMs > 24 * 60 * 60 * 1000) return false;
 
-    const validTabs = new Set(['home', 'products', 'materials', 'marketing', 'clients', 'calculator', 'portfolio', 'calendar', 'backup']);
+    const validTabs = new Set(['home', 'products', 'materials', 'marketing', 'clients', 'calculator', 'portfolio', 'calendar', 'dialer', 'backup']);
     const targetTab = validTabs.has(snap.tab) ? snap.tab : 'home';
 
     if (typeof currentFolderId !== 'undefined' && snap.folderId) currentFolderId = snap.folderId;
@@ -331,6 +332,7 @@ function initBackButtonSupport() {
     } else if (document.visibilityState === 'visible') {
       if (typeof syncTrustedTime === 'function') syncTrustedTime();
       if (typeof retryPendingStorageWrites === 'function') retryPendingStorageWrites(true);
+      if (typeof checkPendingDialerCallOutcome === 'function') checkPendingDialerCallOutcome();
     }
   });
   const capApp = getCapPlugin('App');
@@ -342,6 +344,7 @@ function initBackButtonSupport() {
         } else {
           if (typeof checkPendingNativeReminderTap === 'function') checkPendingNativeReminderTap();
           if (typeof retryPendingStorageWrites === 'function') retryPendingStorageWrites(true);
+          if (typeof checkPendingDialerCallOutcome === 'function') checkPendingDialerCallOutcome();
         }
       });
       capApp.addListener('backButton', () => {

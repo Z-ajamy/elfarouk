@@ -31,6 +31,8 @@ import android.os.StatFs;
 import android.os.SystemClock;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
+import android.provider.CallLog;
+import android.provider.ContactsContract;
 import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
@@ -66,10 +68,12 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -78,8 +82,14 @@ import java.util.concurrent.Executors;
     name = "ElfaroukNative",
     permissions = {
         @Permission(alias = "camera", strings = { Manifest.permission.CAMERA }),
-        @Permission(alias = "audio", strings = { Manifest.permission.RECORD_AUDIO, Manifest.permission.MODIFY_AUDIO_SETTINGS }),
+        @Permission(alias = "audio", strings = { Manifest.permission.RECORD_AUDIO }),
         @Permission(alias = "cameraVideo", strings = { Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO }),
+        @Permission(alias = "contacts", strings = { Manifest.permission.READ_CONTACTS }),
+        @Permission(alias = "phoneCall", strings = {
+            Manifest.permission.CALL_PHONE,
+            Manifest.permission.READ_PHONE_STATE,
+            Manifest.permission.READ_CALL_LOG
+        }),
         @Permission(alias = "notifications", strings = { "android.permission.POST_NOTIFICATIONS" }),
         @Permission(alias = "legacyStorage", strings = {
             Manifest.permission.READ_EXTERNAL_STORAGE,
@@ -170,6 +180,15 @@ public class ElfaroukNativePlugin extends Plugin {
     protected void handleOnNewIntent(Intent intent) {
         super.handleOnNewIntent(intent);
         captureReminderTapFromIntent(intent, true);
+    }
+
+    @Override
+    protected void handleOnPause() {
+        super.handleOnPause();
+        SharedPreferences prefs = getContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        if (prefs.getBoolean(KEY_PENDING_CALL_ACTIVE, false)) {
+            prefs.edit().putBoolean(KEY_PENDING_CALL_LEFT, true).apply();
+        }
     }
 
     @Override
@@ -1006,7 +1025,7 @@ public class ElfaroukNativePlugin extends Plugin {
 
     @PluginMethod
     public void ensureAudioPermission(PluginCall call) {
-        if (getPermissionState("audio") == PermissionState.GRANTED) {
+        if (ContextCompat.checkSelfPermission(getContext(), Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             JSObject ret = new JSObject();
             ret.put("granted", true);
             call.resolve(ret);
@@ -1018,7 +1037,7 @@ public class ElfaroukNativePlugin extends Plugin {
     @PermissionCallback
     private void onAudioPermResult(PluginCall call) {
         if (call == null) return;
-        boolean granted = getPermissionState("audio") == PermissionState.GRANTED;
+        boolean granted = ContextCompat.checkSelfPermission(getContext(), Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
         JSObject ret = new JSObject();
         ret.put("granted", granted);
         call.resolve(ret);
@@ -1054,7 +1073,7 @@ public class ElfaroukNativePlugin extends Plugin {
 
     @PluginMethod
     public void startNativeAudioRecord(PluginCall call) {
-        if (getPermissionState("audio") != PermissionState.GRANTED) {
+        if (ContextCompat.checkSelfPermission(getContext(), Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermissionForAlias("audio", call, "onAudioPermForNativeRec");
         } else {
             beginNativeAudioRecording(call);
@@ -1064,7 +1083,7 @@ public class ElfaroukNativePlugin extends Plugin {
     @PermissionCallback
     private void onAudioPermForNativeRec(PluginCall call) {
         if (call == null) return;
-        if (getPermissionState("audio") == PermissionState.GRANTED) {
+        if (ContextCompat.checkSelfPermission(getContext(), Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             beginNativeAudioRecording(call);
         } else {
             call.reject("يرجى السماح بصلاحية الميكروفون للتسجيل الصوتي");
@@ -1072,37 +1091,62 @@ public class ElfaroukNativePlugin extends Plugin {
     }
 
     private void beginNativeAudioRecording(PluginCall call) {
-        releaseNativeAudioRecorderInternal(true);
-        synchronized (audioRecLock) {
-            try {
-                File cacheDir = new File(getContext().getCacheDir(), "aud_tmp");
-                if (!cacheDir.exists()) cacheDir.mkdirs();
-                ensureFreeSpaceForFile(cacheDir, 2L * 1024L * 1024L);
-                nativeAudioTempFile = new File(cacheDir, "rec_" + System.currentTimeMillis() + "_" + shortRand() + ".m4a");
+        mainHandler.post(() -> {
+            releaseNativeAudioRecorderInternal(true);
+            synchronized (audioRecLock) {
+                try {
+                    File cacheDir = new File(getContext().getCacheDir(), "aud_tmp");
+                    if (!cacheDir.exists()) cacheDir.mkdirs();
+                    ensureFreeSpaceForFile(cacheDir, 2L * 1024L * 1024L);
+                    nativeAudioTempFile = new File(cacheDir, "rec_" + System.currentTimeMillis() + "_" + shortRand() + ".m4a");
 
-                MediaRecorder rec = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
-                    ? new MediaRecorder(getContext())
-                    : new MediaRecorder();
-                rec.setAudioSource(MediaRecorder.AudioSource.MIC);
-                rec.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
-                rec.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
+                    MediaRecorder rec = initAndStartMediaRecorder(nativeAudioTempFile, true);
+                    if (rec == null) {
+                        rec = initAndStartMediaRecorder(nativeAudioTempFile, false);
+                    }
+                    if (rec == null) {
+                        throw new IllegalStateException("تعذر تهيئة مسجل الصوت على الجهاز");
+                    }
+
+                    nativeAudioRecorder = rec;
+                    nativeAudioStartMs = SystemClock.elapsedRealtime();
+
+                    JSObject ret = new JSObject();
+                    ret.put("started", true);
+                    call.resolve(ret);
+                } catch (Exception e) {
+                    releaseNativeAudioRecorderInternal(true);
+                    call.reject("تعذر بدء التسجيل الصوتي: " + e.getMessage());
+                }
+            }
+        });
+    }
+
+    private MediaRecorder initAndStartMediaRecorder(File outFile, boolean highQuality) {
+        MediaRecorder rec = null;
+        try {
+            rec = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
+                ? new MediaRecorder(getContext())
+                : new MediaRecorder();
+            rec.setAudioSource(MediaRecorder.AudioSource.MIC);
+            rec.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
+            rec.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
+            if (highQuality) {
                 rec.setAudioSamplingRate(44100);
                 rec.setAudioEncodingBitRate(96000);
-                rec.setMaxDuration(180000);
-                rec.setOutputFile(nativeAudioTempFile.getAbsolutePath());
-                rec.prepare();
-                rec.start();
-
-                nativeAudioRecorder = rec;
-                nativeAudioStartMs = SystemClock.elapsedRealtime();
-
-                JSObject ret = new JSObject();
-                ret.put("started", true);
-                call.resolve(ret);
-            } catch (Exception e) {
-                releaseNativeAudioRecorderInternal(true);
-                call.reject("تعذر بدء التسجيل الصوتي: " + e.getMessage());
             }
+            rec.setMaxDuration(180000);
+            rec.setOutputFile(outFile.getAbsolutePath());
+            rec.prepare();
+            rec.start();
+            return rec;
+        } catch (Exception ex) {
+            android.util.Log.w("ElfaroukNative", "MediaRecorder setup attempt (hq=" + highQuality + ") failed", ex);
+            if (rec != null) {
+                try { rec.reset(); } catch (Exception ignored) { android.util.Log.d("ElfaroukNative", "reset ignored", ignored); }
+                try { rec.release(); } catch (Exception ignored) { android.util.Log.d("ElfaroukNative", "release ignored", ignored); }
+            }
+            return null;
         }
     }
 
@@ -2701,5 +2745,307 @@ public class ElfaroukNativePlugin extends Plugin {
                 call.reject("تعذر فتح الموقع: " + e.getMessage());
             }
         });
+    }
+
+    /* ==================== CONTACTS & TRACKED PHONE DIALER ==================== */
+    private static final String KEY_PENDING_CALL_ACTIVE = "pending_call_active";
+    private static final String KEY_PENDING_CALL_LEFT = "pending_call_left";
+    private static final String KEY_PENDING_CALL_PHONE = "pending_call_phone";
+    private static final String KEY_PENDING_CALL_NAME = "pending_call_name";
+    private static final String KEY_PENDING_CALL_IS_CLIENT = "pending_call_is_client";
+    private static final String KEY_PENDING_CALL_CLIENT_ID = "pending_call_client_id";
+    private static final String KEY_PENDING_CALL_START_MS = "pending_call_start_ms";
+
+    private static String normalizePhoneMatchKey(String raw) {
+        if (raw == null) return "";
+        String digits = raw.replaceAll("[^\\d]", "");
+        if (digits.length() > 10) {
+            return digits.substring(digits.length() - 10);
+        }
+        return digits;
+    }
+
+    private static boolean phonesLooselyMatch(String a, String b) {
+        String da = a != null ? a.replaceAll("[^\\d]", "") : "";
+        String db = b != null ? b.replaceAll("[^\\d]", "") : "";
+        if (da.isEmpty() || db.isEmpty()) return false;
+        if (da.equals(db)) return true;
+        int minLen = Math.min(da.length(), db.length());
+        int tail = minLen >= 9 ? 9 : minLen;
+        return da.substring(da.length() - tail).equals(db.substring(db.length() - tail));
+    }
+
+    @PluginMethod
+    public void getDialerPermissionsStatus(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("contactsGranted", ContextCompat.checkSelfPermission(getContext(), Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED);
+        ret.put("callPhoneGranted", ContextCompat.checkSelfPermission(getContext(), Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED);
+        ret.put("readCallLogGranted", ContextCompat.checkSelfPermission(getContext(), Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED);
+        ret.put("readPhoneStateGranted", ContextCompat.checkSelfPermission(getContext(), Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void requestContactsPermission(PluginCall call) {
+        if (ContextCompat.checkSelfPermission(getContext(), Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED) {
+            JSObject ret = new JSObject();
+            ret.put("granted", true);
+            call.resolve(ret);
+        } else {
+            requestPermissionForAlias("contacts", call, "onContactsPermResult");
+        }
+    }
+
+    @PermissionCallback
+    private void onContactsPermResult(PluginCall call) {
+        if (call == null) return;
+        boolean granted = ContextCompat.checkSelfPermission(getContext(), Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED;
+        JSObject ret = new JSObject();
+        ret.put("granted", granted);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void ensurePhoneCallPermissions(PluginCall call) {
+        boolean hasCall = ContextCompat.checkSelfPermission(getContext(), Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED;
+        boolean hasLog = ContextCompat.checkSelfPermission(getContext(), Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED;
+        boolean hasState = ContextCompat.checkSelfPermission(getContext(), Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED;
+        if (hasCall && hasLog && hasState) {
+            JSObject ret = new JSObject();
+            ret.put("callPhoneGranted", true);
+            ret.put("readCallLogGranted", true);
+            ret.put("readPhoneStateGranted", true);
+            call.resolve(ret);
+        } else {
+            requestPermissionForAlias("phoneCall", call, "onPhoneCallPermResult");
+        }
+    }
+
+    @PermissionCallback
+    private void onPhoneCallPermResult(PluginCall call) {
+        if (call == null) return;
+        JSObject ret = new JSObject();
+        ret.put("callPhoneGranted", ContextCompat.checkSelfPermission(getContext(), Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED);
+        ret.put("readCallLogGranted", ContextCompat.checkSelfPermission(getContext(), Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED);
+        ret.put("readPhoneStateGranted", ContextCompat.checkSelfPermission(getContext(), Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void getDeviceContacts(PluginCall call) {
+        if (ContextCompat.checkSelfPermission(getContext(), Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+            JSObject ret = new JSObject();
+            ret.put("permissionRequired", true);
+            ret.put("contacts", new JSArray());
+            call.resolve(ret);
+            return;
+        }
+        ioExecutor.execute(() -> {
+            JSArray arr = new JSArray();
+            Set<String> seen = new HashSet<>();
+            Cursor cursor = null;
+            try {
+                String[] projection = new String[]{
+                    ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                    ContactsContract.CommonDataKinds.Phone.NUMBER,
+                    ContactsContract.CommonDataKinds.Phone.TYPE
+                };
+                cursor = getContext().getContentResolver().query(
+                    ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                    projection,
+                    null,
+                    null,
+                    ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " ASC"
+                );
+                if (cursor != null) {
+                    int nameIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME);
+                    int numIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER);
+                    while (cursor.moveToNext() && arr.length() < 4500) {
+                        String rawName = nameIdx >= 0 ? cursor.getString(nameIdx) : "";
+                        String rawPhone = numIdx >= 0 ? cursor.getString(numIdx) : "";
+                        if (rawPhone == null || rawPhone.trim().isEmpty()) continue;
+                        String cleanPhone = rawPhone.replaceAll("\\s+", " ").trim();
+                        String cleanName = rawName != null ? rawName.trim() : "";
+                        String dedupKey = cleanName.toLowerCase(Locale.US) + "|" + normalizePhoneMatchKey(cleanPhone);
+                        if (dedupKey.endsWith("|") || !seen.add(dedupKey)) continue;
+                        JSObject item = new JSObject();
+                        item.put("name", cleanName.isEmpty() ? cleanPhone : cleanName);
+                        item.put("phone", cleanPhone);
+                        arr.put(item);
+                    }
+                }
+                JSObject ret = new JSObject();
+                ret.put("permissionRequired", false);
+                ret.put("contacts", arr);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("تعذر قراءة جهات الاتصال: " + e.getMessage());
+            } finally {
+                if (cursor != null) {
+                    try { cursor.close(); } catch (Exception ex) { android.util.Log.d("ElfaroukNative", "Contacts cursor close ignored", ex); }
+                }
+            }
+        });
+    }
+
+    @PluginMethod
+    public void startTrackedPhoneCall(PluginCall call) {
+        final String phoneRaw = call.getString("phone", "").trim();
+        final String contactName = call.getString("contactName", "").trim();
+        final boolean isClientCall = Boolean.TRUE.equals(call.getBoolean("isClientCall", true));
+        final String matchedClientId = call.getString("matchedClientId", "").trim();
+        final String dialable = phoneRaw.replaceAll("[^\\d+*#]", "");
+        if (dialable.isEmpty()) {
+            call.reject("رقم الهاتف غير صالح");
+            return;
+        }
+
+        final SharedPreferences prefs = getContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        prefs.edit()
+            .putBoolean(KEY_PENDING_CALL_ACTIVE, isClientCall)
+            .putBoolean(KEY_PENDING_CALL_LEFT, false)
+            .putString(KEY_PENDING_CALL_PHONE, phoneRaw)
+            .putString(KEY_PENDING_CALL_NAME, contactName)
+            .putBoolean(KEY_PENDING_CALL_IS_CLIENT, isClientCall)
+            .putString(KEY_PENDING_CALL_CLIENT_ID, matchedClientId)
+            .putLong(KEY_PENDING_CALL_START_MS, System.currentTimeMillis())
+            .apply();
+
+        mainHandler.post(() -> {
+            Uri telUri = Uri.parse("tel:" + Uri.encode(dialable));
+            boolean hasCallPerm = ContextCompat.checkSelfPermission(getContext(), Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED;
+            try {
+                if (hasCallPerm) {
+                    Intent callIntent = new Intent(Intent.ACTION_CALL, telUri);
+                    callIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    getContext().startActivity(callIntent);
+                    JSObject ret = new JSObject();
+                    ret.put("ok", true);
+                    ret.put("mode", "direct_call");
+                    call.resolve(ret);
+                    return;
+                }
+            } catch (Exception directEx) {
+                android.util.Log.w("ElfaroukNative", "ACTION_CALL fallback to ACTION_DIAL", directEx);
+            }
+
+            try {
+                Intent dialIntent = new Intent(Intent.ACTION_DIAL, telUri);
+                dialIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                getContext().startActivity(dialIntent);
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("mode", "dialer");
+                call.resolve(ret);
+            } catch (Exception e) {
+                prefs.edit().putBoolean(KEY_PENDING_CALL_ACTIVE, false).apply();
+                call.reject("تعذر فتح تطبيق الهاتف: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void checkPendingPhoneCallOutcome(PluginCall call) {
+        final SharedPreferences prefs = getContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        if (!prefs.getBoolean(KEY_PENDING_CALL_ACTIVE, false)) {
+            JSObject ret = new JSObject();
+            ret.put("hasPending", false);
+            call.resolve(ret);
+            return;
+        }
+        final boolean leftApp = prefs.getBoolean(KEY_PENDING_CALL_LEFT, false);
+        final long startMs = prefs.getLong(KEY_PENDING_CALL_START_MS, 0L);
+        final long elapsedMs = Math.max(0L, System.currentTimeMillis() - startMs);
+        if (!leftApp && elapsedMs < 2000L) {
+            JSObject ret = new JSObject();
+            ret.put("hasPending", false);
+            ret.put("waiting", true);
+            call.resolve(ret);
+            return;
+        }
+
+        final String phone = prefs.getString(KEY_PENDING_CALL_PHONE, "");
+        final String contactName = prefs.getString(KEY_PENDING_CALL_NAME, "");
+        final boolean isClientCall = prefs.getBoolean(KEY_PENDING_CALL_IS_CLIENT, true);
+        final String matchedClientId = prefs.getString(KEY_PENDING_CALL_CLIENT_ID, "");
+
+        mainHandler.postDelayed(() -> ioExecutor.execute(() -> {
+            // Re-verify still active so concurrent resume checks don't double-fire
+            synchronized (ElfaroukNativePlugin.this) {
+                if (!prefs.getBoolean(KEY_PENDING_CALL_ACTIVE, false)) {
+                    JSObject ret = new JSObject();
+                    ret.put("hasPending", false);
+                    call.resolve(ret);
+                    return;
+                }
+                prefs.edit().putBoolean(KEY_PENDING_CALL_ACTIVE, false).putBoolean(KEY_PENDING_CALL_LEFT, false).apply();
+            }
+
+            String outcome = "unknown";
+            long durationSec = 0L;
+            if (ContextCompat.checkSelfPermission(getContext(), Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED) {
+                Long dur = queryOutgoingCallDurationSec(phone, startMs);
+                if (dur != null) {
+                    durationSec = dur;
+                    outcome = dur > 0 ? "answered" : "no_answer";
+                }
+            }
+
+            JSObject ret = new JSObject();
+            ret.put("hasPending", true);
+            ret.put("isClientCall", isClientCall);
+            ret.put("phone", phone);
+            ret.put("contactName", contactName);
+            ret.put("matchedClientId", matchedClientId);
+            ret.put("outcome", outcome);
+            ret.put("durationSec", durationSec);
+            ret.put("elapsedMs", Math.max(0L, System.currentTimeMillis() - startMs));
+            call.resolve(ret);
+        }), 650);
+    }
+
+    private Long queryOutgoingCallDurationSec(String targetPhone, long startedAtMs) {
+        Cursor cursor = null;
+        try {
+            String[] cols = new String[]{
+                CallLog.Calls.NUMBER,
+                CallLog.Calls.TYPE,
+                CallLog.Calls.DATE,
+                CallLog.Calls.DURATION
+            };
+            cursor = getContext().getContentResolver().query(
+                CallLog.Calls.CONTENT_URI,
+                cols,
+                null,
+                null,
+                CallLog.Calls.DATE + " DESC"
+            );
+            if (cursor == null) return null;
+            int numIdx = cursor.getColumnIndex(CallLog.Calls.NUMBER);
+            int typeIdx = cursor.getColumnIndex(CallLog.Calls.TYPE);
+            int dateIdx = cursor.getColumnIndex(CallLog.Calls.DATE);
+            int durIdx = cursor.getColumnIndex(CallLog.Calls.DURATION);
+            int checked = 0;
+            while (cursor.moveToNext() && checked < 25) {
+                checked++;
+                long callDate = dateIdx >= 0 ? cursor.getLong(dateIdx) : 0L;
+                if (callDate < startedAtMs - 15000L) break;
+                int type = typeIdx >= 0 ? cursor.getInt(typeIdx) : -1;
+                if (type != CallLog.Calls.OUTGOING_TYPE) continue;
+                String loggedNum = numIdx >= 0 ? cursor.getString(numIdx) : "";
+                if (phonesLooselyMatch(loggedNum, targetPhone)) {
+                    long dur = durIdx >= 0 ? cursor.getLong(durIdx) : 0L;
+                    return Math.max(0L, dur);
+                }
+            }
+            return null;
+        } catch (Exception ex) {
+            android.util.Log.w("ElfaroukNative", "CallLog lookup skipped", ex);
+            return null;
+        } finally {
+            if (cursor != null) {
+                try { cursor.close(); } catch (Exception ex) { android.util.Log.d("ElfaroukNative", "CallLog cursor close ignored", ex); }
+            }
+        }
     }
 }

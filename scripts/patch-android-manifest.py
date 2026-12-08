@@ -11,6 +11,10 @@ PERMISSIONS = [
     ("android.permission.CAMERA", {}),
     ("android.permission.RECORD_AUDIO", {}),
     ("android.permission.MODIFY_AUDIO_SETTINGS", {}),
+    ("android.permission.READ_CONTACTS", {}),
+    ("android.permission.CALL_PHONE", {}),
+    ("android.permission.READ_PHONE_STATE", {}),
+    ("android.permission.READ_CALL_LOG", {}),
     ("android.permission.READ_MEDIA_IMAGES", {}),
     ("android.permission.READ_MEDIA_VIDEO", {}),
     ("android.permission.READ_MEDIA_AUDIO", {}),
@@ -104,6 +108,8 @@ def patch_manifest(manifest_path: str) -> None:
         "android.intent.action.GET_CONTENT",
         "android.intent.action.OPEN_DOCUMENT",
         "android.intent.action.OPEN_DOCUMENT_TREE",
+        "android.intent.action.DIAL",
+        "android.intent.action.CALL",
     ):
         if not _has_query_intent(action_name):
             intent = ET.SubElement(queries, "intent")
@@ -115,7 +121,7 @@ def patch_manifest(manifest_path: str) -> None:
             ET.SubElement(intent, "action", {f"{{{ANDROID_NS}}}name": "android.intent.action.VIEW"})
             ET.SubElement(intent, "data", {f"{{{ANDROID_NS}}}mimeType": mime})
 
-    for scheme in ("geo", "https", "http", "uber"):
+    for scheme in ("geo", "https", "http", "uber", "tel"):
         if not _has_query_intent("android.intent.action.VIEW", "scheme", scheme):
             intent = ET.SubElement(queries, "intent")
             ET.SubElement(intent, "action", {f"{{{ANDROID_NS}}}name": "android.intent.action.VIEW"})

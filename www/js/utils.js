@@ -75,6 +75,7 @@ function beginAsyncOp(channel, contextSnap = {}) {
     token: `${channel}_${seq}_${Date.now()}`,
     seq,
     snapshot: frozenSnap,
+    context: frozenSnap,
     startedAt: Date.now(),
     cancelled: false
   };

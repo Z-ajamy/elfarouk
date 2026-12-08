@@ -206,7 +206,7 @@ function renderHomeTab() {
     ${tamperWarningHtml}
 
     <div class="bg-gradient-to-l from-zinc-900 via-zinc-900 to-red-900 text-white rounded-3xl p-4 shadow-md space-y-3">
-      <div class="flex items-center justify-between gap-2">
+      <div class="flex items-center justify-between gap-2 flex-wrap">
         <div>
           <h1 class="text-base font-black font-display">لوحة تحكم المبيعات — الفاروق إيجيبت</h1>
           <div class="text-[11px] text-zinc-300 flex items-center gap-1.5 mt-0.5" dir="ltr">
@@ -214,9 +214,16 @@ function renderHomeTab() {
             <span>${escHtml(clockNow.displayHm || '')}</span>
           </div>
         </div>
-        <button type="button" onclick="openAddClientModal()" class="bg-red-600 hover:bg-red-700 text-white px-3 py-2 rounded-xl text-xs font-extrabold flex items-center gap-1 shadow">
-          <i data-lucide="user-plus" class="w-4 h-4"></i> عميل جديد
-        </button>
+        <div class="flex items-center gap-1.5 shrink-0">
+          <button id="homeDialerBtn" type="button" onclick="openPhoneDialerTab()" title="الهاتف وجهات الاتصال"
+            class="bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-2 rounded-xl text-xs font-extrabold flex items-center gap-1.5 shadow active:scale-95 transition">
+            <i data-lucide="phone" class="w-4 h-4"></i>
+            <span>الهاتف</span>
+          </button>
+          <button type="button" onclick="openAddClientModal()" class="bg-red-600 hover:bg-red-700 text-white px-3 py-2 rounded-xl text-xs font-extrabold flex items-center gap-1 shadow active:scale-95 transition">
+            <i data-lucide="user-plus" class="w-4 h-4"></i> عميل جديد
+          </button>
+        </div>
       </div>
 
       <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">

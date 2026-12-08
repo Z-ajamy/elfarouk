@@ -1265,8 +1265,19 @@ function buildComposerHtml(c, projects, lockedProj = null) {
     ]
   }) : '';
 
+  const answeredCallHere = (typeof _answeredCallContext !== 'undefined' && _answeredCallContext && _answeredCallContext.clientId === c.id)
+    ? _answeredCallContext : null;
+
   return `
     <div class="bg-white dark:bg-zinc-900 p-3.5 rounded-2xl border border-zinc-200 dark:border-zinc-800 shadow-sm space-y-2.5">
+      ${answeredCallHere ? `
+        <div id="answeredCallBanner" class="bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-[11px] font-bold text-emerald-800 dark:text-emerald-200">
+          <span class="flex items-center gap-1.5">
+            <i data-lucide="phone-call" class="w-4 h-4 text-emerald-600 shrink-0"></i>
+            <span>تم الرد على المكالمة${answeredCallHere.durationSec ? ` (${answeredCallHere.durationSec} ثانية)` : ''} — اكتب نتيجة الاتصال واضغط حفظ الملاحظة</span>
+          </span>
+          <button type="button" onclick="clearAnsweredCallContextBadge('${escAttr(c.id)}'); document.getElementById('answeredCallBanner')?.remove();" class="text-emerald-700 dark:text-emerald-300 hover:text-red-600"><i data-lucide="x" class="w-3.5 h-3.5"></i></button>
+        </div>` : ''}
       ${lockedProj ? `
         <div class="flex items-center justify-between gap-2 text-[11px] bg-purple-50 dark:bg-purple-950/40 border border-purple-200 dark:border-purple-900/70 px-2.5 py-1.5 rounded-xl">
           <span class="font-extrabold text-purple-800 dark:text-purple-200 flex items-center gap-1"><i data-lucide="folder" class="w-3.5 h-3.5"></i> إضافة ملاحظة لمشروع: ${escHtml(lockedProj.name)}</span>
@@ -2037,7 +2048,15 @@ function openClientCaptureModal(cid, kind) {
   openMediaCaptureModal('client', cid, kind);
 }
 
-function openAddClientModal() {
+let _addClientAfterCallMeta = null;
+
+function openAddClientModal(opts = {}) {
+  const cfg = (opts && typeof opts === 'object') ? opts : {};
+  _addClientAfterCallMeta = cfg.afterAnsweredCall ? {
+    durationSec: Number(cfg.callDurationSec) || 0,
+    phone: cfg.prefillPhone || ''
+  } : null;
+
   const defaultFollowSt = (appData.clientStatuses || []).find(st => st.id === 'st_follow');
   const defaultStatusId = defaultFollowSt ? defaultFollowSt.id : ((appData.clientStatuses && appData.clientStatuses[0]) ? appData.clientStatuses[0].id : 'st_follow');
   const statusSelectHtml = renderCustomSelect({
@@ -2057,14 +2076,24 @@ function openAddClientModal() {
       if (mEl && node) mEl.value = node.name;
     }
   });
-  openModal('إضافة عميل جديد', `
+  openModal(cfg.afterAnsweredCall ? 'تسجيل عميل جديد بعد المكالمة' : 'إضافة عميل جديد', `
     <div class="space-y-2.5 text-xs">
-      <input id="cName" placeholder="اسم العميل / المكان" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
-      <input id="cPhone" type="tel" placeholder="رقم الهاتف" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
+      ${cfg.afterAnsweredCall ? `
+        <div class="bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-xl p-2.5 text-[11px] font-bold text-emerald-800 dark:text-emerald-200 flex items-center gap-2">
+          <i data-lucide="phone-call" class="w-4 h-4 text-emerald-600 shrink-0"></i>
+          <span>تم الرد على المكالمة${cfg.callDurationSec ? ` (${cfg.callDurationSec} ثانية)` : ''} — أكمل بيانات العميل وسجل نتيجة الاتصال.</span>
+        </div>` : ''}
+      <input id="cName" value="${escAttr(cfg.prefillName || '')}" placeholder="اسم العميل / المكان" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl font-bold" />
+      <input id="cPhone" type="tel" dir="ltr" value="${escAttr(cfg.prefillPhone || '')}" placeholder="رقم الهاتف" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl font-mono text-right" />
       <div class="grid grid-cols-2 gap-2">
-        <input id="cArea" placeholder="المنطقة / العنوان" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
+        <input id="cArea" value="${escAttr(cfg.prefillArea || '')}" placeholder="المنطقة / العنوان" class="p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
         <div>${statusSelectHtml}</div>
       </div>
+      ${cfg.afterAnsweredCall ? `
+        <div>
+          <label class="block text-[11px] font-bold text-emerald-700 dark:text-emerald-300 mb-1">نتيجة المكالمة الأولى (اختياري)</label>
+          <textarea id="cCallNote" rows="2" placeholder="مثلاً: العميل طلب معاينة غداً الساعة 4 عصراً في الشيخ زايد..." class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border border-emerald-300 dark:border-emerald-800 rounded-xl"></textarea>
+        </div>` : ''}
       <div>
         <label class="block text-[11px] font-bold text-zinc-500 mb-1">اسم المشروع الأول (اختياري — مثل: الكافيه / الفيلا / مظلة البوول)</label>
         <input id="cProjName" placeholder="المشروع الأساسي" class="w-full p-2.5 bg-zinc-50 dark:bg-zinc-800 border rounded-xl" />
@@ -2155,6 +2184,34 @@ function saveNewClient() {
     reminders: []
   };
 
+  const afterCallMeta = _addClientAfterCallMeta;
+  _addClientAfterCallMeta = null;
+  const callNoteTxt = trimOf('cCallNote');
+  const initialLogs = [creationLog];
+  if (afterCallMeta || callNoteTxt) {
+    const callStamp = nextHlcStamp();
+    const durPart = (afterCallMeta && afterCallMeta.durationSec > 0) ? ` (مدة المكالمة: ${afterCallMeta.durationSec} ثانية)` : '';
+    initialLogs.push({
+      id: uid('lg'),
+      date: callStamp.isoDate,
+      createdAt: callStamp.hlcMs,
+      createdAtUtc: callStamp.utcIso,
+      hlcMs: callStamp.hlcMs,
+      hlcCounter: callStamp.hlcCounter,
+      deviceId: callStamp.deviceId,
+      starred: false,
+      projectId: projects[0] ? projects[0].id : null,
+      type: 'call',
+      text: callNoteTxt
+        ? `نتيجة مكالمة الهاتف${durPart}:\n${callNoteTxt}`
+        : `تم التواصل هاتفياً مع العميل بنجاح${durPart}`,
+      files: [],
+      audioList: [],
+      mediaItems: [],
+      reminders: []
+    });
+  }
+
   appData.clients.unshift({
     id: newClientId,
     name,
@@ -2177,9 +2234,14 @@ function saveNewClient() {
     hlcCounter: stamp.hlcCounter,
     deviceId: stamp.deviceId,
     updatedAt: stamp.hlcMs,
-    logs: [creationLog]
+    logs: initialLogs
   });
-  saveData('clients'); closeModal(); renderClients();
+  saveData('clients'); closeModal();
+  if (afterCallMeta) {
+    openClient(newClientId);
+  } else {
+    renderClients();
+  }
   if (typeof activeTab !== 'undefined' && activeTab === 'home' && typeof renderHomeTab === 'function') renderHomeTab();
   showToast('تمت إضافة العميل وتوثيق سجل الإنشاء');
   if (statusId === 'st_fail') {
@@ -2329,6 +2391,7 @@ function addClientTextLog(cid) {
   if (_nativeAudioRecordingClientId || (mediaRecorder && mediaRecorder.state === 'recording')) {
     return showToast('أوقف التسجيل الصوتي أولاً قبل حفظ الملاحظة');
   }
+  if (typeof clearAnsweredCallContextBadge === 'function') clearAnsweredCallContextBadge(cid);
   const inp = document.getElementById('logText');
   const draft = ensureClientNoteDraft(cid, true);
   let txt = inp ? inp.value.trim() : (draft.text || '').trim();
@@ -2453,7 +2516,7 @@ async function toggleVoiceRecord(cid) {
         return;
       }
       if (startRes && startRes.started) {
-        _nativeAudioRecordingClientId = op.context.clientId;
+        _nativeAudioRecordingClientId = op.snapshot.clientId;
         recordSeconds = 0;
         const lbl = document.getElementById('recLabel');
         const btn = document.getElementById('recVoiceBtn');
@@ -2465,18 +2528,19 @@ async function toggleVoiceRecord(cid) {
           const l = document.getElementById('recLabel');
           if (l) l.textContent = `إيقاف (${recordSeconds}ث)`;
           if (recordSeconds >= 180) {
-            stopNativeClientVoiceRecord(_nativeAudioRecordingClientId || op.context.clientId);
+            stopNativeClientVoiceRecord(_nativeAudioRecordingClientId || op.snapshot.clientId);
           }
         }, 1000);
         return;
       }
     } catch (nativeErr) {
       const msg = String((nativeErr && nativeErr.message) || nativeErr || '');
-      if (msg.includes('صلاحية')) {
+      handleAppError('clients.startNativeAudioRecord', nativeErr, { silent: true });
+      if (msg.includes('صلاحية') || msg.includes('التسجيل') || msg.includes('الميكروفون')) {
+        resetVoiceRecordButtonUi();
         showToast(msg);
         return;
       }
-      handleAppError('clients.startNativeAudioRecord', nativeErr, { silent: true });
     }
   }
 
@@ -2536,7 +2600,7 @@ async function toggleVoiceRecord(cid) {
         }
         let draftUrl = '';
         try { draftUrl = URL.createObjectURL(blob); } catch (e) { handleAppError('clients.audioDraftUrl', e, { silent: true }); }
-        stageClientDraftAudio(op.context.clientId, {
+        stageClientDraftAudio(op.snapshot.clientId, {
           kind: 'audio',
           id: key,
           name: `${key}.${ext}`,
@@ -2604,7 +2668,7 @@ async function triggerAttachClientFile(cid) {
         filePath: doc.filePath,
         mimeType: doc.mimeType || ''
       }));
-      stageClientDraftFiles(op.context.clientId, formattedDocs);
+      stageClientDraftFiles(op.snapshot.clientId, formattedDocs);
       const warn = res.rejectedMediaCount > 0 ? ' (تم تجاهل صور/فيديو — استخدم خانتها)' : '';
       showToast((formattedDocs.length > 1 ? `تم تجهيز ${formattedDocs.length} ملفات في المسودة` : 'تم تجهيز الملف في المسودة') + warn);
       return;
@@ -2644,7 +2708,7 @@ async function triggerAttachClientFile(cid) {
           mimeType: file.type || ''
         });
       }
-      stageClientDraftFiles(op.context.clientId, formattedDocs);
+      stageClientDraftFiles(op.snapshot.clientId, formattedDocs);
       showToast((formattedDocs.length > 1 ? `تم تجهيز ${formattedDocs.length} ملفات في المسودة` : 'تم تجهيز الملف في المسودة') + (skippedCount ? ' (تم تجاهل الوسائط)' : ''));
     } catch (err) {
       handleAppError('clients.saveWebDoc', err, { userMessage: (err && err.userMessage) || 'تعذر حفظ الملف المرفق' });
